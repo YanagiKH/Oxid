@@ -474,6 +474,14 @@ oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0
 oxid run --frozen
 ```
 
+If the file registry has moved or is unavailable, pass its HTTPS mirror to
+`repair-cache`. Use the original file registry URI from `oxid.lock`.
+
+```sh
+oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0 \
+  --from https://packages.example.com/ox --token-env OXID_REGISTRY_TOKEN
+```
+
 `oxid package --frozen` includes cached registry libraries as local sources.
 The extracted source bundle can be checked and built offline without the
 registry or original cache. See the [private registry contract](../rfcs/0075-typed-private-registry.md)

@@ -1,13 +1,22 @@
 use super::{
-    name, ordinary, prepare_cache, read_regular, read_release_archive, registry_package_path,
-    stage_cache, version, Budget, Record,
+    mirror::RemoteRelease, name, ordinary, prepare_cache, private_stage, read_regular,
+    read_release_archive, registry_package_path, stage_cache, version, Budget, Pin, Record,
 };
 use crate::{project_lock, project_package as package};
 use std::{fs, io, path::Path};
 
 pub(super) fn command(args: &[String]) -> Result<String, String> {
-    let [_, _, source, library, release] = args else {
-        return Err("use oxid registry repair-cache FILE_URI PACKAGE VERSION".into());
+    let usage = "use oxid registry repair-cache FILE_URI PACKAGE VERSION [--from HTTPS_BASE [--token-env NAME]]";
+    let [_, _, source, library, release, flags @ ..] = args else {
+        return Err(usage.into());
+    };
+    let remote = match flags {
+        [] => None,
+        [flag, base] if flag == "--from" => Some((base.as_str(), None)),
+        [flag, base, token, name] if flag == "--from" && token == "--token-env" => {
+            Some((base.as_str(), Some(name.as_str())))
+        }
+        _ => return Err(usage.into()),
     };
     name(library)?;
     version(release)?;
@@ -32,22 +41,21 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
         Err(error) => return Err(format!("cannot inspect registry cache: {error}")),
     };
 
-    let package = registry_package_path(&source, library, &mut budget)?;
-    let release_dir = budget.join(&package, release)?;
-    ordinary(&release_dir, false)?;
-    let record_path = budget.join(&release_dir, "release.toml")?;
-    let raw = read_regular(&record_path, 1024 * 1024, &mut budget)?;
-    let record = Record::decode(&raw, &mut budget)?;
-    if record.name != pin.name
-        || record.version != pin.version
-        || record.artifact != pin.artifact
-        || record.bytes != pin.bytes
-    {
-        return Err(
-            "the registry release differs from the version and checksum in oxid.lock".into(),
-        );
-    }
-    let (archive, info) = read_release_archive(&release_dir, &record, &mut budget)?;
+    let (raw, archive, info) = if let Some((base, token_env)) = remote {
+        ordinary(&owner, false)?;
+        let incoming = private_stage(&owner, &mut budget)?;
+        RemoteRelease {
+            base,
+            token_env,
+            name: &pin.name,
+            version: &pin.version,
+            hash: &pin.artifact,
+            bytes: Some(pin.bytes),
+        }
+        .fetch(&incoming.path, &mut budget)?
+    } else {
+        local_release(pin, &mut budget)?
+    };
     prepare_cache(&owner, &parent, &mut budget)?;
     let mut stage = stage_cache(&parent, &archive, &info, &raw, &mut budget)?;
     if let Some(previous) = previous {
@@ -64,6 +72,29 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
     Ok(format!(
         "restored cached {library} {release} from oxid.lock\n"
     ))
+}
+
+fn local_release(
+    pin: &Pin,
+    budget: &mut Budget,
+) -> Result<(Vec<u8>, package::LibraryArchive, package::LibraryInfo), String> {
+    let package = registry_package_path(&pin.source, &pin.name, budget)?;
+    let release_dir = budget.join(&package, &pin.version)?;
+    ordinary(&release_dir, false)?;
+    let record_path = budget.join(&release_dir, "release.toml")?;
+    let raw = read_regular(&record_path, 1024 * 1024, budget)?;
+    let record = Record::decode(&raw, budget)?;
+    if record.name != pin.name
+        || record.version != pin.version
+        || record.artifact != pin.artifact
+        || record.bytes != pin.bytes
+    {
+        return Err(
+            "the registry release differs from the version and checksum in oxid.lock".into(),
+        );
+    }
+    let (archive, info) = read_release_archive(&release_dir, &record, budget)?;
+    Ok((raw, archive, info))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
