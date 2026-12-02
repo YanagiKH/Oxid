@@ -61,13 +61,13 @@ class Verification:
         environment.pop('OXID_PATH', None)
         return environment
 
-    def command(self, name, argv, cwd, status=0, native=False):
+    def command(self, name, argv, cwd, status=0, native=False, timeout=300):
         folder = self.output/'commands'/name
         folder.mkdir(parents=True)
         environment = self.environment(native)
         started = time.monotonic()
         completed = subprocess.run([str(part) for part in argv], cwd=cwd, env=environment,
-                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                                    preexec_fn=native_limits if native else None)
         for stream in ['stdout', 'stderr']:
             (folder/stream).write_bytes(getattr(completed, stream))

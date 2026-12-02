@@ -8,6 +8,7 @@ import os
 import resource
 from pathlib import Path
 import shutil
+import stat
 import struct
 import subprocess
 import time
@@ -59,13 +60,13 @@ def main():
     def save():
         (output / 'result.json').write_text(json.dumps(record, indent=2, allow_nan=False) + '\n')
 
-    def invoke(name, argv, cwd, expected=None, status=0, native=False, stderr=b''):
+    def invoke(name, argv, cwd, expected=None, status=0, native=False, stderr=b'', timeout=300):
         directory = output / 'commands' / name
         directory.mkdir(parents=True)
         started = time.monotonic()
         result = subprocess.run([str(x) for x in argv], cwd=cwd,
                                 env={} if native else environment,
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                                 preexec_fn=native_limits if native else None)
         (directory / 'stdout').write_bytes(result.stdout)
         (directory / 'stderr').write_bytes(result.stderr)
@@ -142,7 +143,15 @@ def main():
         invoke(name + '-io-error', [binary, 'resume', 'resume', '1'], directory, status=1, native=True)
         if second.read_bytes() != old[0]:
             raise ValueError('fatal I/O failure modified the valid checkpoint')
-        first.rmdir(); first.write_bytes(old[0])
+        first.rmdir()
+        os.mkfifo(first, 0o600)
+        for mode in ('train', 'resume'):
+            invoke(name + '-refuse-pipe-' + mode, [binary, mode, 'resume', '1'],
+                   directory, status=1, native=True, timeout=5)
+        if not stat.S_ISFIFO(first.stat().st_mode) or second.read_bytes() != old[0]:
+            raise ValueError('rejecting a checkpoint pipe changed the checkpoint paths')
+        first.unlink()
+        first.write_bytes(old[0])
         second.write_bytes(b'\0' * (17 * 1024 * 1024))
         invoke(name + '-read-memory-limit', [binary, 'resume', 'resume', '1'], directory, status=1, native=True)
         if first.read_bytes() != old[0]:
@@ -156,6 +165,7 @@ def main():
         record['training'].append({'name': name, 'resume_bit_equal': True,
                                    'updates': 2000, 'independent_loss': loss,
                                    'recovery_cases': len(mutations), 'fatal_io_preserved': True,
+                                   'checkpoint_pipe_refused': True,
                                    'read_memory_failure_preserved': True, 'stress_updates': 20000,
                                    'address_space_limit': 32 * 1024 * 1024, 'open_file_limit': 32})
         save()

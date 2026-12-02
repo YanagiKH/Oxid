@@ -6,6 +6,7 @@ use std::fs::File;
 use std::fs::OpenResult;
 use std::fs::FileStatus;
 use std::fs::open_read;
+use std::fs::open_regular_read;
 use std::fs::read_some;
 use std::fs::close;
 use std::fs::seek_absolute;
@@ -105,12 +106,17 @@ fn read_exact(reader: &mut Reader, target: &mut [u8]) -> Result<()>{
     return Result::Ok(());
 }
 
-pub fn open(path: &[u8], size: i32) -> Result<Reader>{
+fn open_input(path: &[u8], regular: bool) -> OpenResult {
+    if regular { return open_regular_read(&*path); }
+    return open_read(&*path);
+}
+
+fn open_dataset(path: &[u8], size: i32, regular: bool) -> Result<Reader>{
     if size <= 0 { return Result::<Reader>:: Err(Error::InvalidBatchSize); }
     let made = allocate(4096);
     match made {
         TensorResult::Ok(buffer) => {
-            let opened = open_read(&*path);
+            let opened = open_input(&*path, regular);
             match opened {
                 OpenResult::Opened(file) => {
                     let mut reader = Reader { file: file, scratch: buffer, offset: 0, available: 0, rows: 0, features: 0, targets: 0, size: size, cursor: 0, failed: false, checking: false, checksum: 4294967295u32 };
@@ -139,6 +145,10 @@ pub fn open(path: &[u8], size: i32) -> Result<Reader>{
     }
 }
 
+pub fn open(path: &[u8], size: i32) -> Result<Reader>{
+    return open_dataset(&*path, size, false);
+}
+
 pub fn seek_row(reader: &mut Reader, start_row: i32) -> Result<()> {
     if reader.failed { return Result::<()>:: Err(Error::Poisoned); }
     if reader.cursor == reader.rows { return Result::<()>:: Err(Error::End); }
@@ -164,7 +174,7 @@ pub fn open_at(path: &[u8], size: i32, start_row: i32) -> Result<Reader>{
     if size <= 0 { return Result::<Reader>:: Err(Error::InvalidBatchSize); }
     if start_row < 0 { return Result::<Reader>:: Err(Error::InvalidStartRow); }
     if start_row == 0 { return open(&*path, size); }
-    let opened = open(&*path, size);
+    let opened = open_dataset(&*path, size, true);
     match opened {
         Result::Err(error) => { return Result::<Reader>:: Err(error); },
         Result::Ok(value) => {

@@ -8,6 +8,7 @@ from pathlib import Path
 import selectors
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import threading
@@ -191,6 +192,20 @@ def checkpoint_cases(check, label, command, directory, native):
     evaluate('refuse-evaluation-shape', wrong_shape, 1)
     require(slots('split') == expected, label+': failed evaluation changed the checkpoint')
 
+    data_pipe = directory/'dataset-pipe'
+    os.mkfifo(data_pipe, 0o600)
+    check.command(label+'-refuse-positive-start-on-pipe', [*command, '--evaluate', directory/'split',
+                  data_pipe, '4', str(evaluation_start)], directory, 1, native=native, timeout=15)
+    good_checkpoint = directory/'pipe-checkpoint.a'
+    good_checkpoint.write_bytes(expected[0])
+    checkpoint_pipe = directory/'pipe-checkpoint.b'
+    os.mkfifo(checkpoint_pipe, 0o600)
+    check.command(label+'-refuse-checkpoint-pipe', [*command, '--evaluate', directory/'pipe-checkpoint',
+                  evaluation_path, '4'], directory, 1, native=native, timeout=15)
+    require(slots('split') == expected and good_checkpoint.read_bytes() == expected[0]
+            and stat.S_ISFIFO(data_pipe.stat().st_mode) and stat.S_ISFIFO(checkpoint_pipe.stat().st_mode),
+            label+': rejecting a pipe changed the input or checkpoints')
+
     second = directory/'split.b'
     second.write_bytes(expected[1][:37])
     previous = evaluate('evaluate-previous-after-damage')
@@ -207,6 +222,7 @@ def checkpoint_cases(check, label, command, directory, native):
     require(slots('split') == expected, label+': failed restore changed a checkpoint')
     check.report['cases'].append({'name': label, 'epochs': 3, 'native': native,
                                   'validation_rows': len(evaluation_rows), 'validation_loss': validation_loss,
+                                  'unsupported_pipe_paths_refused': True,
                                   'checkpoint_sha256': [hashlib.sha256(raw).hexdigest() for raw in expected]})
     check.save()
 
