@@ -939,6 +939,10 @@ impl Workspace {
                 });
             }
         }
+        if options.test_list {
+            test_runner::list(&tests, options)?;
+            return Ok(0);
+        }
         let passed = test_runner::run(&tests, options, locked, |test, result| {
             let member = test.member.expect("workspace test member");
             let name = test.name;
