@@ -184,14 +184,49 @@ fn value_use(syntax: &ast::Program, offset: usize) -> Option<ValueUse> {
         })
 }
 
+fn borrow_path(argument: &ast::Argument) -> Option<Span> {
+    let ast::Argument::Borrow { place, .. } = argument else {
+        return None;
+    };
+    Some(match *place {
+        ast::BorrowPlace::OwnerName(name)
+        | ast::BorrowPlace::ForwardedParameter { name, .. }
+        | ast::BorrowPlace::Range { name, .. } => name,
+    })
+}
+
+fn path_root(syntax: &ast::Program, path: Span) -> Option<Span> {
+    let index = syntax
+        .tokens
+        .partition_point(|token| token.span.end <= path.start);
+    let root = syntax.tokens.get(index)?;
+    (root.kind == crate::frontend::lexer::Kind::Ident && contains(path, root.span.start))
+        .then_some(root.span)
+}
+
+fn has_field_at(syntax: &ast::Program, path: Span, offset: usize) -> bool {
+    contains(path, offset) && path_root(syntax, path).is_some_and(|root| offset >= root.end)
+}
+
 fn projection_use(syntax: &ast::Program, offset: usize) -> Option<Span> {
-    let field_read = syntax.expressions.iter().find_map(|expression| {
-        if let ast::ExprKind::FieldRead { field, .. } = expression.kind {
-            return contains(field, offset).then_some(field);
-        }
-        None
-    });
-    field_read.or_else(|| {
+    let field_use = syntax
+        .expressions
+        .iter()
+        .find_map(|expression| match &expression.kind {
+            ast::ExprKind::FieldRead { field, .. } => contains(*field, offset).then_some(*field),
+            ast::ExprKind::Borrow { name, .. } if has_field_at(syntax, *name, offset) => {
+                Some(expression.span)
+            }
+            ast::ExprKind::Call { args, .. }
+            | ast::ExprKind::QualifiedValue {
+                args: Some(args), ..
+            } => args
+                .iter()
+                .filter_map(borrow_path)
+                .find(|path| has_field_at(syntax, *path, offset)),
+            _ => None,
+        });
+    field_use.or_else(|| {
         syntax
             .functions
             .iter()
@@ -316,12 +351,11 @@ fn local_definition(
         .expressions
         .iter()
         .find_map(|expression| match expression.kind {
-            ast::ExprKind::Name(name)
-            | ast::ExprKind::Borrow { name, .. }
-            | ast::ExprKind::BorrowElement { name, .. }
+            ast::ExprKind::Name(name) if contains(name, offset) => Some(name),
+            ast::ExprKind::Borrow { name, .. } | ast::ExprKind::BorrowElement { name, .. }
                 if contains(name, offset) =>
             {
-                Some(name)
+                path_root(syntax, name).filter(|root| contains(*root, offset))
             }
             ast::ExprKind::FieldRead { base, .. }
             | ast::ExprKind::IndexRead { base, .. }
@@ -339,15 +373,8 @@ fn local_definition(
                 args: Some(ref args),
                 ..
             } => args.iter().find_map(|argument| {
-                let ast::Argument::Borrow { place, .. } = argument else {
-                    return None;
-                };
-                let name = match *place {
-                    ast::BorrowPlace::OwnerName(name)
-                    | ast::BorrowPlace::ForwardedParameter { name, .. }
-                    | ast::BorrowPlace::Range { name, .. } => name,
-                };
-                contains(name, offset).then_some(name)
+                let path = borrow_path(argument).filter(|path| contains(*path, offset))?;
+                path_root(syntax, path).filter(|root| contains(*root, offset))
             }),
             _ => None,
         })

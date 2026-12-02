@@ -266,12 +266,32 @@ impl TypedOwnedProgram<'_> {
                 continue;
             }
             let mut projection = None;
-            for (ordinal, expression) in hir.expressions.iter().enumerate() {
+            let mut includes_root = false;
+            'expressions: for (ordinal, expression) in hir.expressions.iter().enumerate() {
                 self.work().debit(1, path, "editor projection expression")?;
                 if matches!(expression.kind, ExprKind::FieldRead { field_span, .. } if field_span == path)
                 {
                     projection = function.expression_projection(ExprId(ordinal));
                     break;
+                }
+                if let ExprKind::Call { args, .. } = &expression.kind {
+                    if expression.span.start > path.start || expression.span.end < path.end {
+                        continue;
+                    }
+                    for (argument, arg) in args.iter().enumerate() {
+                        self.work().debit(1, path, "editor projection argument")?;
+                        if matches!(arg, Argument::Borrow { name_span, .. } | Argument::BorrowRange { name_span, .. } if *name_span == path)
+                        {
+                            self.work().debit(
+                                u64::from(usize::BITS),
+                                path,
+                                "editor borrow projection lookup",
+                            )?;
+                            projection = function.borrow_projection(ExprId(ordinal), argument);
+                            includes_root = true;
+                            break 'expressions;
+                        }
+                    }
                 }
             }
             if projection.is_none() {
@@ -279,8 +299,15 @@ impl TypedOwnedProgram<'_> {
                     self.work().debit(1, path, "editor projection block")?;
                     for (ordinal, statement) in block.body.iter().enumerate() {
                         self.work().debit(1, path, "editor projection statement")?;
-                        if matches!(statement.kind, StmtKind::FieldAssign { field_span, .. } if field_span == path)
-                        {
+                        let selected = match statement.kind {
+                            StmtKind::FieldAssign { field_span, .. } if field_span == path => true,
+                            StmtKind::BorrowLet { borrow_span, .. } if borrow_span == path => {
+                                includes_root = true;
+                                true
+                            }
+                            _ => false,
+                        };
+                        if selected {
                             projection =
                                 function.statement_projection(BodyBlockId(block_id), ordinal);
                             break 'blocks;
@@ -294,8 +321,11 @@ impl TypedOwnedProgram<'_> {
             let module = self.program.requester(hir.id)?;
             let syntax = self.index().sources().ast(module)?;
             let first = syntax.tokens.partition_point(projection_start(path.start));
-            let tokens =
+            let mut tokens =
                 projection_identifiers(projection_window(&syntax.tokens[first..], path.end));
+            if includes_root {
+                tokens.next();
+            }
             for (token, field) in tokens.zip(&projection.path) {
                 self.work().debit(1, path, "editor projection segment")?;
                 if token.span.start <= offset && offset < token.span.end {

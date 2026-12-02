@@ -974,6 +974,53 @@ fn main()->i32{let mut root=Root{inner:crate::shapes::Inner{value:0}};root.inner
 }
 
 #[test]
+fn borrowed_record_fields_and_roots_navigate_to_unsaved_declarations() {
+    let p = Project::new();
+    let saved = "struct Inner { data: [i32; 2] }
+struct Outer { inner: Inner }
+fn first(items: &[i32]) -> i32 { return items[0]; }
+fn inspect(root: &Outer) -> i32 {
+    let loan = &*root.inner;
+    let a = first(&*loan.data[0..1]);
+    return a + first(&*root.inner.data);
+}
+fn main() -> i32 {
+    let root = Outer { inner: Inner { data: [21, 22] } };
+    return inspect(&root);
+}";
+    p.write("main.ox", saved);
+    let text = saved.replace("struct Inner { data", "struct Inner { /* 🦀 */ data");
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    c.open(&path, &text);
+    c.clean(&path);
+    for (needle, declaration, width) in [
+        ("root.inner;", "root: &Outer", 4),
+        ("inner;", "inner: Inner", 5),
+        ("loan.data[0..1]", "loan = &*root.inner", 4),
+        ("data[0..1]", "data: [i32; 2]", 4),
+        ("inner.data)", "inner: Inner", 5),
+        ("data);", "data: [i32; 2]", 4),
+    ] {
+        let result = c.request(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":path},"position":position_at(&text,needle)}),
+        );
+        let start = position_at(&text, declaration);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + width);
+        assert_eq!(
+            result["result"],
+            json!([{"uri":path,"range":{"start":start,"end":end}}]),
+            "{needle}: {result}"
+        );
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
 fn field_access_definition_uses_original_generic_field_name() {
     let p = Project::new();
     let text = "struct Item<T>{value:T}\nfn get(item:&Item<i32>)->i32{return item.value;}\nfn main()->i32{let item=Item::<i32>{value:42};return get(&item);}";
