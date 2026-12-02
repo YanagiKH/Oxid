@@ -155,6 +155,9 @@ Hover over a function call to see its signature, or over a parameter, local
 binding or record field to see its declaration. Hover reads unsaved changes in
 open project files.
 
+Use Find References on a function or one of its calls to see calls and imports
+that resolve to the same declaration, including calls through import aliases.
+
 ## Inspect a Rust project before porting it
 
 With the project's Cargo toolchain installed, run `oxid migrate rust`. You can also
