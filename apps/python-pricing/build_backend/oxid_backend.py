@@ -146,9 +146,14 @@ def load_project(root=None):
         fail("unknown or missing tool.oxid setting")
     if not isinstance(config["module"], str) or not IDENTIFIER.fullmatch(config["module"]) or config["module"].startswith("_") or keyword.iskeyword(config["module"]):
         fail("module must be a public ASCII Python identifier")
-    if not isinstance(config["export"], str) or not config["export"].startswith("crate::") or not IDENTIFIER.fullmatch(config["export"][7:]):
-        fail("export must be exactly crate::<ASCII identifier>")
-    if keyword.iskeyword(config["export"][7:]):
+    export = config["export"]
+    if not isinstance(export, str) or not export.startswith("crate::"):
+        fail("export must be a crate:: function path")
+    components = export[7:].split("::")
+    if len(components) > 33 or not all(IDENTIFIER.fullmatch(part) for part in components):
+        fail("export must be a crate:: path of ASCII identifiers, at most 64 bytes each")
+    call_name = components[-1]
+    if keyword.iskeyword(call_name):
         fail("export must also be a Python identifier, excluding keywords")
     if config["profile"] not in ("dev", "release"):
         fail("profile must be dev or release")
@@ -202,7 +207,7 @@ def load_project(root=None):
         payloads[name] = data
     if payloads["pyproject.toml"] != raw:
         fail("project configuration changed while collecting its source snapshot")
-    return {**config, **project, "root": root, "payloads": payloads, "source_parent": parent, "call_name": config["export"][7:]}
+    return {**config, **project, "root": root, "payloads": payloads, "source_parent": parent, "call_name": call_name}
 
 
 def check_settings(config_settings):
