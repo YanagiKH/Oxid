@@ -17,7 +17,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -68,6 +68,31 @@ fn main() -> i32 {
 }
 "#;
 
+const CREATE_NEW: &str = r#"
+use std::fs::OpenResult;
+use std::fs::create_new;
+use std::fs::write_some;
+use std::io::WriteSomeStatus;
+fn main() -> i32 {
+    let path = b"entries.bin";
+    let opened = create_new(&path);
+    match opened {
+        OpenResult::Opened(value) => {
+            let mut file = value;
+            let bytes = b"\xFF\x00B\n";
+            let written = write_some(&mut file, &bytes);
+            match written {
+                WriteSomeStatus::Written(count) => { if count == bytes.len() { return 42; } return 1; },
+                WriteSomeStatus::Error(code) => { return 2; },
+            }
+        },
+        OpenResult::Error(code) => { if code == 17 { return 17; } return 3; },
+        OpenResult::MemoryLimit => { return 4; },
+        OpenResult::AllocationFailed => { return 5; },
+    }
+}
+"#;
+
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 struct Directory(PathBuf);
 impl Directory {
@@ -81,9 +106,9 @@ impl Directory {
         Self(root)
     }
 
-    fn project() -> Self {
+    fn project(source: &str) -> Self {
         let project = Self::new();
-        fs::write(project.0.join("main.ox"), SOURCE).unwrap();
+        fs::write(project.0.join("main.ox"), source).unwrap();
         fs::write(
             project.0.join("oxid.toml"),
             "[project]\nname=\"append\"\nedition=\"typed-preview\"\nentry=\"main.ox\"\n[build]\nentry-mode=\"result\"\n",
@@ -131,7 +156,7 @@ fn verify_appends(root: &Path, mut run: impl FnMut() -> Output) {
 
 #[test]
 fn interpreted_append_creates_missing_files_and_preserves_existing_bytes() {
-    let project = Directory::project();
+    let project = Directory::project(SOURCE);
     let checked = project.compiler(&["check"]).output().unwrap();
     assert!(checked.status.success(), "{checked:?}");
     verify_appends(&project.0, || project.compiler(&["run"]).output().unwrap());
@@ -142,7 +167,7 @@ fn interpreted_append_creates_missing_files_and_preserves_existing_bytes() {
 fn native_append_always_writes_at_the_end_after_source_removal() {
     let llvm = std::env::var_os("OXID_TEST_LLVM_BIN").expect("OXID_TEST_LLVM_BIN is required");
     for profile in ["dev", "release"] {
-        let project = Directory::project();
+        let project = Directory::project(SOURCE);
         let built = project
             .compiler(&["build", "--profile", profile])
             .env("OXID_LLVM_BIN", &llvm)
@@ -160,6 +185,76 @@ fn native_append_always_writes_at_the_end_after_source_removal() {
                 .env("PATH", deployment.0.join("missing-tools"))
                 .output()
                 .unwrap()
+        });
+    }
+}
+
+fn verify_exclusive_creation(root: &Path, command: impl Fn() -> Command) {
+    let path = root.join("entries.bin");
+    assert!(!path.exists());
+    let start = || {
+        command()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first = start();
+    let second = start();
+    let mut results = [
+        first.wait_with_output().unwrap(),
+        second.wait_with_output().unwrap(),
+    ];
+    for result in &results {
+        assert!(
+            result.status.success() && result.stderr.is_empty(),
+            "{result:?}"
+        );
+    }
+    results.sort_by(|a, b| a.stdout.cmp(&b.stdout));
+    assert_eq!(results[0].stdout, b"17\n");
+    assert_eq!(results[1].stdout, b"42\n");
+    assert_eq!(fs::read(&path).unwrap(), b"\xFF\x00B\n");
+
+    fs::write(&path, b"existing contents").unwrap();
+    let refused = command().output().unwrap();
+    assert!(
+        refused.status.success() && refused.stderr.is_empty(),
+        "{refused:?}"
+    );
+    assert_eq!(refused.stdout, b"17\n");
+    assert_eq!(fs::read(&path).unwrap(), b"existing contents");
+}
+
+#[test]
+fn interpreted_create_new_acquires_the_file_at_most_once() {
+    let project = Directory::project(CREATE_NEW);
+    verify_exclusive_creation(&project.0, || project.compiler(&["run"]));
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7 and a supported native target"]
+fn native_create_new_acquires_the_file_at_most_once_after_source_removal() {
+    let llvm = std::env::var_os("OXID_TEST_LLVM_BIN").expect("OXID_TEST_LLVM_BIN is required");
+    for profile in ["dev", "release"] {
+        let project = Directory::project(CREATE_NEW);
+        let built = project
+            .compiler(&["build", "--profile", profile])
+            .env("OXID_LLVM_BIN", &llvm)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{profile}: {built:?}");
+        let deployment = Directory::new();
+        let name = format!("append{}", std::env::consts::EXE_SUFFIX);
+        let executable = deployment.0.join(&name);
+        fs::copy(project.0.join(".oxid/bin").join(&name), &executable).unwrap();
+        fs::remove_dir_all(&project.0).unwrap();
+        verify_exclusive_creation(&deployment.0, || {
+            let mut command = Command::new(&executable);
+            command
+                .current_dir(&deployment.0)
+                .env("PATH", deployment.0.join("missing-tools"));
+            command
         });
     }
 }
