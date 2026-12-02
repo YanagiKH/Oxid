@@ -31,7 +31,7 @@ use legacy_syntax::{
     is_alpha, is_alpha_numeric, Expr, Literal, Parser, Program, SourceSpan, Stmt, TokenKind,
 };
 
-const OXID_VERSION: &str = "0.9.0";
+const OXID_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone)]
 enum Value {

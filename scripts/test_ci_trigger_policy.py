@@ -110,7 +110,7 @@ GENERIC_OWNED_VECTOR_REPLAY = 'scripts/verify_generic_owned_vector_compatibility
 GENERIC_OWNED_VECTOR_PARENT = '698043182916dda7276c363e20a98dfbb5b22ed3'
 WINDOWS_LOCAL_PACKAGE_REPLAY = 'scripts/verify_windows_local_package_compatibility.py'
 CURRENT_TYPED_POLICY = ('scripts/verify_current_typed_compatibility.py',
-    (12122, '24e3729f8ea0e26f7a053fdaadd5b8d4a5ed8bedfae3d1b4503067eaca6180a7'))
+    (12122, '0687d31d05494150255f308bdb6e70be18cb10251789f30fd0aa44c72bb89f52'))
 WINDOWS_LOCAL_PACKAGE_PARENT = '1ed9a4b9c373b62d115f31ef9abf1b84debd2e3e'
 WINDOWS_LOCAL_PACKAGE_REVIEWED_HEAD = '4ec7cbdee35774e6112421736c7c921f398e5d3b'
 GENERIC_OWNED_VECTOR_POLICY = (GENERIC_OWNED_VECTOR_REPLAY,
@@ -926,7 +926,8 @@ class CiTriggerPolicyTests(unittest.TestCase):
         name = 'Install and run a release archive on this host'
         posix_run = '        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid'
         posix_upgrade = posix_run + ' --published-previous auto'
-        windows_run = ('        run: |\n'
+        windows_run = ('        working-directory: ${{ steps.windows_paths.outputs.source }}\n'
+                       '        run: |\n'
                        '          python -B scripts/verify_release_install.py --binary target/release/oxid.exe --published-previous auto\n'
                        '          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }')
         for job, build, run in (
@@ -966,6 +967,7 @@ class CiTriggerPolicyTests(unittest.TestCase):
         package = block(self.release, 'package', 2)
         step = (
             '      - name: Verify installation and offline upgrades of the release archive\n'
+            '        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}\n'
             '        run: python -B scripts/verify_release_install.py "dist/${{ matrix.asset }}" --published-previous auto\n\n'
         )
         self.assertEqual(package.count(step), 1)

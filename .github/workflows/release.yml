@@ -68,42 +68,55 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Stage Windows compiler checks on local NTFS
+        if: runner.os == 'Windows'
+        id: windows_paths
+        shell: pwsh
+        run: ./scripts/windows_ci_workspace.ps1
 
       - name: Install qualified Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ steps.windows_paths.outputs.source || github.workspace }} -> target
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Build optimized runtime
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         run: cargo build --release --locked
 
       - name: Generate and verify compiler-demo round-trip artifacts
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         run: cargo run --release --locked -- bootstrap
 
       - name: Package runtime and checksum
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         run: python scripts/package_release.py "${{ matrix.binary }}" "${{ matrix.asset }}"
 
       - name: Verify installation and offline upgrades of the release archive
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         run: python -B scripts/verify_release_install.py "dist/${{ matrix.asset }}" --published-previous auto
 
       - name: Sign archive build provenance
         id: provenance
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
-          subject-path: dist/${{ matrix.asset }}
+          subject-path: ${{ steps.windows_paths.outputs.source || github.workspace }}/dist/${{ matrix.asset }}
 
       - name: Retain archive signature bundle
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         env:
           ATTESTATION_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
           RELEASE_ASSET: ${{ matrix.asset }}
         run: python -c "import os, shutil; shutil.copyfile(os.environ['ATTESTATION_BUNDLE'], 'dist/' + os.environ['RELEASE_ASSET'] + '.sigstore.json')"
 
       - name: Verify archive provenance and source identity
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/verify_release_provenance.py "dist/${{ matrix.asset }}"
@@ -113,9 +126,9 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: |
-            dist/${{ matrix.asset }}
-            dist/${{ matrix.asset }}.sha256
-            dist/${{ matrix.asset }}.sigstore.json
+            ${{ steps.windows_paths.outputs.source || github.workspace }}/dist/${{ matrix.asset }}
+            ${{ steps.windows_paths.outputs.source || github.workspace }}/dist/${{ matrix.asset }}.sha256
+            ${{ steps.windows_paths.outputs.source || github.workspace }}/dist/${{ matrix.asset }}.sigstore.json
           if-no-files-found: error
 
   publish:
