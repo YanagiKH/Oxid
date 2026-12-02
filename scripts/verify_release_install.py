@@ -67,12 +67,22 @@ def check_typed_project(oxid: str, work: Path, env: dict[str, str]) -> None:
         raise ValueError(f"unexpected program output {executed.stdout!r} {executed.stderr!r}")
 
 
-def check_legacy_project(oxid: str, project: Path, expected: dict[Path, str],
-                         env: dict[str, str]) -> None:
+def check_legacy_project(oxid: str, project: Path, artifact: Path,
+                         expected: dict[Path, str], env: dict[str, str]) -> None:
+    if project / "oxid.lock" in expected:
+        run([oxid, "fetch", "--locked", "--offline"], project, env)
     run([oxid, "check", "src/main.ox"], project, env)
     execution = run([oxid, "run", "src/main.ox"], project, env)
     if execution.stdout != b"42\n" or execution.stderr:
         raise ValueError(f"existing project output changed: {execution.stdout!r} {execution.stderr!r}")
+
+    retained = project.rename(project.with_name("existing-retained"))
+    try:
+        execution = run([oxid, "run", artifact.name], artifact.parent, env)
+    finally:
+        retained.rename(project)
+    if execution.stdout != b"42\n" or execution.stderr:
+        raise ValueError(f"compiled program output changed: {execution.stdout!r} {execution.stderr!r}")
     for path, value in expected.items():
         if digest(path) != value:
             raise ValueError(f"existing file changed: {path.name}")
@@ -106,13 +116,31 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
             run([oxid, "new", "existing"], work, env)
             project = work / "existing"
             entry = project / "src/main.ox"
-            entry.write_text("fn main() { print(6 * 7); }\n", encoding="utf-8")
+            protected = [entry, project / "oxid.toml"]
+            if version_core(previous_version) >= (0, 9, 0):
+                dependency = project / "dep"
+                source = dependency / "src/main.ox"
+                source.parent.mkdir(parents=True)
+                manifest = dependency / "oxid.toml"
+                manifest.write_text('[project]\nname="fixture"\nversion="0.1.0"\n'
+                                    'entry="src/main.ox"\n', encoding="utf-8")
+                source.write_text("fn answer() { return 6 * 7; }\n", encoding="utf-8")
+                entry.write_text('use "fixture";\nfn main() { print(answer()); }\n', encoding="utf-8")
+                run([oxid, "add", "fixture", "./dep"], project, env)
+                run([oxid, "lock", "--offline"], project, env)
+                protected.extend([manifest, source, project / "oxid.lock"])
+            else:
+                entry.write_text("fn main() { print(6 * 7); }\n", encoding="utf-8")
+            artifact = work / "standalone" / "existing.oxb"
+            artifact.parent.mkdir()
+            run([oxid, "compile", "src/main.ox", "-o", str(artifact)], project, env)
             data = project / "local-data.bin"
             data.write_bytes(b"saved data\x00\xff")
             user_file = install_dir / "local-config.toml"
             user_file.write_text('profile = "personal"\n', encoding="utf-8")
-            expected = {path: digest(path) for path in (entry, project / "oxid.toml", data, user_file)}
-            check_legacy_project(oxid, project, expected, env)
+            protected.extend([artifact, data, user_file])
+            expected = {path: digest(path) for path in protected}
+            check_legacy_project(oxid, project, artifact, expected, env)
 
             corrupt = work / "corrupt" / archive.name
             corrupt.parent.mkdir()
@@ -132,23 +160,23 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
                 raise ValueError("installer did not reject the corrupted upgrade checksum")
             if digest(executable) != old_binary:
                 raise ValueError("failed upgrade changed the installed compiler")
-            check_legacy_project(oxid, project, expected, env)
+            check_legacy_project(oxid, project, artifact, expected, env)
 
         run(installer, work, install_environment(archive))
         check_version(oxid, version, work, env)
         check_typed_project(oxid, work, env)
         if previous:
-            check_legacy_project(oxid, project, expected, env)
+            check_legacy_project(oxid, project, artifact, expected, env)
             run(installer, work, install_environment(previous_archive))
             check_version(oxid, previous_version, work, env)
             if digest(executable) != old_binary:
                 raise ValueError("rollback did not restore the previous compiler")
-            check_legacy_project(oxid, project, expected, env)
+            check_legacy_project(oxid, project, artifact, expected, env)
 
     print(f"Installed and ran Oxid {version} from {archive.name}")
     if previous:
         print(f"Verified {previous[1]} to {version}, rejected a corrupted upgrade, and rolled back "
-              "without changes to the existing project or its saved data.")
+              "with the existing project, compiled program and saved data intact.")
 
 
 def host_asset() -> str:

@@ -68,6 +68,7 @@ for source limits and path rules.
 | `oxid check` | Check the project without running it. |
 | `oxid run` | Run its entry point. |
 | `oxid test [--filter NAME] [--jobs N]` | Run tests declared in `oxid.toml`. |
+| `oxid test --list` | List selected test names without running them. |
 | `oxid build` | Build an executable under `.oxid/bin/` using project settings. |
 | `oxid build --profile release` | Build with native optimization enabled. |
 | `oxid build --timings` | Show how much time each build stage takes. |
@@ -82,6 +83,7 @@ for source limits and path rules.
 Use `oxid test --jobs 4` to run up to four tests at a time. The runner reports results in the usual order. Omit `--jobs` to run tests one at a time.
 Use `oxid test --filter smoke` to run tests with `smoke` in their name.
 In a workspace, `--filter apps/server::smoke` selects by member path and test name.
+Combine `--list` with `--filter` to see the matching tests before running them.
 
 The commands find `oxid.toml` above the current directory. Build failures preserve
 the previous executable. `fmt` with a file path prints its result to stdout.
@@ -144,8 +146,8 @@ Manifests and lockfiles are read from disk. Diagnostics reflect editor source
 buffers and do not replace `oxid check --frozen` for saved-input verification.
 Use Go to Definition on a named type, a record or field in a constructor or
 destructuring pattern, or a variant in a constructor or `match` arm. In a
-type-correct project, you can also jump to each field in a read or assignment
-such as `settings.display.width`. Type arguments and type parameters link to
+type-correct project, you can jump to each field in a read, assignment or
+borrow, such as `&settings.display`. Type arguments and type parameters link to
 their declarations. Navigation follows visible imports and reads unsaved source. See the [language server contract](../rfcs/0065-typed-language-server.md)
 and [navigation scope](../rfcs/0066-editor-symbol-navigation.md).
 
@@ -344,7 +346,7 @@ The library needs its own typed project manifest and a `src/lib.ox` entry.
 Import public items with `use crate::math::answer;`. Each package keeps its own
 module root and visibility.
 
-On Linux, dependencies can also use a Git URL pinned to a complete commit hash:
+On Linux and macOS, dependencies can use a Git URL pinned to a complete commit hash:
 
 ```toml
 [dependencies]
@@ -366,8 +368,8 @@ source bodies remain editable.
 
 ## Private registry libraries
 
-On Linux, use a private file registry to share versioned libraries between
-projects.
+Use a private file registry on Linux or macOS to share versioned libraries
+between projects.
 
 Create a new registry directory:
 
@@ -462,6 +464,23 @@ local registry. Plain `doc`, `doctor` and editor requests also use cached releas
 only. Cached source changes are refused and preserved. Trust the registry
 directory you select: hashes check integrity against the selected inputs, not
 the publisher's identity. Keep `oxid.lock` in version control.
+
+To restore a damaged or missing cached release from its registry, run the
+following inside the project or workspace. The command uses the version and
+checksum recorded in `oxid.lock` and replaces the cached copy after verification.
+
+```sh
+oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0
+oxid run --frozen
+```
+
+If the file registry has moved or is unavailable, pass its HTTPS mirror to
+`repair-cache`. Use the original file registry URI from `oxid.lock`.
+
+```sh
+oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0 \
+  --from https://packages.example.com/ox --token-env OXID_REGISTRY_TOKEN
+```
 
 `oxid package --frozen` includes cached registry libraries as local sources.
 The extracted source bundle can be checked and built offline without the

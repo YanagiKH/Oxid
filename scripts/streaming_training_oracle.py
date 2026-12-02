@@ -86,7 +86,7 @@ def training_batches(rows, epochs, size, shuffle_seed=None):
                 yield window[offset:offset+size]
 
 
-def train(rows, epochs, size, shuffle_seed=None):
+def train(rows, epochs, size, shuffle_seed=None, evaluation_rows=None):
     state = 42
 
     def draw():
@@ -103,10 +103,10 @@ def train(rows, epochs, size, shuffle_seed=None):
         hidden = [max(0., sum(row[i]*first[i][h] for i in range(2))+bias[h]) for h in range(8)]
         return hidden, sum(hidden[h]*second[h] for h in range(8))+output_bias
 
-    def loss():
-        return sum((forward(row)[1]-row[2])**2 for row in rows)/len(rows)
+    def loss(selected):
+        return sum((forward(row)[1]-row[2])**2 for row in selected)/len(selected)
 
-    initial = loss()
+    initial = loss(rows)
     for batch in training_batches(rows, epochs, size, shuffle_seed):
         g1, gb1, g2, gb2 = [[0.]*8 for _ in range(2)], [0.]*8, [0.]*8, 0.
         for row in batch:
@@ -125,7 +125,7 @@ def train(rows, epochs, size, shuffle_seed=None):
             for i in range(2):
                 first[i][h] -= .05*g1[i][h]
         output_bias -= .05*gb2
-    return initial, loss()
+    return initial, loss(rows if evaluation_rows is None else evaluation_rows)
 
 
 def check_summary(body, rows, epochs, size, shuffle_seed=None):
@@ -137,4 +137,14 @@ def check_summary(body, rows, epochs, size, shuffle_seed=None):
     if not all(math.isclose(float(got), want, rel_tol=8e-6, abs_tol=1e-12)
                for got, want in zip(found.groups()[3:], expected)):
         raise ValueError('training differs from independent analytic SGD')
+    return expected
+
+
+def check_evaluation(body, rows, epochs, size, seed, evaluation_rows):
+    found = re.fullmatch(rb'Rows: (\d+)\nEvaluation MSE: ([^\n]+)\n', body)
+    if not found or int(found[1]) != len(evaluation_rows):
+        raise ValueError('evaluation row count or summary differs')
+    expected = train(rows, epochs, size, seed, evaluation_rows)[1]
+    if not math.isclose(float(found[2]), expected, rel_tol=8e-6, abs_tol=1e-12):
+        raise ValueError('evaluation differs from independent analytic SGD')
     return expected

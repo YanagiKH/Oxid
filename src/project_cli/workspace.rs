@@ -256,6 +256,10 @@ pub(super) fn load_roster(
 }
 
 impl Workspace {
+    pub(super) fn into_root(self) -> PathBuf {
+        self.root
+    }
+
     pub(super) fn publication(
         &self,
         selection: Option<&str>,
@@ -934,6 +938,10 @@ impl Workspace {
                     name,
                 });
             }
+        }
+        if options.test_list {
+            test_runner::list(&tests, options)?;
+            return Ok(0);
         }
         let passed = test_runner::run(&tests, options, locked, |test, result| {
             let member = test.member.expect("workspace test member");

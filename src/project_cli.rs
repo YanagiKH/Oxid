@@ -48,6 +48,7 @@ struct Options {
     invalid_test_jobs: bool,
     test_filter: Option<String>,
     invalid_test_filter: bool,
+    test_list: bool,
     words: Vec<String>,
     invalid: bool,
 }
@@ -180,6 +181,7 @@ impl Options {
                 "--workspace" => Some(&mut result.workspace),
                 "--versioned" if result.command() == "doc" => Some(&mut result.versioned_docs),
                 "--timings" if result.command() == "build" => Some(&mut result.build_timings),
+                "--list" if result.command() == "test" => Some(&mut result.test_list),
                 _ => None,
             };
             if let Some(flag) = flag {
@@ -609,6 +611,19 @@ fn operands(words: &[String]) -> Vec<String> {
     result
 }
 
+pub(crate) fn registry_cache_owner() -> Result<PathBuf, String> {
+    if let Some(workspace) = workspace::discover()? {
+        return Ok(workspace.into_root());
+    }
+    let manifest =
+        find_manifest(None)?.ok_or("repair-cache requires a typed project or workspace")?;
+    if runtime::manifest_edition(&manifest)?.as_deref() != Some("typed-preview") {
+        return Err("repair-cache requires a typed project or workspace".into());
+    }
+    fs::canonicalize(manifest.parent().ok_or("project manifest has no parent")?)
+        .map_err(|error| format!("cannot find project cache: {error}"))
+}
+
 fn find_manifest(source: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("cannot read current directory: {e}"))?;
     let location = source.map_or_else(|| cwd.clone(), |path| cwd.join(path));
@@ -883,8 +898,8 @@ impl ProjectReader for RegularProjectReader {
 
     fn dependency(&mut self, root: &Path, source: &str) -> Result<PathBuf, String> {
         if source.starts_with("git+") || source.starts_with("https://") {
-            if !cfg!(target_os = "linux") {
-                return Err("typed Git dependencies are currently available only on Linux".into());
+            if !cfg!(any(target_os = "linux", target_os = "macos")) {
+                return Err("typed Git dependencies require Linux or macOS".into());
             }
             let target =
                 runtime::materialize_typed_git(&self.root, source, self.locked, self.offline)?;
@@ -1710,9 +1725,9 @@ fn test(
     let manifest = &snapshot.manifest;
     if options.words.len() != 1 || options.entry_mode.is_some() {
         return Err(if frontend::NativeBuildSettings::windows_msvc_host() {
-            "oxid test accepts --jobs, --filter, edition, message format and locking options. On Windows, declared tests require fn main() -> i32 with no parameters."
+            "oxid test accepts --jobs, --filter, --list, edition, message format and locking options. On Windows, declared tests require fn main() -> i32 with no parameters."
         } else {
-            "oxid test accepts --jobs, --filter, edition, message format and locking options."
+            "oxid test accepts --jobs, --filter, --list, edition, message format and locking options."
         }.into());
     }
     if manifest.tests.is_empty() {
@@ -1757,6 +1772,10 @@ fn test(
         let prepared = frontend::prepare_package_project(&graph.specs, Some(&test_entry))
             .map_err(|error| error.message())?;
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
+    }
+    if options.test_list {
+        test_runner::list(&entries, options)?;
+        return Ok(0);
     }
     let passed = test_runner::run(&entries, options, existing.is_some(), |test, output| {
         let name = test.name;

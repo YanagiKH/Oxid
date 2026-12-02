@@ -31,7 +31,7 @@ use legacy_syntax::{
     is_alpha, is_alpha_numeric, Expr, Literal, Parser, Program, SourceSpan, Stmt, TokenKind,
 };
 
-const OXID_VERSION: &str = "0.9.0";
+const OXID_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone)]
 enum Value {
@@ -3169,10 +3169,11 @@ fn help() {
     println!("  oxid fmt [path]                  Format script files in place");
     println!("  oxid repl                        Open the interactive interpreter");
     println!();
-    println!("Native projects (development; Linux x86_64, LLVM 19.1.7):");
+    println!("Native projects (LLVM 19.1.7 for native builds):");
     println!("  oxid new <name> --edition typed-preview");
     println!("  oxid check                       Check types and ownership");
     println!("  oxid run                         Run the project entry point");
+    println!("  oxid test --list                 List declared tests without running them");
     println!("  oxid build --profile dev          Build without optimization");
     println!("  oxid build --profile release      Build with optimization");
     println!("  oxid build --reproducible         Use relative runtime error locations");
@@ -3197,9 +3198,10 @@ fn help() {
     println!("  oxid package --verify ARCHIVE");
     println!("  oxid package --extract ARCHIVE --output NEW_DIRECTORY");
     println!("  oxid vendor --frozen --output NEW_DIRECTORY  Copy a project for offline use (Linux)");
-    println!("  oxid registry init NEW_DIRECTORY          Create a private file registry (Linux)");
+    println!("  oxid registry init NEW_DIRECTORY          Create a private file registry on Linux or macOS");
     println!("  oxid registry search SOURCE [PREFIX] [--token-env NAME]");
     println!("  oxid registry mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX");
+    println!("  oxid registry repair-cache FILE_URI PACKAGE VERSION [--from HTTPS_BASE [--token-env NAME]]");
     println!("  oxid registry catalog FILE_URI            Export a catalog for HTTPS search");
     println!("  oxid registry yank FILE_URI NAME VERSION Stop selecting a version for new ranges");
     println!("  oxid registry unyank FILE_URI NAME VERSION Restore a version for new ranges");

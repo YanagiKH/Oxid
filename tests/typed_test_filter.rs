@@ -71,6 +71,62 @@ impl Drop for Project {
 }
 
 #[test]
+fn listing_tests_uses_project_and_workspace_filters_without_running_bodies() {
+    let project = Project::new();
+    project.write("app/tests/other.ox", "fn main()->i32{return 7;}\n");
+    project.run("app", &["lock"], 0);
+    let app_lock = fs::read(project.0.join("app/oxid.lock")).unwrap();
+    assert_eq!(
+        project.run("app", &["test", "--list", "--frozen"], 0),
+        "other\nsmoke\n"
+    );
+    let selected = project.run(
+        "app",
+        &["test", "--list", "--filter=other", "--message-format=json"],
+        0,
+    );
+    let rows: serde_json::Value = serde_json::from_str(&selected).unwrap();
+    assert_eq!(rows["kind"], "test-list");
+    assert_eq!(
+        rows["tests"],
+        serde_json::json!([{"member": null, "name": "other"}])
+    );
+    assert_eq!(fs::read(project.0.join("app/oxid.lock")).unwrap(), app_lock);
+    assert!(project
+        .run("app", &["test", "--list", "--list"], 1)
+        .contains("--list is a flag and may only be specified once"));
+
+    let project = Project::new();
+    project.write("app/tests/other.ox", "fn main()->i32{return 7;}\n");
+    project.write(
+        "oxid.toml",
+        "[workspace]\nedition=\"typed-preview\"\nmembers=[\"app\",\"math\"]\n",
+    );
+    project.run("", &["lock"], 0);
+    let workspace_lock = fs::read(project.0.join("oxid.lock")).unwrap();
+    assert_eq!(
+        project.run("", &["test", "--workspace", "--list", "--frozen"], 0),
+        "app::other\napp::smoke\n"
+    );
+    assert_eq!(
+        project.run(
+            "",
+            &["test", "--list", "--filter=app::other", "--frozen"],
+            0
+        ),
+        "app::other\n"
+    );
+    assert_eq!(
+        fs::read(project.0.join("oxid.lock")).unwrap(),
+        workspace_lock
+    );
+    project.write("math/src/lib.ox", "pub fn answer()->i32{return 10;}\n");
+    assert!(project
+        .run("", &["test", "--list", "--frozen"], 1)
+        .contains("lock is out of date"));
+}
+
+#[test]
 fn project_filter_keeps_lock_verification_and_runs_only_the_matching_test() {
     let project = Project::new();
     project.run("app", &["lock"], 0);

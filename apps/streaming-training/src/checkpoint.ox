@@ -2,7 +2,7 @@ use alloc::bytes::ByteBuf;
 use alloc::bytes::GrowStatus;
 use alloc::bytes::new;
 use alloc::bytes::try_resize;
-use crate::options::Options;
+use crate::options::CheckpointPaths;
 use crate::tensor::Error;
 use crate::tensor::TensorResult;
 use crate::tensor::model::Model;
@@ -135,12 +135,12 @@ fn load(path: &[u8], slot: i32) -> Loaded {
     }
 }
 
-pub fn latest(options: &Options) -> TensorResult<Saved> {
-    let first = load(&*options.first, 0);
+pub fn latest(paths: &CheckpointPaths) -> TensorResult<Saved> {
+    let first = load(&*paths.first, 0);
     match first {
         Loaded::Error(error) => { return TensorResult::<Saved>::Err(error); },
         Loaded::Unavailable => {
-            let second = load(&*options.second, 1);
+            let second = load(&*paths.second, 1);
             match second {
                 Loaded::Found(value) => { return TensorResult::Ok(value); },
                 Loaded::Unavailable => { return TensorResult::<Saved>::Err(Error::InvalidCheckpoint); },
@@ -148,7 +148,7 @@ pub fn latest(options: &Options) -> TensorResult<Saved> {
             }
         },
         Loaded::Found(value) => {
-            let second = load(&*options.second, 1);
+            let second = load(&*paths.second, 1);
             match second {
                 Loaded::Found(other) => {
                     if other.progress.epochs > value.progress.epochs { return TensorResult::Ok(other); }
@@ -161,13 +161,13 @@ pub fn latest(options: &Options) -> TensorResult<Saved> {
     }
 }
 
-pub fn empty(options: &Options) -> TensorResult<()> {
-    let first = crate::checkpoint_files::exists(&*options.first);
+pub fn empty(paths: &CheckpointPaths) -> TensorResult<()> {
+    let first = crate::checkpoint_files::exists(&*paths.first);
     match first {
         TensorResult::Ok(found) => { if found { return TensorResult::<()>::Err(Error::InvalidCheckpoint); } },
         TensorResult::Err(error) => { return TensorResult::<()>::Err(error); },
     }
-    let second = crate::checkpoint_files::exists(&*options.second);
+    let second = crate::checkpoint_files::exists(&*paths.second);
     match second {
         TensorResult::Ok(found) => {
             if found { return TensorResult::<()>::Err(Error::InvalidCheckpoint); }

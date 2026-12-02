@@ -981,13 +981,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Stage Windows compiler checks on local NTFS
+        id: windows_paths
+        shell: pwsh
+        run: ./scripts/windows_ci_workspace.ps1
       - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ steps.windows_paths.outputs.source }} -> target
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           architecture: x64
       - name: Initialize the installed x64 Visual Studio and Windows SDK
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1155,26 +1162,31 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "OXID_LLVM_BIN=$bin" -Encoding utf8
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
       - name: Build both compiler profiles
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           cargo build --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and run a release archive on this host
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           python -B scripts/verify_release_install.py --binary target/release/oxid.exe --published-previous auto
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows diagnosis, capture limits and source admission
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           cargo test --locked --bin oxid frontend::native::doctor::windows::tests:: -- --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --test native_doctor --test typed_windows_native -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows libraries from C, Rust and Python
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           cargo test --locked --test native_library actual_windows_library_is_called_by_c_rust_and_python -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows binary file programs
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           $env:OXID_TEST_LLVM_BIN = $env:OXID_LLVM_BIN
           cargo test --locked --test windows_file_io -- --include-ignored --test-threads=1
@@ -1182,19 +1194,22 @@ jobs:
           cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows native clocks and timers
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           $env:OXID_TEST_LLVM_BIN = $env:OXID_LLVM_BIN
           cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows native environment reads
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           $env:OXID_TEST_LLVM_BIN = $env:OXID_LLVM_BIN
           cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify PE execution, publication and standalone deployment
+        working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
           python -B scripts/verify_windows_native.py target/debug/oxid.exe target/release/oxid.exe `
-            --llvm-bin "$env:OXID_LLVM_BIN" --output "$env:RUNNER_TEMP/current-windows-native"
+            --llvm-bin "$env:OXID_LLVM_BIN" --output "$env:TEMP/current-windows-native"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain PE programs and raw transcripts
         if: always()
@@ -1202,8 +1217,8 @@ jobs:
         with:
           name: current-windows-native-msvc-x64
           path: |
-            ${{ runner.temp }}/current-windows-native
-            !${{ runner.temp }}/current-windows-native/tools/opt.exe
+            ${{ steps.windows_paths.outputs.temp }}/current-windows-native
+            !${{ steps.windows_paths.outputs.temp }}/current-windows-native/tools/opt.exe
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
@@ -1220,12 +1235,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Stage Windows compiler checks on local NTFS
+        if: runner.os == 'Windows'
+        id: windows_paths
+        shell: pwsh
+        run: ./scripts/windows_ci_workspace.ps1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ steps.windows_paths.outputs.source || github.workspace }} -> target
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Verify Windows installer and recovery
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -1236,6 +1259,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Build and test current compiler
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1247,12 +1271,14 @@ jobs:
           cargo run --release --locked -- bootstrap
           cargo run --release --locked -- bootstrap --check
       - name: Verify current typed formatter
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         shell: bash
         run: |
           binary=target/release/oxid
           if test "$RUNNER_OS" = Windows; then binary=target/release/oxid.exe; fi
           python scripts/verify_typed_formatter.py "$binary"
       - name: Exercise current benchmark reporting
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1262,7 +1288,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: current-compiler-${{ matrix.os }}
-          path: .oxid/bootstrap/compiler.oxb
+          path: ${{ steps.windows_paths.outputs.source || github.workspace }}/.oxid/bootstrap/compiler.oxb
           include-hidden-files: true
           if-no-files-found: error
 

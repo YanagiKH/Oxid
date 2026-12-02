@@ -1,12 +1,16 @@
 use crate::tensor::TensorResult;
 use crate::tensor::Tensor;
 use crate::tensor::Error;
+use crate::tensor::graph::Graph;
+use crate::tensor::graph::Variable;
+use crate::tensor::graph::backward_with;
+use crate::tensor::graph::detach;
 
-fn error_is_memory(error: Error) -> bool {
+fn expected_error(error: Error, memory_limit: bool) -> bool {
     match error {
-        Error::MemoryLimit => { return true; },
+        Error::MemoryLimit => { return memory_limit; },
         Error::NegativeShape => { return false; }, Error::SizeOverflow => { return false; },
-        Error::ShapeMismatch => { return false; }, Error::Bounds => { return false; },
+        Error::ShapeMismatch => { return !memory_limit; }, Error::Bounds => { return false; },
         Error::AllocationFailed => { return false; }, Error::InvalidStorage => { return false; },
         Error::EmptyReduction => { return false; }, Error::InvalidNode => { return false; },
         Error::GraphCapacity => { return false; }, Error::NonFinite => { return false; },
@@ -78,12 +82,104 @@ fn gradients() -> i32 {
     match made { TensorResult::Ok(tensor) => { return square_graph(&tensor); }, TensorResult::Err(error) => { return 11; } }
 }
 
+fn matches_gradient(tape: &Graph, variable: &Variable, expected: &[f64]) -> bool {
+    let gradient = crate::tensor::graph::gradient(&*tape, &*variable);
+    match gradient {
+        TensorResult::Ok(values) => { return same_values(&values, &*expected); },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn reject_wrong_seed(tape: &mut Graph, root: &Variable) -> bool {
+    let made = crate::tensor::filled(2, 1, 1.0);
+    match made {
+        TensorResult::Ok(seed) => {
+            let rejected = backward_with(&mut *tape, &*root, &seed);
+            match rejected {
+                TensorResult::Ok(done) => { return false; },
+                TensorResult::Err(error) => { return expected_error(error, false); },
+            }
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn seeded_product(tape: &mut Graph, source: &Variable, other: &Variable, seed: &Tensor, expected: &[f64]) -> i32 {
+    let product = crate::tensor::graph::multiply(&mut *tape, &*source, &*other);
+    match product {
+        TensorResult::Ok(root) => {
+            let output = crate::tensor::graph::values(&*tape, &root);
+            match output {
+                TensorResult::Ok(values) => {
+                    let squares = [2.25, 4.0];
+                    if !same_values(&values, &squares) { return 22; }
+                },
+                TensorResult::Err(error) => { return 23; },
+            }
+            let result = backward_with(&mut *tape, &root, &*seed);
+            match result {
+                TensorResult::Ok(done) => {},
+                TensorResult::Err(error) => { return 24; },
+            }
+            let weights = [2.0, -3.0];
+            if !matches_gradient(&*tape, &root, &weights) { return 25; }
+            if !matches_gradient(&*tape, &*source, &*expected) { return 26; }
+            if !reject_wrong_seed(&mut *tape, &root) { return 27; }
+            if !matches_gradient(&*tape, &*source, &*expected) { return 28; }
+            return 0;
+        },
+        TensorResult::Err(error) => { return 21; },
+    }
+}
+
+fn compare_detached(tape: &mut Graph, source: &Variable, seed: &Tensor) -> i32 {
+    let doubled = [6.0, 12.0];
+    let first = seeded_product(&mut *tape, &*source, &*source, &*seed, &doubled);
+    if first != 0 { return first; }
+    let copied = detach(&mut *tape, &*source);
+    match copied {
+        TensorResult::Ok(leaf) => {
+            let expected = [3.0, 6.0];
+            let second = seeded_product(&mut *tape, &*source, &leaf, &*seed, &expected);
+            if second != 0 { return second + 10; }
+            if !matches_gradient(&*tape, &leaf, &expected) { return 39; }
+            return 0;
+        },
+        TensorResult::Err(error) => { return 29; },
+    }
+}
+
+fn seeded_gradients(tensor: &Tensor) -> i32 {
+    let weights = [2.0, -3.0];
+    let seed = crate::tensor::from_slice(1, 2, &weights);
+    match seed {
+        TensorResult::Ok(weights_tensor) => {
+            let mut tape = crate::tensor::graph::create();
+            let input = crate::tensor::graph::input(&mut tape, &*tensor);
+            match input {
+                TensorResult::Ok(variable) => { return compare_detached(&mut tape, &variable, &weights_tensor); },
+                TensorResult::Err(error) => { return 40; },
+            }
+        },
+        TensorResult::Err(error) => { return 41; },
+    }
+}
+
+fn vector_seed() -> i32 {
+    let numbers = [1.5, -2.0];
+    let made = crate::tensor::from_slice(1, 2, &numbers);
+    match made {
+        TensorResult::Ok(tensor) => { return seeded_gradients(&tensor); },
+        TensorResult::Err(error) => { return 42; },
+    }
+}
+
 fn failed_graph_input(tape: &mut crate::tensor::graph::Graph) -> i32 {
     let made = crate::tensor::filled(1100000, 1, 0.0);
     match made {
         TensorResult::Ok(tensor) => {
             let added = crate::tensor::graph::input(&mut *tape, &tensor);
-            match added { TensorResult::Ok(variable) => { return 12; }, TensorResult::Err(error) => { if !error_is_memory(error) { return 13; } } }
+            match added { TensorResult::Ok(variable) => { return 12; }, TensorResult::Err(error) => { if !expected_error(error, true) { return 13; } } }
             return 0;
         },
         TensorResult::Err(error) => { return 14; }
@@ -115,5 +211,6 @@ fn allocation_rollback() -> i32 {
 fn main() -> i32 {
     let first = matrices(); if first != 0 { return first; }
     let second = gradients(); if second != 0 { return second; }
+    let seeded = vector_seed(); if seeded != 0 { return seeded; }
     return allocation_rollback();
 }

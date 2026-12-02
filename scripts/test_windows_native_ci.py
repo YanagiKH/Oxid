@@ -19,6 +19,9 @@ from test_ci_trigger_policy import block
 
 REPO = Path(__file__).resolve().parents[1]
 JOB = 'current-windows-native'
+NTFS_STEP = 'Stage Windows compiler checks on local NTFS'
+NTFS_SOURCE = '${{ steps.windows_paths.outputs.source }}'
+NTFS_TEMP = '${{ steps.windows_paths.outputs.temp }}'
 SDK_STEP = 'Initialize the installed x64 Visual Studio and Windows SDK'
 LLVM_STEP = 'Verify and extract the complete LLVM 19.1.7 toolchain'
 BUILD_STEP = 'Build both compiler profiles'
@@ -39,7 +42,7 @@ ENVIRONMENT_COMMAND = ('cargo test --locked --test typed_environment '
 VERIFIER_COMMAND = ('python -B scripts/verify_windows_native.py '
                     'target/debug/oxid.exe target/release/oxid.exe '
                     '--llvm-bin "$env:OXID_LLVM_BIN" '
-                    '--output "$env:RUNNER_TEMP/current-windows-native"')
+                    '--output "$env:TEMP/current-windows-native"')
 DOCTOR_TESTS = (
     'byte_pipe_capture_remains_nonblocking_in_a_multithreaded_process',
     'capture_keeps_the_inclusive_per_stream_limit',
@@ -274,6 +277,14 @@ def validate_windows_native_job(workflow):
     require(len(checkouts) == 1, 'Windows qualification needs one current-source checkout')
     scalar(block(checkouts[0], 'with'), 'ref', '${{ github.event.pull_request.head.sha || github.sha }}')
 
+    stage = named(NTFS_STEP)
+    scalar(stage, 'id', 'windows_paths')
+    scalar(stage, 'shell', 'pwsh')
+    scalar(stage, 'run', './scripts/windows_ci_workspace.ps1')
+    require(steps.index(checkouts[0]) < steps.index(stage) < steps.index(named(SDK_STEP)),
+            'the checked-out commit must be staged before running Windows qualification')
+    scalar(named(SDK_STEP), 'working-directory', NTFS_SOURCE)
+
     for name, expected in ((SDK_STEP, SDK_COMMANDS), (LLVM_STEP, LLVM_COMMANDS)):
         step = named(name)
         scalar(step, 'shell', 'pwsh')
@@ -288,6 +299,7 @@ def validate_windows_native_job(workflow):
         VERIFY_STEP: [VERIFIER_COMMAND, EXIT_CHECK],
     }
     for name, commands in expected_commands.items():
+        scalar(named(name), 'working-directory', NTFS_SOURCE)
         require(step_commands(named(name)) == commands,
                 f'{name}: required commands and native failure checks must execute intact')
 
@@ -298,8 +310,8 @@ def validate_windows_native_job(workflow):
     scalar(options, 'if-no-files-found', 'error')
     scalar(options, 'retention-days', '14')
     require(block(options, 'path') == (
-        '|\n  ${{ runner.temp }}/current-windows-native\n'
-        '  !${{ runner.temp }}/current-windows-native/tools/opt.exe'),
+        f'|\n  {NTFS_TEMP}/current-windows-native\n'
+        f'  !{NTFS_TEMP}/current-windows-native/tools/opt.exe'),
         'retain all Windows evidence except the copied opt tool')
 
 
@@ -474,8 +486,8 @@ class WindowsNativeCiTests(unittest.TestCase):
             ('wrong-verifier', 'scripts/verify_windows_native.py', 'scripts/verify_repo.py'),
             ('comment-verifier', 'python -B scripts/verify_windows_native.py', '# python -B scripts/verify_windows_native.py'),
             ('wrong-toolchain-argument', '--llvm-bin "$env:OXID_LLVM_BIN"', '--llvm-bin "missing-tools"'),
-            ('missing-output', '--output "$env:RUNNER_TEMP/current-windows-native"', ''),
-            ('wrong-output', '--output "$env:RUNNER_TEMP/current-windows-native"', '--output "$env:RUNNER_TEMP/elsewhere"'),
+            ('missing-output', '--output "$env:TEMP/current-windows-native"', ''),
+            ('wrong-output', '--output "$env:TEMP/current-windows-native"', '--output "$env:RUNNER_TEMP/elsewhere"'),
         ])
 
     def test_job_and_step_skips_soft_failures_and_command_bypasses_are_rejected(self):
@@ -490,7 +502,7 @@ class WindowsNativeCiTests(unittest.TestCase):
         ])
         for command in ('cargo build --locked', 'cargo build --release --locked',
                         DOCTOR_COMMAND, SCOPE_COMMAND, TIMING_COMMAND,
-                        '--output "$env:RUNNER_TEMP/current-windows-native"'):
+                        '--output "$env:TEMP/current-windows-native"'):
             with self.subTest(unchecked_command=command):
                 self.reject_mutations([
                     ('missing-native-exit-check', command + '\n          ' + EXIT_CHECK, command),
@@ -504,8 +516,8 @@ class WindowsNativeCiTests(unittest.TestCase):
             ('warn-on-missing-evidence', 'if-no-files-found: error', 'if-no-files-found: warn'),
             ('ignore-missing-evidence', 'if-no-files-found: error', 'if-no-files-found: ignore'),
             ('hidden-evidence-omitted', 'include-hidden-files: true', 'include-hidden-files: false'),
-            ('wrong-evidence-directory', '            ${{ runner.temp }}/current-windows-native\n', '            ${{ runner.temp }}/unrelated\n'),
-            ('all-executables-excluded', '!${{ runner.temp }}/current-windows-native/tools/opt.exe', '!${{ runner.temp }}/current-windows-native/**/*.exe'),
+            ('wrong-evidence-directory', '            ${{ steps.windows_paths.outputs.temp }}/current-windows-native\n', '            ${{ runner.temp }}/unrelated\n'),
+            ('all-executables-excluded', '!${{ steps.windows_paths.outputs.temp }}/current-windows-native/tools/opt.exe', '!${{ steps.windows_paths.outputs.temp }}/current-windows-native/**/*.exe'),
             ('missing-retention', '          retention-days: 14', ''),
         ])
 

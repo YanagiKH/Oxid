@@ -40,6 +40,14 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
     let expected = expected
         .filter(|hash| valid_hash(hash))
         .ok_or("registry mirror requires a 64-digit SHA-256")?;
+    let remote = RemoteRelease {
+        base,
+        token_env,
+        name: library,
+        version: release,
+        hash: &expected,
+        bytes: None,
+    };
     let mut budget = Budget::new()?;
     let source = budget.normalized_uri(destination)?;
     let packages = registry_packages_path(&source, &mut budget)?;
@@ -51,7 +59,7 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
             ordinary(&destination, false)?;
             let path = budget.join(&destination, "release.toml")?;
             let raw = read_regular(&path, MAX_RECORD, &mut budget)?;
-            let record = release_record(&raw, library, release, &expected, &mut budget)?;
+            let record = remote.record(&raw, &mut budget)?;
             let artifact = budget.join(&destination, "artifact.tar")?;
             verify_artifact(&artifact, &record, &mut budget)?;
             return Ok(format!(
@@ -62,32 +70,8 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
         Err(error) => return Err(format!("cannot inspect release destination: {error}")),
     }
 
-    let url = format!("{base}/packages/{library}/{release}");
-    let mut raw = Vec::new();
-    budget.reserve(&mut raw, MAX_RECORD)?;
-    download(
-        &format!("{url}/release.toml"),
-        token_env,
-        MAX_RECORD as u64,
-        30,
-        &mut raw,
-    )?;
-    let record = release_record(&raw, library, release, &expected, &mut budget)?;
     let mut stage = private_stage(&packages, &mut budget)?;
-    let artifact = budget.join(&stage.path, "artifact.tar")?;
-    let mut file = package::new_file(&artifact)?;
-    download(
-        &format!("{url}/artifact.tar"),
-        token_env,
-        record.bytes,
-        180,
-        &mut file,
-    )?;
-    file.sync_all()
-        .map_err(|error| format!("cannot sync downloaded release: {error}"))?;
-    drop(file);
-    verify_artifact(&artifact, &record, &mut budget)?;
-    write(&budget.join(&stage.path, "release.toml")?, &raw)?;
+    remote.fetch(&stage.path, &mut budget)?;
     fs::File::open(&stage.path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| format!("cannot sync staged release: {error}"))?;
@@ -109,24 +93,71 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
     ))
 }
 
-fn release_record(
-    raw: &[u8],
-    library: &str,
-    release: &str,
-    expected: &str,
-    budget: &mut Budget,
-) -> Result<Record, String> {
-    let record = Record::decode(raw, budget)?;
-    if record.name != library || record.version != release {
-        return Err("registry release name/version differs from the requested identity".into());
-    }
-    if record.artifact != expected {
-        return Err("registry release does not match the supplied SHA-256".into());
-    }
-    Ok(record)
+pub(super) struct RemoteRelease<'a> {
+    pub(super) base: &'a str,
+    pub(super) token_env: Option<&'a str>,
+    pub(super) name: &'a str,
+    pub(super) version: &'a str,
+    pub(super) hash: &'a str,
+    pub(super) bytes: Option<u64>,
 }
 
-fn verify_artifact(path: &Path, record: &Record, budget: &mut Budget) -> Result<(), String> {
+impl RemoteRelease<'_> {
+    fn record(&self, raw: &[u8], budget: &mut Budget) -> Result<Record, String> {
+        let record = Record::decode(raw, budget)?;
+        if record.name != self.name || record.version != self.version {
+            return Err("registry release name/version differs from the requested identity".into());
+        }
+        if record.artifact != self.hash {
+            return Err("registry release does not match the supplied SHA-256".into());
+        }
+        if self.bytes.is_some_and(|bytes| record.bytes != bytes) {
+            return Err("registry release length differs from oxid.lock".into());
+        }
+        Ok(record)
+    }
+
+    pub(super) fn fetch(
+        &self,
+        stage: &Path,
+        budget: &mut Budget,
+    ) -> Result<(Vec<u8>, package::LibraryArchive, package::LibraryInfo), String> {
+        let base = self.base.trim_end_matches('/');
+        https::check_url(base)?;
+        let url = format!("{base}/packages/{}/{}", self.name, self.version);
+        let mut raw = Vec::new();
+        budget.reserve(&mut raw, MAX_RECORD)?;
+        download(
+            &format!("{url}/release.toml"),
+            self.token_env,
+            MAX_RECORD as u64,
+            30,
+            &mut raw,
+        )?;
+        let record = self.record(&raw, budget)?;
+        let artifact = budget.join(stage, "artifact.tar")?;
+        let mut file = package::new_file(&artifact)?;
+        download(
+            &format!("{url}/artifact.tar"),
+            self.token_env,
+            record.bytes,
+            180,
+            &mut file,
+        )?;
+        file.sync_all()
+            .map_err(|error| format!("cannot sync downloaded release: {error}"))?;
+        drop(file);
+        let (archive, info) = verify_artifact(&artifact, &record, budget)?;
+        write(&budget.join(stage, "release.toml")?, &raw)?;
+        Ok((raw, archive, info))
+    }
+}
+
+fn verify_artifact(
+    path: &Path,
+    record: &Record,
+    budget: &mut Budget,
+) -> Result<(package::LibraryArchive, package::LibraryInfo), String> {
     budget.wire(record.bytes)?;
     let (mut file, before) = open_regular(path, record.bytes as usize)?;
     let mut hash = Sha256::new();
@@ -140,7 +171,8 @@ fn verify_artifact(path: &Path, record: &Record, budget: &mut Budget) -> Result<
     if info.bytes != record.bytes || info.sha256 != record.artifact {
         return Err("registry artifact changed during verification".into());
     }
-    validate_manifest(&archive, record, budget)
+    validate_manifest(&archive, record, budget)?;
+    Ok((archive, info))
 }
 
 fn download(

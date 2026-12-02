@@ -148,7 +148,8 @@ def main():
     def save():
         (output / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    def command(label, argv, cwd, environment, expected=0, stdin=None, tick=None, timeout=300):
+    def command(label, argv, cwd, environment, expected=0, stdin=None, tick=None, timeout=300,
+                show_failure_output=False):
         folder = output / "commands" / (str(len(report["commands"])) + "-" + label)
         folder.mkdir(parents=True)
         row = {"label": label, "argv": list(map(str, argv)), "cwd": str(cwd),
@@ -161,7 +162,13 @@ def main():
             row.update(exit=status, seconds=duration, stdout_sha256=sha(folder / "stdout"),
                        stderr_sha256=sha(folder / "stderr"))
             save()
-            require(status == expected, label + " failed; see " + str(folder))
+            if status != expected and show_failure_output:
+                for stream in ("stdout", "stderr"):
+                    with (folder / stream).open("rb") as capture:
+                        preview = capture.read(2048)
+                    if preview:
+                        print(f"{label} {stream}: {preview!r}", flush=True)
+            require(status == expected, f"{label} exited {status}, expected {expected}; see {folder}")
             return (folder / "stdout").read_bytes(), (folder / "stderr").read_bytes()
         except BaseException as error:
             row["failure"] = type(error).__name__ + ": " + str(error)
@@ -276,7 +283,8 @@ def scaffold_controls(binary, compiler_profile, output, environment, command, re
     inputs = output / "inputs" / (name + "-scaffold")
     inputs.parent.mkdir(exist_ok=True)
     shutil.copytree(project, inputs)
-    stdout, stderr = command(name + "-check", [binary, "check", "--message-format=json"], project, environment)
+    stdout, stderr = command(name + "-check", [binary, "check", "--message-format=json"], project, environment,
+                             show_failure_output=True)
     require(not stderr and any(row.get("kind") == "check-summary" and row.get("success")
                               for row in map(json.loads, stdout.splitlines())), "new project did not check")
     stdout, stderr = command(name + "-run", [binary, "run"], project, environment)

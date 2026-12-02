@@ -1,5 +1,6 @@
 use super::Options;
 use std::{
+    io::{self, Write},
     num::NonZeroUsize,
     path::Path,
     process::{Command, Output, Stdio},
@@ -10,6 +11,29 @@ pub(super) struct TestRun<'a> {
     pub root: &'a Path,
     pub member: Option<&'a str>,
     pub name: &'a str,
+}
+
+pub(super) fn list(tests: &[TestRun<'_>], options: &Options) -> Result<(), String> {
+    let mut stdout = io::stdout().lock();
+    let result = if options.json() {
+        let entries: Vec<_> = tests
+            .iter()
+            .map(|test| serde_json::json!({"member": test.member, "name": test.name}))
+            .collect();
+        let report = serde_json::json!({
+            "schema_version": 1,
+            "edition": "typed-preview",
+            "kind": "test-list",
+            "tests": entries,
+        });
+        writeln!(stdout, "{report}")
+    } else {
+        tests.iter().try_for_each(|test| match test.member {
+            Some(member) => writeln!(stdout, "{member}::{}", test.name),
+            None => writeln!(stdout, "{}", test.name),
+        })
+    };
+    result.map_err(|error| format!("cannot list declared tests: {error}"))
 }
 
 pub(super) fn run(

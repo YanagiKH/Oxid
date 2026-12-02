@@ -15,11 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = "03cd202bbf7d74d5e8940f3e17dcff4453f99886"
-REVIEWED_PARENTS = ("df2d7d8f0d8bdc93b4fe88ca299b3c84752e9731",)
-REVIEWED_TREE = "332a6022b724eaff77e20967630bc9745520da21"
+REVIEWED_SOURCE = "b81edddc31a3ba9550e9e2e3529f5075d593c291"
+REVIEWED_PARENTS = ("e76e5de17f6cc3c53cd6e97200857d5d5f043229",)
+REVIEWED_TREE = "2722053b3c2f4bc49b813a352c70637d9463b563"
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
+    "tests/typed_copy_vector_utilities.rs",
+    "tests/typed_git_portability.rs",
     "tests/file_open_append.rs", "tests/typed_environment.rs", "tests/typed_test_filter.rs",
     "tests/termination_runtime.c", "tests/typed_process_termination.rs",
     "tests/typed_owned_record_element_loans.rs", "tests/typed_registry_ranges.rs",
@@ -78,11 +80,11 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 339, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 349, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 36 and len(modified) == 133 and not added & modified,
+    require(len(added) == 39 and len(modified) == 135 and not added & modified,
             "wrong reviewed compiler delta membership")
     updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
     require(PUBLIC_TESTS <= added and updates <= modified
@@ -110,7 +112,7 @@ def capture_sources(repo, baseline, parent):
                 path = Path(directory) / name
                 require(not path.is_symlink(), "symlink compiler input")
                 (directories if name in dirs else actual).add(path.relative_to(repo).as_posix())
-    require(actual == compiler and directories == expected_dirs and len(compiler) == 526,
+    require(actual == compiler and directories == expected_dirs and len(compiler) == 527,
             "wrong compiler source membership")
     inputs = {name: regular(repo, name) for name in sorted(expected)}
     for name, body in inputs.items():
@@ -195,7 +197,7 @@ def run(args):
             retained = json.loads(body)
             require(retained.get("status") == ("prepared" if args.prepare_only else "passed")
                     and retained.get("semantic_pass") is (not args.prepare_only)
-                    and retained.get("current_input_members") == 639
+                    and retained.get("current_input_members") == 642
                     and retained.get("historical_results_apply_to_current") is False
                     and context.get("output") == delegated.output, "incomplete retained compiler results")
             if not args.prepare_only:
