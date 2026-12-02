@@ -48,6 +48,7 @@ pub(in crate::frontend::oir::owned) enum FileOpenMode {
     Read,
     ReadRegular,
     Create,
+    CreateNew,
     Append,
 }
 
@@ -388,6 +389,7 @@ impl Heap {
                     FileOpenMode::Read => libc::O_RDONLY,
                     FileOpenMode::ReadRegular => libc::O_RDONLY | libc::O_NONBLOCK,
                     FileOpenMode::Create => libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                    FileOpenMode::CreateNew => libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
                     FileOpenMode::Append => libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
                 };
             #[cfg(not(all(

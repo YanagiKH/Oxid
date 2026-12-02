@@ -89,8 +89,9 @@ needs to read a named pipe. Match `OpenResult` to handle open errors.
 Call `std::fs::read_some(&mut file, &mut bytes)` to read data into a slice.
 The file closes when its owner goes out of scope. Use `std::fs::close`
 to close it earlier and check the result.
-Use `std::fs::create` to create or replace a file, or `open_append` to
-add to an existing file. Check how many bytes `write_some` wrote. Use
+Use `std::fs::create` to create or replace a file, `create_new` to open a new
+file only, or `open_append` to add to an existing file. Check how many bytes
+`write_some` wrote. Use
 `sync_all` to flush changes to storage and `seek_absolute` to change the byte offset.
 Use `for index in start..end { ... }` to iterate over matching integer bounds.
 The bounds evaluate once from left to right, and the end is excluded. The

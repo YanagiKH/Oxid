@@ -1747,11 +1747,13 @@ def verify_file_writes(compiler: Path, clang: Path, runtime: Path, reference: Pa
     evidence = output / "file-writes"
     evidence.mkdir()
     payload = evidence / "output.bin"
+    exclusive = evidence / "exclusive.bin"
     source = evidence / "main.ox"
     source.write_text(r'''
 use std::fs::OpenResult;
 use std::fs::FileStatus;
 use std::fs::create;
+use std::fs::create_new;
 use std::fs::open_append;
 use std::fs::open_read;
 use std::fs::write_some;
@@ -1763,12 +1765,13 @@ use std::io::ReadSomeStatus;
 fn success(status:FileStatus)->bool{
     match status{FileStatus::Ok=>{return true;},FileStatus::Error(e)=>{return false;},}
 }
-fn writer(path:&[u8],append_only:bool)->OpenResult{
-    if append_only{return open_append(&*path);}
+fn writer(path:&[u8],mode:i32)->OpenResult{
+    if mode==1{return open_append(&*path);}
+    if mode==2{return create_new(&*path);}
     return create(&*path);
 }
-fn save(path:&[u8],bytes:&[u8],append_only:bool)->bool{
-    let opened=writer(&*path,append_only);
+fn save(path:&[u8],bytes:&[u8],mode:i32)->bool{
+    let opened=writer(&*path,mode);
     match opened{
         OpenResult::Opened(file)=>{
             let mut handle=file;
@@ -1810,8 +1813,16 @@ fn main()->i32{
     let path=b"output.bin";
     let beginning=b"\xff\x00";
     let suffix=b"\r";
-    if !save(&path,&beginning,false){return 1;}
-    if !save(&path,&suffix,true){return 2;}
+    if !save(&path,&beginning,0){return 1;}
+    if !save(&path,&suffix,1){return 2;}
+    let new_path=b"exclusive.bin";
+    if !save(&new_path,&beginning,2){return 13;}
+    let duplicate=create_new(&new_path);
+    match duplicate{
+        OpenResult::Error(e)=>{if e!=17{return 14;}},
+        OpenResult::Opened(file)=>{return 14;},
+        OpenResult::MemoryLimit=>{return 14;},OpenResult::AllocationFailed=>{return 14;},
+    }
     let invalid_path=b"output.bin\x00";
     let bad_open=create(&invalid_path);
     match bad_open{
@@ -1833,6 +1844,8 @@ fn main()->i32{
         require((executed.returncode, executed.stdout, executed.stderr) == expected,
                 name + ": file operations did not match")
         require(payload.read_bytes() == b"\xff\x00\r", name + ": written bytes did not match")
+        require(exclusive.read_bytes() == b"\xff\x00", name + ": exclusive creation changed the data")
+        exclusive.unlink()
 
     for mode in ("result", "process"):
         command = [str(reference), "run", str(source), "--edition=typed-preview", f"--entry-mode={mode}"]

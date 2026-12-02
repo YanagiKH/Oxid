@@ -346,12 +346,14 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             Function::OpenRead
             | Function::OpenRegularRead
             | Function::Create
+            | Function::CreateNew
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
                     Function::OpenRead => FileOpenMode::Read,
                     Function::OpenRegularRead => FileOpenMode::ReadRegular,
                     Function::Create => FileOpenMode::Create,
+                    Function::CreateNew => FileOpenMode::CreateNew,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),
                 };
