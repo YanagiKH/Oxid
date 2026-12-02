@@ -926,7 +926,8 @@ class CiTriggerPolicyTests(unittest.TestCase):
         name = 'Install and run a release archive on this host'
         posix_run = '        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid'
         posix_upgrade = posix_run + ' --published-previous auto'
-        windows_run = ('        run: |\n'
+        windows_run = ('        working-directory: ${{ steps.windows_paths.outputs.source }}\n'
+                       '        run: |\n'
                        '          python -B scripts/verify_release_install.py --binary target/release/oxid.exe --published-previous auto\n'
                        '          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }')
         for job, build, run in (
@@ -966,6 +967,7 @@ class CiTriggerPolicyTests(unittest.TestCase):
         package = block(self.release, 'package', 2)
         step = (
             '      - name: Verify installation and offline upgrades of the release archive\n'
+            '        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}\n'
             '        run: python -B scripts/verify_release_install.py "dist/${{ matrix.asset }}" --published-previous auto\n\n'
         )
         self.assertEqual(package.count(step), 1)
