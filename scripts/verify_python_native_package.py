@@ -179,7 +179,7 @@ def snapshot(app, destination):
     return config, inventory
 
 
-def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=None):
+def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=None, export=None):
     shutil.copytree(source, destination)
     config = project_config(destination)
     config['name'] += '-' + suffix
@@ -188,6 +188,8 @@ def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=
         config['fuel'] = fuel
     if profile is not None:
         config['profile'] = profile
+    if export is not None:
+        config['export'] = export
     require(len(config['sources']) == 1, 'qualification variants require the published single-source example')
     (destination / config['source']).write_text(body, encoding='utf-8')
     for name, contents in ({} if helpers is None else helpers).items():
@@ -329,7 +331,7 @@ def inspect_wheel(path, config, expected_tag, prepared=None):
             encoded = base64.urlsafe_b64encode(hashlib.sha256(files[name]).digest()).rstrip(b'=').decode()
             require(digest == 'sha256=' + encoded and size == str(len(files[name])), 'RECORD hash/size differs')
     return {'wheel': file_identity(path), 'tag': expected_tag, 'module': config['module'],
-            'export': config['export'][7:], 'library': provenance['library_filename'],
+            'export': config['export'].rsplit('::', 1)[-1], 'library': provenance['library_filename'],
             'members': {name: {'bytes': len(body), 'sha256': sha(body)} for name, body in files.items()},
             'source_manifest': provenance['source_manifest'], 'build_commands': provenance['commands'],
             'native_sources': native['sources'], 'profile': native['profile'],
@@ -837,7 +839,7 @@ def main():
         sdist = sdists / json.loads(raw)['filename']
         evidence.report['sdist'] = {'archive': file_identity(sdist), 'members': inspect_sdist(sdist, inventory)}
         packages = [(source, config)]
-        export = config['export'][7:]
+        export = config['export'].rsplit('::', 1)[-1]
         peer = variant(source, output / 'source-peer', 'peer', f'pub fn {export}(a:i32,b:i32,c:i32)->i32{{return a+b+c;}}\n', profile='dev')
         exhausted = variant(source, output / 'source-fuel', 'fuel', (source / config['source']).read_text(), fuel=0)
         zero_source = f'pub fn {export}()->i32{{return 73;}}\n'
@@ -845,10 +847,11 @@ def main():
         zerolow = variant(source, output / 'source-zerolow', 'zerolow', zero_source, fuel=3)
         parameters = ','.join(f'a{i}:i32' for i in range(64))
         wide = variant(source, output / 'source-wide', 'wide', f'pub fn {export}({parameters})->i32{{return a0+a7*2+a8*3+a31*5+a63*7;}}\n')
-        modules_source = f'mod math;\nuse crate::math::subtotal as multiply;\npub fn {export}(a:i32,b:i32,c:i32)->i32{{return multiply(a,b)/c;}}\n'
-        modules_helper = 'pub fn subtotal(unit:i32,quantity:i32)->i32{return unit*quantity;}\n'
+        modules_source = 'pub mod math;\n'
+        modules_helper = (f'fn subtotal(a:i32,b:i32)->i32{{return a*b;}}\n'
+                          f'pub fn {export}(a:i32,b:i32,c:i32)->i32{{return subtotal(a,b)/c;}}\n')
         modules = variant(source, output / 'source-modules', 'modules', modules_source,
-                          helpers={'src/math.ox': modules_helper})
+                          helpers={'src/math.ox': modules_helper}, export=f'crate::math::{export}')
         packages.extend((output / ('source-' + suffix), row) for suffix, row in
                         (('peer', peer), ('fuel', exhausted), ('zero', zero), ('zerolow', zerolow),
                          ('wide', wide), ('modules', modules)))

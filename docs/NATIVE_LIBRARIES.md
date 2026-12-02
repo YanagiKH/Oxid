@@ -27,6 +27,10 @@ includes `oxid_library.h` and `metadata.json`. Keep the matching files together.
 Use a fresh directory for each version. The compiled library runs independently
 of Oxid and its source files.
 
+To export a function from a module, declare the module with `pub mod` and the
+function with `pub fn`. Pass its full path, for example
+`--export crate::pricing::line_total`.
+
 ## C
 
 Save as `client.c`:

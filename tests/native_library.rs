@@ -468,6 +468,50 @@ mod linux {
     }
 
     #[test]
+    fn library_exports_follow_public_module_paths() {
+        let fixture =
+            Fixture::new("pub mod api; mod internal; use crate::api::totals::price as alias;");
+        fs::write(
+            fixture.0.join("api.ox"),
+            "pub mod totals; mod implementation;",
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("internal.ox"),
+            "pub fn price()->i32{return 5;}",
+        )
+        .unwrap();
+        fs::create_dir(fixture.0.join("api")).unwrap();
+        fs::write(
+            fixture.0.join("api/totals.ox"),
+            "pub fn price()->i32{return hidden();} fn hidden()->i32{return 42;}",
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("api/implementation.ox"),
+            "pub fn price()->i32{return 7;}",
+        )
+        .unwrap();
+        let original = fixture.entries();
+
+        failure(
+            fixture.without_tools("crate::api::totals::price", &[]),
+            "E0701",
+        );
+        for export in [
+            "crate::internal::price",
+            "crate::api::implementation::price",
+            "crate::api::totals::hidden",
+            "crate::api::missing::price",
+            "crate::alias",
+        ] {
+            failure(fixture.without_tools(export, &[]), "E0700");
+        }
+        failure(fixture.without_tools("crate::api::::price", &[]), "E0001");
+        assert_eq!(fixture.entries(), original);
+    }
+
+    #[test]
     fn unused_loaded_declarations_cannot_expand_the_library_abi_or_escape_typechecking() {
         for unused in [
             "struct P{x:i32}",
@@ -1083,20 +1127,29 @@ for _ in range(32):
 print("native exact fuel calls passed")
 "#;
         for (fuel, expected_status, expected_value) in [(4_u64, 0_i32, 42_i32), (3, 3, 123456789)] {
-            let fixture = Fixture::new(ANSWER);
+            let nested = fuel == 4;
+            let (fixture, export) = if nested {
+                let fixture = Fixture::new("pub mod math;");
+                fs::write(fixture.0.join("math.ox"), "pub mod constants;").unwrap();
+                fs::create_dir(fixture.0.join("math")).unwrap();
+                fs::write(fixture.0.join("math/constants.ox"), ANSWER).unwrap();
+                (fixture, "crate::math::constants::answer")
+            } else {
+                (Fixture::new(ANSWER), "crate::answer")
+            };
             let bundle = fixture.0.join("published-v1");
             let built = success(captured(
                 &fixture,
                 "exact-fuel-build",
                 fixture
-                    .command("crate::answer", "published-v1")
+                    .command(export, "published-v1")
                     .env("OXID_LLVM_BIN", &llvm)
                     .args(["--fuel", &fuel.to_string()]),
             ));
             assert!(built.stderr.is_empty(), "{built:?}");
             let metadata: Value =
                 serde_json::from_slice(&fs::read(bundle.join("metadata.json")).unwrap()).unwrap();
-            assert_eq!(metadata["export"], "crate::answer");
+            assert_eq!(metadata["export"], export);
             assert_eq!(metadata["parameters"], json!([]));
             assert_eq!(metadata["profile"], "dev");
             assert_eq!(metadata["fuel"], fuel);
@@ -1104,6 +1157,10 @@ print("native exact fuel calls passed")
             assert_eq!(metadata["library_sha256"], hash(&library));
             fs::write(fixture.0.join("exact_fuel.py"), ANSWER_CLIENT).unwrap();
             fs::remove_file(fixture.0.join("input.ox")).unwrap();
+            if nested {
+                fs::remove_file(fixture.0.join("math.ox")).unwrap();
+                fs::remove_file(fixture.0.join("math/constants.ox")).unwrap();
+            }
             client(
                 &fixture,
                 "exact-fuel-calls",

@@ -31,10 +31,12 @@ rejects entry modes, experimental input providers, other backends and unknown
 options. Initial host support is Linux, little-endian, 64-bit x86_64 or ARM64;
 other hosts receive an unsupported diagnostic before native tools are invoked.
 
-Exactly one `crate::<ASCII identifier>` export is selected. The identifier is at
-most 64 bytes and names an explicitly `pub` root function with only `i32`
-parameters and an `i32` result. Modules and ordinary imports can supply scalar
-helpers; qualified/aliased exports and generic declarations are unsupported.
+Select one function by its `crate::` path. Each path component is an ASCII
+identifier up to 64 bytes. Each module on the path and the function itself must
+be explicitly public. The function takes `i32` parameters and returns `i32`.
+Use the declaration's path when the file also imports it under an alias.
+Modules and ordinary imports can supply scalar helpers. Generic declarations
+are unsupported.
 Every loaded declaration participates in admission, including unused functions.
 Helper bodies admit only bool, i32 and unit scalars, bounded while loops, direct
 calls and existing scalar control flow. Resources, references, arrays, wider

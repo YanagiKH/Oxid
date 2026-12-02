@@ -53,8 +53,10 @@ fuel = 1000000
 The distribution name uses lowercase letters, decimal digits and single
 hyphens. Versions have two through four decimal release components, without
 leading zeroes except `0`. Dynamic metadata, dependencies and unknown settings
-are rejected. The module and exported function must be ASCII Python identifiers;
-the module cannot start with `_`. `export` selects one root `pub` function.
+are rejected. The module and exported function must be ASCII Python identifiers.
+Start the module name with a letter. Set `export` to the path of a public
+function, such as `crate::pricing::line_total`, and declare each module on the
+path with `pub mod`. Python imports the final name, `line_total` in this example.
 
 List every Oxid source in `sources`, including the entry file and its local
 modules. Paths use `/`, remain inside the entry's parent directory and cannot

@@ -11,7 +11,7 @@ use crate::frontend::{
     declaration_index::{self as index, IndexLimits, SourceOwner, WorkMeter},
     project::{
         budget::{Allocator, ReserveFailure},
-        ProjectSources, SyntaxFlavor,
+        ModuleHeader, ModuleId, ProjectSources, SyntaxFlavor,
     },
     source::{SourceFile, SourceView, Span},
 };
@@ -57,6 +57,11 @@ struct LibrarySourceBank {
         &'static mut Allocator,
     ); 2],
     selection: [Option<hir::DefId>; 2],
+    paths: [Option<(&'static str, &'static str)>; 2],
+    path_segments: [std::str::Split<'static, &'static str>; 2],
+    modules: [Option<&'static ModuleHeader>; 3],
+    module_walk: std::slice::Iter<'static, ModuleHeader>,
+    parent: ModuleId,
     declaration: [(
         &'static ast::Function,
         crate::frontend::project::FunctionAstKey,
@@ -87,9 +92,9 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
         };
         Diagnostic::new("E0700", "native-library", message, None)
     };
-    let name = crate::frontend::native_library::export_name(export).ok_or_else(|| {
+    let (path, name) = crate::frontend::native_library::export_path(export).ok_or_else(|| {
         vec![*failure(
-            "library export requires exactly crate::<ASCII identifier>",
+            "library export requires a crate:: path of ASCII identifiers",
         )]
     })?;
     let banks = std::mem::size_of::<LibrarySourceBank>() as u64;
@@ -126,12 +131,44 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
     }
     let facts = index::collect_originals(sources, limits, work, allocator).map_err(|e| vec![*e])?;
     let frozen = facts.finish(work, allocator)?;
-    let root = project
+    let mut module = project
         .modules()
         .first()
         .ok_or_else(|| vec![*association::bad()])?;
+    if !path.is_empty() {
+        for segment in path.split("::") {
+            let mut child = None;
+            for candidate in project.modules() {
+                work.debit(1, sources.eof(), "library export module lookup")
+                    .map_err(|error| vec![*error])?;
+                if candidate.parent != Some(ModuleId(module.file.0)) {
+                    continue;
+                }
+                let declaration = candidate
+                    .declaration
+                    .ok_or_else(|| vec![*association::bad()])?;
+                work.debit(
+                    (128 + segment.len()) as u64,
+                    declaration,
+                    "library export module name",
+                )
+                .map_err(|error| vec![*error])?;
+                if project.sources().text(declaration) == segment {
+                    child = Some(candidate);
+                    break;
+                }
+            }
+            module =
+                child.ok_or_else(|| vec![*failure("library export names an unknown module")])?;
+            if module.public.is_none() {
+                return Err(vec![*failure(
+                    "library export path requires public modules",
+                )]);
+            }
+        }
+    }
     let ast = project
-        .try_file_ast(root.file)
+        .try_file_ast(module.file)
         .ok_or_else(|| vec![*association::bad()])?;
     let mut selected = None;
     for (ordinal, function) in ast.functions.iter().enumerate() {
@@ -146,11 +183,11 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
         }
         if function.public.is_none() {
             return Err(vec![*failure(
-                "library export must name an explicitly public root function",
+                "library export must name an explicitly public function",
             )]);
         }
         let key = crate::frontend::project::FunctionAstKey {
-            file: root.file,
+            file: module.file,
             index: ordinal,
         };
         let id = frozen.def_for(key).map_err(|e| vec![*e])?;
@@ -160,7 +197,7 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
     }
     let export = selected.ok_or_else(|| {
         vec![*failure(
-            "library export does not name a declared public root function",
+            "library export does not name a declared public function",
         )]
     })?;
     let resolved = hir::resolve_project(&frozen, work)?;

@@ -119,11 +119,13 @@ class PythonNativePackageContracts(unittest.TestCase):
         self.assertEqual(config['payloads']['src/pricing.ox'], (self.root / 'src/pricing.ox').read_bytes())
 
     def test_declared_module_sources_are_preserved_in_the_sdist_without_tools(self):
-        entry = b'mod math;pub fn line_total(a:i32,b:i32,c:i32)->i32{return math::subtotal(a,b)/c;}\n'
-        helper = b'pub fn subtotal(unit:i32,quantity:i32)->i32{return unit*quantity;}\n'
+        entry = b'pub mod math;\n'
+        helper = b'pub fn line_total(a:i32,b:i32,c:i32)->i32{return a*b/c;}\n'
         (self.root / 'src/pricing.ox').write_bytes(entry)
         (self.root / 'src/math.ox').write_bytes(helper)
-        self.write_config(tool={**self.tool, 'sources': ['src/pricing.ox', 'src/math.ox']})
+        self.write_config(tool={**self.tool, 'sources': ['src/pricing.ox', 'src/math.ox'],
+                                'export': 'crate::math::line_total'})
+        self.assertEqual(backend.load_project(self.root)['call_name'], 'line_total')
         output = self.root / 'sdist'
         output.mkdir()
         with cwd(self.root), \
@@ -158,7 +160,8 @@ class PythonNativePackageContracts(unittest.TestCase):
             ('source', '/outside.ox'), ('source', 'src/../outside.ox'),
             ('source', 'src\\pricing.ox'), ('export', 'crate::x;whoami'),
             ('export', 'other::line_total'), ('profile', 'custom'),
-            ('export', 'crate::class'), ('export', 'crate::None'),
+            ('export', 'crate::class'), ('export', 'crate::None'), ('export', 'crate::nested::None'),
+            ('export', 'crate::nested::::value'), ('export', 'crate::a::' + 'n::' * 32 + 'value'),
             ('fuel', True), ('fuel', -1), ('fuel', 1000001),
             ('cflags', ['-Wl,unreviewed']), ('wheel-tag', 'cp310-abi3-manylinux_2_17_x86_64'),
         ):
