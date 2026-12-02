@@ -48,6 +48,7 @@ struct Options {
     invalid_test_jobs: bool,
     test_filter: Option<String>,
     invalid_test_filter: bool,
+    test_list: bool,
     words: Vec<String>,
     invalid: bool,
 }
@@ -180,6 +181,7 @@ impl Options {
                 "--workspace" => Some(&mut result.workspace),
                 "--versioned" if result.command() == "doc" => Some(&mut result.versioned_docs),
                 "--timings" if result.command() == "build" => Some(&mut result.build_timings),
+                "--list" if result.command() == "test" => Some(&mut result.test_list),
                 _ => None,
             };
             if let Some(flag) = flag {
@@ -1723,9 +1725,9 @@ fn test(
     let manifest = &snapshot.manifest;
     if options.words.len() != 1 || options.entry_mode.is_some() {
         return Err(if frontend::NativeBuildSettings::windows_msvc_host() {
-            "oxid test accepts --jobs, --filter, edition, message format and locking options. On Windows, declared tests require fn main() -> i32 with no parameters."
+            "oxid test accepts --jobs, --filter, --list, edition, message format and locking options. On Windows, declared tests require fn main() -> i32 with no parameters."
         } else {
-            "oxid test accepts --jobs, --filter, edition, message format and locking options."
+            "oxid test accepts --jobs, --filter, --list, edition, message format and locking options."
         }.into());
     }
     if manifest.tests.is_empty() {
@@ -1770,6 +1772,10 @@ fn test(
         let prepared = frontend::prepare_package_project(&graph.specs, Some(&test_entry))
             .map_err(|error| error.message())?;
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
+    }
+    if options.test_list {
+        test_runner::list(&entries, options)?;
+        return Ok(0);
     }
     let passed = test_runner::run(&entries, options, existing.is_some(), |test, output| {
         let name = test.name;

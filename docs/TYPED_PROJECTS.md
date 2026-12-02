@@ -68,6 +68,7 @@ for source limits and path rules.
 | `oxid check` | Check the project without running it. |
 | `oxid run` | Run its entry point. |
 | `oxid test [--filter NAME] [--jobs N]` | Run tests declared in `oxid.toml`. |
+| `oxid test --list` | List selected test names without running them. |
 | `oxid build` | Build an executable under `.oxid/bin/` using project settings. |
 | `oxid build --profile release` | Build with native optimization enabled. |
 | `oxid build --timings` | Show how much time each build stage takes. |
@@ -82,6 +83,7 @@ for source limits and path rules.
 Use `oxid test --jobs 4` to run up to four tests at a time. The runner reports results in the usual order. Omit `--jobs` to run tests one at a time.
 Use `oxid test --filter smoke` to run tests with `smoke` in their name.
 In a workspace, `--filter apps/server::smoke` selects by member path and test name.
+Combine `--list` with `--filter` to see the matching tests before running them.
 
 The commands find `oxid.toml` above the current directory. Build failures preserve
 the previous executable. `fmt` with a file path prints its result to stdout.
@@ -470,6 +472,14 @@ checksum recorded in `oxid.lock` and replaces the cached copy after verification
 ```sh
 oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0
 oxid run --frozen
+```
+
+If the file registry has moved or is unavailable, pass its HTTPS mirror to
+`repair-cache`. Use the original file registry URI from `oxid.lock`.
+
+```sh
+oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0 \
+  --from https://packages.example.com/ox --token-env OXID_REGISTRY_TOKEN
 ```
 
 `oxid package --frozen` includes cached registry libraries as local sources.

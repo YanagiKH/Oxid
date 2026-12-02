@@ -125,6 +125,12 @@ def serve(root, catalog, package, releases):
                 if self.path.endswith("artifact.tar"):
                     data = bytes([data[0] ^ 1]) + data[1:]
                 self.respond(200, data)
+            elif self.path.startswith("/wrong-length/") and self.path.removeprefix("/wrong-length") in releases:
+                data = releases[self.path.removeprefix("/wrong-length")]
+                if self.path.endswith("release.toml"):
+                    body, count = data.rsplit(b"bytes = ", 1)
+                    data = body + f"bytes = {int(count) + 1}\n".encode()
+                self.respond(200, data)
             elif self.path == "/corrupt":
                 self.respond(200, b"damaged source archive")
             elif self.path == "/oversized-package":
@@ -262,6 +268,33 @@ def verify_registry_mirror(compiler, root, base, releases, authorized, requests)
     require(result.stdout == b"42\n" and len(requests) == before,
             "the mirrored dependency graph could not run offline")
 
+    lock = (app / "oxid.lock").read_bytes()
+    cache = app / ".oxid/registry"
+    record = releases["/packages/math/1.2.0/release.toml"]
+    entry, = (folder for folder in cache.iterdir() if (folder / "release.toml").read_bytes() == record)
+    source = entry / "source/src/lib.ox"
+    original = source.read_bytes()
+    damaged = b"pub fn value() -> i32 { return -1; }\n"
+    source.write_bytes(damaged)
+    repair = ["registry", "repair-cache", registry.as_uri(), "math", "1.2.0", "--from"]
+    for origin, token, error, count in (
+            (base, [], b"authorization failed", 1),
+            (base + "/wrong-length", credentials, b"length differs from oxid.lock", 1),
+            (base + "/damaged", credentials, b"does not match its SHA-256/length", 2)):
+        before = len(requests)
+        result = invoke(compiler, app, authorized, [*repair, origin, *token], status=1)
+        require(error in result.stderr and len(requests) == before + count
+                and source.read_bytes() == damaged and (app / "oxid.lock").read_bytes() == lock,
+                "failed HTTPS repair changed the cache or lock")
+        require(not list(app.glob(".oxid-registry-*")) and not list(cache.glob(".oxid-registry-*")),
+                "failed HTTPS repair left temporary files")
+    before = len(requests)
+    invoke(compiler, app, authorized, [*repair, base, *credentials])
+    require(source.read_bytes() == original and (app / "oxid.lock").read_bytes() == lock
+            and len(requests) == before + 2, "HTTPS repair did not restore the locked source")
+    require(invoke(compiler, app, authorized, ["run", "--frozen"]).stdout == b"42\n"
+            and len(requests) == before + 2, "repaired project queried the registry during frozen execution")
+
 
 def verify(compiler, root):
     environment = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
@@ -315,7 +348,7 @@ def verify(compiler, root):
         require(requests[0] == ("/catalog", "Bearer " + TOKEN), "request did not authenticate")
         verify_source_download(compiler, root, base, package, authorized, requests)
         verify_registry_mirror(compiler, root, base, releases, authorized, requests)
-    print("HTTPS search, source package restore and registry mirroring passed")
+    print("HTTPS search, source package restore, registry mirroring and cache repair passed")
 
 
 def main():
