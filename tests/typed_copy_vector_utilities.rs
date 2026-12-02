@@ -2,7 +2,7 @@
 
 use std::{fs, path::PathBuf, process::Command};
 
-const SOURCE: &str = r#"
+const SCALAR_RETRY: &str = r#"
 use alloc::vec::new;
 use alloc::vec::try_push;
 use alloc::vec::try_resize;
@@ -49,6 +49,55 @@ fn main() -> i32 {
 }
 "#;
 
+const COPY_RECORDS: &str = r#"
+use alloc::vec::new;
+use alloc::vec::try_push;
+use alloc::vec::len;
+use alloc::vec::capacity;
+use alloc::vec::GrowStatus;
+use crate::owned_vec::PopResult;
+use crate::owned_vec::try_append_copy;
+use crate::owned_vec::pop_copy;
+
+#[derive(Copy)]
+struct Point { x: i32, y: i32 }
+
+fn main() -> i32 {
+    let mut destination = new::<Point>();
+    let mut pending = new::<Point>();
+    try_push(&mut destination, Point { x: 10, y: 1 });
+    try_push(&mut pending, Point { x: 20, y: 2 });
+    try_push(&mut pending, Point { x: 30, y: 3 });
+    let reserved = capacity(&pending);
+    let appended = try_append_copy(&mut destination, &mut pending);
+    match appended {
+        GrowStatus::Ok => {},
+        GrowStatus::CapacityOverflow => { return -1; },
+        GrowStatus::AllocationFailed => { return -2; },
+        GrowStatus::MemoryLimit => { return -3; },
+    }
+    if len(&pending) != 0 || capacity(&pending) != reserved || len(&destination) != 3 {
+        return -4;
+    }
+    let empty = pop_copy(&mut pending);
+    match empty {
+        PopResult::Empty => {},
+        PopResult::Value(unexpected) => { return -5; },
+    }
+    let removed = pop_copy(&mut destination);
+    match removed {
+        PopResult::Empty => { return -6; },
+        PopResult::Value(last) => {
+            if last.x != 30 || last.y != 3 || len(&destination) != 2 { return -7; }
+            let first = destination[0];
+            let second = destination[1];
+            if first.x != 10 || second.x != 20 { return -8; }
+            return 42;
+        },
+    }
+}
+"#;
+
 struct Project(PathBuf);
 
 impl Drop for Project {
@@ -57,9 +106,8 @@ impl Drop for Project {
     }
 }
 
-#[test]
-fn exhausted_copy_append_preserves_both_vectors_for_retry() {
-    let root = std::env::temp_dir().join(format!("oxid-copy-append-{}", std::process::id()));
+fn check(name: &str, source: &str, limit: u32) {
+    let root = std::env::temp_dir().join(format!("oxid-copy-{name}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let project = Project(root);
     let root = &project.0;
@@ -75,17 +123,17 @@ fn exhausted_copy_append_preserves_both_vectors_for_retry() {
         include_bytes!("../packages/owned_vec/src/lib.ox"),
     )
     .unwrap();
-    // Two eight-element i32 allocations fit. Reallocating the destination
-    // while both are live exceeds the limit.
     fs::write(
         root.join("oxid.toml"),
-        "[project]\nname=\"copy-append-test\"\nedition=\"typed-preview\"\n\
-         [build]\nentry-mode=\"result\"\n\
-         [dependencies]\nowned_vec=\"owned_vec\"\n\
-         [execution]\npolicy=\"hosted\"\nheap-limit=160\n",
+        format!(
+            "[project]\nname=\"copy-append-test\"\nedition=\"typed-preview\"\n\
+                [build]\nentry-mode=\"result\"\n\
+                [dependencies]\nowned_vec=\"owned_vec\"\n\
+                [execution]\npolicy=\"hosted\"\nheap-limit={limit}\n"
+        ),
     )
     .unwrap();
-    fs::write(root.join("src/main.ox"), SOURCE).unwrap();
+    fs::write(root.join("src/main.ox"), source).unwrap();
 
     let oxid = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_oxid"))
@@ -100,4 +148,16 @@ fn exhausted_copy_append_preserves_both_vectors_for_retry() {
     let ran = oxid(&["run", "--frozen"]);
     assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
     assert_eq!(ran.stdout, b"42\n");
+}
+
+#[test]
+fn exhausted_copy_append_preserves_both_vectors_for_retry() {
+    // Two eight-element i32 allocations fit. Reallocating the destination
+    // while both are live exceeds the limit.
+    check("scalar-retry", SCALAR_RETRY, 160);
+}
+
+#[test]
+fn record_append_preserves_order_and_leaves_reusable_capacity() {
+    check("records", COPY_RECORDS, 4096);
 }
