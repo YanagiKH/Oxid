@@ -33,7 +33,7 @@ For the prefix `xor`, the application alternates between `xor.a` and `xor.b`, sa
 
 Existing fixed-rate SGD model checkpoints remain readable. Default SGD training continues to use that format. The tensor library also provides a complete session format for custom SGD settings, clipping and learning-rate schedules.
 
-An interrupted or damaged latest file falls back to the other valid file. Missing files and failed integrity checks permit recovery; permission, allocation and other I/O errors stop the command. Use one trainer per checkpoint prefix.
+An interrupted or damaged latest file falls back to the other valid file. Use regular files for checkpoints. Missing files and failed integrity checks permit recovery; permission, allocation and other I/O errors stop the command. Use one trainer per checkpoint prefix.
 
 ## Packages
 

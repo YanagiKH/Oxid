@@ -3,41 +3,22 @@ use crate::tensor::Error;
 use crate::tensor::model::Model;
 use crate::tensor::optimizer::State;
 use crate::tensor::model::session::Decoded;
-use std::fs::OpenResult;
-use std::fs::create;
-use std::fs::open_read;
 
 pub struct Recovery { pub model: Model, pub optimizer: State, pub slot: i32, pub legacy: bool }
 
 pub fn save(path: &[u8], model: &Model, state: &State) -> TensorResult<()>{
     let encoded = crate::tensor::model::session::encode(&*model, &*state);
     match encoded {
-        TensorResult::Ok(bytes) => {
-            let opened = create(&*path);
-            match opened {
-                OpenResult::Opened(file) => { return crate::store(file, &bytes); },
-                OpenResult::Error(code) => { return TensorResult::<()>:: Err(Error::IoError(code)); },
-                OpenResult::AllocationFailed => { return TensorResult::<()>:: Err(Error::AllocationFailed); },
-                OpenResult::MemoryLimit => { return TensorResult::<()>:: Err(Error::MemoryLimit); }
-            }
-        },
+        TensorResult::Ok(bytes) => { return crate::storage::save_bytes(&*path, &bytes); },
         TensorResult::Err(error) => { return TensorResult::<()>:: Err(error); }
     }
 }
 
 pub fn load(path: &[u8]) -> TensorResult<Decoded>{
-    let opened = open_read(&*path);
-    match opened {
-        OpenResult::Opened(file) => {
-            let read = crate::read_all(file);
-            match read {
-                TensorResult::Ok(bytes) => { return crate::tensor::model::session::decode(&bytes); },
-                TensorResult::Err(error) => { return TensorResult::<Decoded>:: Err(error); }
-            }
-        },
-        OpenResult::Error(code) => { return TensorResult::<Decoded>:: Err(Error::IoError(code)); },
-        OpenResult::AllocationFailed => { return TensorResult::<Decoded>:: Err(Error::AllocationFailed); },
-        OpenResult::MemoryLimit => { return TensorResult::<Decoded>:: Err(Error::MemoryLimit); }
+    let read = crate::storage::load_bytes(&*path);
+    match read {
+        TensorResult::Ok(bytes) => { return crate::tensor::model::session::decode(&bytes); },
+        TensorResult::Err(error) => { return TensorResult::<Decoded>:: Err(error); }
     }
 }
 

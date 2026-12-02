@@ -1,19 +1,9 @@
 use crate::tensor::TensorResult;
 use crate::tensor::Error;
 use crate::tensor::model::Model;
-use alloc::bytes::ByteBuf;
-use std::fs::File;
 
 pub mod training;
 pub mod pipeline;
-
-fn store(file: File, bytes: &[u8]) -> TensorResult<()> {
-    return crate::storage::store(file, &*bytes);
-}
-
-fn read_all(file: File) -> TensorResult<ByteBuf> {
-    return crate::storage::read_all(file);
-}
 
 pub fn save(path: &[u8], model: &Model) -> TensorResult<()>{
     let encoded = crate::tensor::model::checkpoint::encode(&*model);
