@@ -310,13 +310,14 @@ pub(super) fn editor_complete(
         .map_err(|errors| super::editor::diagnostics(sources, &errors))
 }
 
-pub(super) fn editor_definition(
+pub(super) fn editor_declaration(
     packages: &[PackageSpec],
     entry: Option<&Path>,
     overlay: &super::project::editor_sources::SourceOverlay<'_>,
     path: &Path,
     offset: usize,
-) -> Result<super::editor::EditorDefinition, Vec<super::editor::EditorDiagnostic>> {
+    include_preview: bool,
+) -> Result<super::editor::EditorDeclaration, Vec<super::editor::EditorDiagnostic>> {
     let prepared =
         prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
@@ -327,10 +328,22 @@ pub(super) fn editor_definition(
         }
     };
     let sources = prepared.project().sources();
-    let location = super::editor::navigation::definition(owner, prepared.project(), path, offset)
-        .map_err(|errors| super::editor::diagnostics(sources, &errors))?;
-    Ok(super::editor::EditorDefinition {
-        location,
+    let target = super::editor::navigation::declaration_target(
+        owner,
+        prepared.project(),
+        path,
+        offset,
+        include_preview,
+    )
+    .map_err(|errors| super::editor::diagnostics(sources, &errors))?;
+    let preview = if include_preview {
+        target.and_then(|span| super::editor::navigation::declaration_text(owner, span))
+    } else {
+        None
+    };
+    Ok(super::editor::EditorDeclaration {
+        location: target.and_then(|span| super::editor::location(sources, span)),
+        preview,
         files: sources.files().len(),
         bytes: sources
             .files()

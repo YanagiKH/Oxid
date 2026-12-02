@@ -76,7 +76,7 @@ for source limits and path rules.
 | `oxid fmt --check` | List files in the project that need formatting. |
 | `oxid fmt --write` | Apply formatting to project source files. |
 | `oxid doc` | Generate public API documentation under `.oxid/doc/`. |
-| `oxid lsp --stdio` | Check open editor buffers and provide formatting. |
+| `oxid lsp --stdio` | Check, format and navigate your code in the editor. |
 | `oxid lock` | Record local dependency inputs in `oxid.lock`. |
 | `oxid doctor --native` | Check the native tools, SDK and project configuration. |
 
@@ -150,6 +150,10 @@ type-correct project, you can jump to each field in a read, assignment or
 borrow, such as `&settings.display`. Type arguments and type parameters link to
 their declarations. Navigation follows visible imports and reads unsaved source. See the [language server contract](../rfcs/0065-typed-language-server.md)
 and [navigation scope](../rfcs/0066-editor-symbol-navigation.md).
+
+Hover over a function call to see its signature, or over a parameter, local
+binding or record field to see its declaration. Hover reads unsaved changes in
+open project files.
 
 ## Generate API documentation
 
