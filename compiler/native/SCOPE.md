@@ -48,6 +48,10 @@ passed to it. The executable is included, so the count starts at 1.
 Use `std::env::arg_bytes(index, &mut bytes)` to copy an argument as raw
 bytes. Index 0 is the executable. Match `std::env::ArgStatus` to get the
 copied byte count or the required size when the destination is too small.
+In process mode, use `std::env::read_variable(&name, &mut bytes)` to read an
+inherited variable into a byte slice. `ReadSomeStatus::Data` gives the byte
+count, `Eof` means the variable is absent, and `Error` reports an invalid name
+or insufficient buffer space. Empty values return `Data(0)`.
 In process mode, `std::io::read_some(&mut bytes)` reads from stdin.
 `write_some(&bytes)` writes to stdout, and `write_stderr(&bytes)` writes to
 stderr. Match `ReadSomeStatus` or `WriteSomeStatus` for the transferred byte

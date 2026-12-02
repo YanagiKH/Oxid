@@ -1582,6 +1582,63 @@ fn main()->i32{
     return rows
 
 
+def verify_environment(compiler: Path, clang: Path, runtime: Path, reference: Path,
+                       output: Path, timeout: int) -> list[dict]:
+    evidence = output / "environment"
+    evidence.mkdir()
+    source = evidence / "main.ox"
+    source.write_text(r'''
+use std::env::read_variable as read;
+use std::io::ReadSomeStatus;
+fn status(value:ReadSomeStatus,tag:i32,payload:i32)->bool{
+    match value{
+        ReadSomeStatus::Data(count)=>{return tag==0&&count==payload;},
+        ReadSomeStatus::Eof=>{return tag==1;},
+        ReadSomeStatus::Error(code)=>{return tag==2&&code==payload;},
+    }
+}
+fn main()->i32{
+    let value=b"OXID_SCALAR_TEST_VALUE";
+    let empty=b"OXID_SCALAR_TEST_EMPTY";
+    let missing=b"OXID_SCALAR_TEST_MISSING";
+    let invalid=b"invalid=name";
+    let mut output=b"______";
+    if !status(read(&value,&mut output[1..4]),2,34){return 1;}
+    if !status(read(&missing,&mut output),1,0){return 2;}
+    if !status(read(&invalid,&mut output),2,22){return 3;}
+    if !status(read(&empty,&mut output),0,0){return 4;}
+    for index in 0..6{if output[index]!=95u8{return 5;}}
+    if !status(read(&value,&mut output[1..5]),0,4){return 6;}
+    let expected=b"_z\xe9\x9b\xaa_";
+    for index in 0..6{if output[index]!=expected[index]{return 7;}}
+    return 42;
+}
+''', encoding="ascii")
+    rows = []
+    environment = {b"OXID_SCALAR_TEST_VALUE": b"z\xe9\x9b\xaa", b"OXID_SCALAR_TEST_EMPTY": b""}
+
+    def observe(name, command):
+        result = subprocess.run(command, cwd=evidence, env=environment, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=timeout)
+        rows.append(record(evidence, name, command, result))
+        require((result.returncode, result.stdout, result.stderr) == (42, b"", b""),
+                name + ": inherited environment bytes or status differ")
+
+    reference_command = [str(reference), "run", str(source), "--edition=typed-preview", "--entry-mode=process"]
+    observe("reference", reference_command)
+    command = driver.compiler_command(compiler, source, driver.host_target())
+    check_source_rejection("environment reads in result entry mode", run(command, evidence, timeout), source)
+    for profile in ("dev", "release"):
+        driver.build(compiler, source, clang, runtime, evidence / profile, profile, timeout,
+                     evidence / (profile + "-build"), entry_mode="process")
+    source.unlink()
+    for profile in ("dev", "release"):
+        relocated = evidence / ("relocated-" + profile)
+        (evidence / profile).rename(relocated)
+        observe(profile, [str(relocated)])
+    return rows
+
+
 def verify_file_reads(compiler: Path, clang: Path, runtime: Path, reference: Path,
                       output: Path, timeout: int) -> list[dict]:
     evidence = output / "file-reads"
@@ -2166,6 +2223,8 @@ def verify(args) -> dict:
             report["binary_io"] = verify_binary_io(compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             rebuilt = output / "native-rebuild/deployed/c3" if args.verify_rebuild else compiler
+            report["environment"] = verify_environment(rebuilt, clang, runtime,
+                args.reference.resolve(strict=True), output, args.timeout)
             report["file_reads"] = verify_file_reads(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             report["file_writes"] = verify_file_writes(compiler, clang, runtime,

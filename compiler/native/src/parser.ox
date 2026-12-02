@@ -14,6 +14,7 @@ use crate::model::function;
 use crate::model::function_binding;
 use crate::model::argument_count_binding;
 use crate::model::argument_bytes_binding;
+use crate::model::environment_binding;
 use crate::model::unix_millis_binding;
 use crate::model::sleep_millis_binding;
 use crate::model::is_time_operation;
@@ -448,6 +449,17 @@ fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
         truncate(&mut *c.loans, outer_loans);
         if c.error != 0 { return invalid(); }
         return crate::emit::argument_bytes(&mut *c, index, view);
+    }
+    if target == environment_binding() {
+        let outer_loans = len(&*c.loans);
+        expect(&mut *c, 20);
+        let name = slice_argument(&mut *c, slice_type(4, false), depth);
+        expect(&mut *c, 26);
+        let output = slice_argument(&mut *c, slice_type(4, true), depth);
+        expect(&mut *c, 21);
+        truncate(&mut *c.loans, outer_loans);
+        if c.error != 0 { return invalid(); }
+        return crate::emit::environment_bytes(&mut *c, name, output);
     }
     if is_binary_io_binding(target) {
         let reading = target == read_some_binding();

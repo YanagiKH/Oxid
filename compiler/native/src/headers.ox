@@ -16,6 +16,7 @@ use crate::model::function;
 use crate::model::function_binding;
 use crate::model::argument_count_binding;
 use crate::model::argument_bytes_binding;
+use crate::model::environment_binding;
 use crate::model::argument_status_binding;
 use crate::model::monotonic_millis_binding;
 use crate::model::unix_millis_binding;
@@ -510,9 +511,11 @@ fn standard_import(c: &mut Compiler) -> i32 {
         let count_name = b"arg_count";
         let bytes_name = b"arg_bytes";
         let status_name = b"ArgStatus";
+        let variable_name = b"read_variable";
         if word(&*c.source, item.start, item.end, &count_name) { return argument_count_binding(); }
         if word(&*c.source, item.start, item.end, &bytes_name) { return argument_bytes_binding(); }
         if word(&*c.source, item.start, item.end, &status_name) { return argument_status_binding(); }
+        if word(&*c.source, item.start, item.end, &variable_name) { return environment_binding(); }
     }
     fail(&mut *c); return -1;
 }
@@ -639,7 +642,8 @@ fn register_standard_types(c: &mut Compiler) -> () {
     for index in 0..len(&*c.imports) {
         let row = c.imports[index];
         let binding = row.path_start;
-        read = read || binding == read_some_binding() || binding == read_status_binding() || binding == file_read_binding();
+        read = read || binding == read_some_binding() || binding == read_status_binding()
+            || binding == file_read_binding() || binding == environment_binding();
         write = write || binding == write_some_binding() || binding == write_stderr_binding()
             || binding == write_status_binding() || binding == file_write_binding();
         arguments = arguments || binding == argument_bytes_binding() || binding == argument_status_binding();
@@ -750,6 +754,10 @@ fn resolve_imports(c: &mut Compiler) -> () {
         if target == argument_bytes_binding() {
             c.uses_argument_count = true;
             c.uses_argument_bytes = true;
+        }
+        if target == environment_binding() {
+            if !c.process_entry { fail(&mut *c); return; }
+            c.uses_environment = true;
         }
         if is_binary_io_binding(target) {
             if !c.process_entry { fail(&mut *c); return; }
