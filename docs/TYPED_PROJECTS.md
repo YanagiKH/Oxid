@@ -31,7 +31,7 @@ when creating the project.
 
 ## Windows projects
 
-Windows MSVC x64 supports a single project without dependencies on a local NTFS
+Windows MSVC x64 supports a single project without dependencies on a local NTFS or ReFS
 drive. Open the Visual Studio x64 Native Tools Command Prompt with the Windows
 SDK and complete LLVM 19.1.7 toolchain available:
 

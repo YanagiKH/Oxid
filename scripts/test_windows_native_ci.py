@@ -26,6 +26,7 @@ SDK_STEP = 'Initialize the installed x64 Visual Studio and Windows SDK'
 LLVM_STEP = 'Verify and extract the complete LLVM 19.1.7 toolchain'
 BUILD_STEP = 'Build both compiler profiles'
 TEST_STEP = 'Verify Windows diagnosis, capture limits and source admission'
+REFS_STEP = 'Verify projects on a local ReFS volume'
 TIMING_STEP = 'Verify Windows native clocks and timers'
 ENVIRONMENT_STEP = 'Verify Windows native environment reads'
 VERIFY_STEP = 'Verify PE execution, publication and standalone deployment'
@@ -50,6 +51,21 @@ DOCTOR_TESTS = (
     'environment_uses_unicode_ordinal_names_and_keeps_raw_values',
     'process_arguments_keep_empty_unicode_quotes_and_trailing_backslashes',
 )
+
+REFS_COMMANDS = r'''
+$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+if ($drive.DriveType -eq [IO.DriveType]::Fixed -and $drive.DriveFormat -ceq 'ReFS') {
+  Write-Host "Running Windows project tests on ReFS ($($drive.Name))."
+  $env:TEMP = $env:RUNNER_TEMP
+  $env:TMP = $env:RUNNER_TEMP
+  cargo test --locked --bin oxid frontend::project::filesystem::windows::tests:: -- --test-threads=1
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  cargo test --locked --test typed_windows_native -- --include-ignored --test-threads=1
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} else {
+  Write-Host 'ReFS project tests require a runner with a local ReFS volume.'
+}
+'''
 
 # Preserve the executable initialization and authentication checks, while allowing
 # indentation, blank lines, and explanatory comments to change independently.
@@ -284,6 +300,11 @@ def validate_windows_native_job(workflow):
     require(steps.index(checkouts[0]) < steps.index(stage) < steps.index(named(SDK_STEP)),
             'the checked-out commit must be staged before running Windows qualification')
     scalar(named(SDK_STEP), 'working-directory', NTFS_SOURCE)
+    refs = named(REFS_STEP)
+    scalar(refs, 'working-directory', NTFS_SOURCE)
+    scalar(refs, 'shell', 'pwsh')
+    require(step_commands(refs) == command_lines(REFS_COMMANDS),
+            'ReFS tests must use the actual ReFS volume and preserve failures')
 
     for name, expected in ((SDK_STEP, SDK_COMMANDS), (LLVM_STEP, LLVM_COMMANDS)):
         step = named(name)

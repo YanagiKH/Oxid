@@ -1,4 +1,4 @@
-//! Local NTFS module admission under the ordinary stable-filesystem contract.
+//! Local NTFS and ReFS module admission under the stable-filesystem contract.
 //! Handles bind inspection to reads; this is not a concurrent-filesystem sandbox.
 use super::{
     add, io_error, path_units, resource, scan_entries_at as scan_entries, Allocator, Diagnostic,
@@ -30,6 +30,9 @@ const FILE_FLAG_POSIX_SEMANTICS: u32 = 0x0100_0000;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_TYPE_DISK: u32 = 1;
 const VOLUME_NAME_GUID: u32 = 1;
+const FILE_ID_INFO_CLASS: i32 = 18;
+const NTFS_NAME: [u16; 4] = [b'N' as u16, b'T' as u16, b'F' as u16, b'S' as u16];
+const REFS_NAME: [u16; 4] = [b'R' as u16, b'e' as u16, b'F' as u16, b'S' as u16];
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -54,6 +57,13 @@ struct FileInformation {
     index_low: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Identity {
+    volume: u64,
+    file: [u8; 16],
+}
+
 const _: () = {
     assert!(size_of::<FileTime>() == 8);
     assert!(align_of::<FileTime>() == 4);
@@ -69,6 +79,10 @@ const _: () = {
     assert!(offset_of!(FileInformation, links) == 40);
     assert!(offset_of!(FileInformation, index_high) == 44);
     assert!(offset_of!(FileInformation, index_low) == 48);
+    assert!(size_of::<Identity>() == 24);
+    assert!(align_of::<Identity>() == 8);
+    assert!(offset_of!(Identity, volume) == 0);
+    assert!(offset_of!(Identity, file) == 8);
 };
 
 #[link(name = "Kernel32")]
@@ -85,6 +99,12 @@ unsafe extern "system" {
     fn GetFileType(file: RawHandle) -> u32;
     fn SetLastError(code: u32);
     fn GetFileInformationByHandle(file: RawHandle, information: *mut FileInformation) -> i32;
+    fn GetFileInformationByHandleEx(
+        file: RawHandle,
+        class: i32,
+        information: *mut c_void,
+        size: u32,
+    ) -> i32;
     fn GetFinalPathNameByHandleW(file: RawHandle, path: *mut u16, capacity: u32, flags: u32)
         -> u32;
     fn GetVolumeInformationByHandleW(
@@ -97,20 +117,6 @@ unsafe extern "system" {
         filesystem: *mut u16,
         filesystem_capacity: u32,
     ) -> i32;
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Identity {
-    volume: u32,
-    index: u64,
-}
-impl FileInformation {
-    fn identity(self) -> Identity {
-        Identity {
-            volume: self.volume,
-            index: (u64::from(self.index_high) << 32) | u64::from(self.index_low),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -149,12 +155,12 @@ impl VerifiedChild {
                     origin,
                 )
             })?;
-            let actual = information(&parent.file, true, origin)?.identity();
+            let actual = information(&parent.file, true, origin)?;
             if actual != parent.identity || actual.volume != self.identity.volume {
                 return Err(policy("module ancestor changed during loading", origin));
             }
         }
-        if information(&self.file, false, origin)?.identity() != self.identity {
+        if information(&self.file, false, origin)? != self.identity {
             return Err(policy("module source changed during loading", origin));
         }
         Ok(())
@@ -165,6 +171,7 @@ pub(in crate::frontend::project) fn fixed_scratch_bytes() -> Option<usize> {
     size_of::<VerifiedChild>()
         .checked_add(size_of::<Scratch>())?
         .checked_add(2 * size_of::<FileInformation>())?
+        .checked_add(2 * size_of::<Identity>())?
         .checked_add(size_of::<[u16; 32]>())?
         .checked_add(3 * size_of::<u32>())
 }
@@ -291,7 +298,7 @@ fn information(
     file: &File,
     directory: bool,
     origin: Option<Span>,
-) -> Result<FileInformation, Box<Diagnostic>> {
+) -> Result<Identity, Box<Diagnostic>> {
     // SAFETY: These APIs borrow a live, owned file handle. The output has the
     // checked C layout above and stays writable for the complete call.
     let kind = unsafe {
@@ -330,7 +337,20 @@ fn information(
             origin,
         ));
     }
-    Ok(value)
+    let mut identity = Identity::default();
+    // SAFETY: The live handle and checked FILE_ID_INFO layout cover the full call.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ID_INFO_CLASS,
+            std::ptr::from_mut(&mut identity).cast(),
+            size_of::<Identity>() as u32,
+        )
+    } == 0
+    {
+        return Err(io_error(io::Error::last_os_error(), "", origin));
+    }
+    Ok(identity)
 }
 
 fn open(
@@ -389,7 +409,7 @@ fn open(
     // SAFETY: CreateFileW returned one valid uniquely owned handle. File closes
     // it on all later errors; no other owner receives the raw value.
     let file = unsafe { File::from_raw_handle(raw) };
-    let identity = information(&file, directory, origin)?.identity();
+    let identity = information(&file, directory, origin)?;
     Ok((file, identity))
 }
 
@@ -432,27 +452,24 @@ fn volume(file: &File, identity: Identity, origin: Option<Span>) -> Result<(), B
         maximum_component,
     ) {
         return Err(policy(
-            "Windows module source policy is qualified only on ordinary local NTFS volumes",
+            "Oxid reads Windows projects from local NTFS or ReFS drives",
             origin,
         ));
     }
     Ok(())
 }
 
-fn qualified_volume(name: &[u16], serial: u32, expected: u32, maximum_component: u32) -> bool {
-    name == [
-        u16::from(b'N'),
-        u16::from(b'T'),
-        u16::from(b'F'),
-        u16::from(b'S'),
-    ] && serial == expected
+fn qualified_volume(name: &[u16], serial: u32, expected: u64, maximum_component: u32) -> bool {
+    // The volume API reports a DWORD. Compare full serials between handles.
+    (name == NTFS_NAME || name == REFS_NAME)
+        && serial == expected as u32
         && maximum_component == 255
 }
 
 fn pathname_error(error: io::Error, flags: u32, origin: Option<Span>) -> Box<Diagnostic> {
     if flags == VOLUME_NAME_GUID && matches!(error.raw_os_error(), Some(1 | 3 | 50 | 87)) {
         return policy(
-            "Windows module source policy requires an ordinary local NTFS volume identity",
+            "Oxid requires a local Windows volume for project source files",
             origin,
         );
     }
@@ -565,8 +582,7 @@ fn local_volume_name(
     allocator: &mut Allocator,
     origin: Option<Span>,
 ) -> Result<(), Box<Diagnostic>> {
-    // Network shares have no volume GUID. A drive-shaped pathname plus the
-    // server's reported NTFS name must never be mistaken for local storage.
+    // Network shares have no volume GUID. A filesystem name alone cannot establish local storage.
     let wide = query_name(
         file,
         VOLUME_NAME_GUID,
@@ -585,7 +601,7 @@ fn validate_volume_name(
 ) -> Result<(), Box<Diagnostic>> {
     let reject = || {
         policy(
-            "Windows module source policy requires an ordinary local NTFS volume identity",
+            "Oxid requires a local Windows volume for project source files",
             origin,
         )
     };
@@ -725,7 +741,7 @@ fn verify_at(
         let (file, identity) = open(&probe, directory, &scratch, allocator, origin)?;
         if identity.volume != root_identity.volume {
             return Err(policy(
-                "module path leaves its admitted NTFS volume",
+                "module path leaves the local volume that contains the project root",
                 origin,
             ));
         }
@@ -1260,12 +1276,14 @@ mod tests {
     }
 
     #[test]
-    fn volume_admission_requires_the_actual_ntfs_identity_and_component_contract() {
+    fn volume_admission_checks_the_filesystem_serial_and_component_limit() {
         let ntfs = [78, 84, 70, 83];
+        let refs = [82, 101, 70, 83];
         assert!(qualified_volume(&ntfs, 7, 7, 255));
+        assert!(qualified_volume(&refs, 7, (1 << 40) | 7, 255));
         for (name, serial, expected, maximum) in [
             (&[70, 65, 84, 51, 50][..], 7, 7, 255),
-            (&[82, 101, 70, 83][..], 7, 7, 255),
+            (&refs[..], 8, 7, 255),
             (&ntfs[..], 8, 7, 255),
             (&ntfs[..], 7, 7, 256),
             (&ntfs[..], 7, 7, 0),
