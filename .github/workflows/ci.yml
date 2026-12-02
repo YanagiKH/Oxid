@@ -1286,6 +1286,34 @@ jobs:
           cargo run --release --locked -- --version
           cargo run --release --locked -- bootstrap
           cargo run --release --locked -- bootstrap --check
+      - name: Verify source loading on a local ReFS volume
+        working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          if ($volume.DriveType -ne [IO.DriveType]::Fixed -or $volume.DriveFormat -cne 'ReFS') {
+            Write-Host 'ReFS source tests require a runner with a local ReFS volume.'
+            return
+          }
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          cargo test --locked --bin oxid frontend::project::filesystem::windows::tests:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = (Resolve-Path 'target/release/oxid.exe').Path
+          $project = Join-Path $env:RUNNER_TEMP ('oxid-refs-' + [Guid]::NewGuid().ToString('N'))
+          & $compiler new $project --edition typed-preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location -LiteralPath $project
+          try {
+            foreach ($command in @('check', 'test', 'run')) {
+              & $compiler $command
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            Pop-Location
+          }
+          Write-Host "Oxid created, checked, tested and ran a project on ReFS ($($volume.Name))."
       - name: Verify current typed formatter
         working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         shell: bash
