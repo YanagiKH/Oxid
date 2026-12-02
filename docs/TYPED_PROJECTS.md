@@ -67,19 +67,28 @@ for source limits and path rules.
 |---|---|
 | `oxid check` | Check the project without running it. |
 | `oxid run` | Run its entry point. |
-| `oxid test [--jobs N]` | Run tests declared in `oxid.toml`. |
+| `oxid test [--filter NAME] [--jobs N]` | Run tests declared in `oxid.toml`. |
 | `oxid build` | Build an executable under `.oxid/bin/` using project settings. |
 | `oxid build --profile release` | Build with native optimization enabled. |
+| `oxid build --timings` | Show how much time each build stage takes. |
 | `oxid fmt src/main.ox` | Print formatted source; add `--check` to check formatting. |
+| `oxid fmt --check` | List files in the project that need formatting. |
+| `oxid fmt --write` | Apply formatting to project source files. |
 | `oxid doc` | Generate public API documentation under `.oxid/doc/`. |
 | `oxid lsp --stdio` | Check open editor buffers and provide formatting. |
 | `oxid lock` | Record local dependency inputs in `oxid.lock`. |
 | `oxid doctor --native` | Check the native tools, SDK and project configuration. |
 
 Use `oxid test --jobs 4` to run up to four tests at a time. The runner reports results in the usual order. Omit `--jobs` to run tests one at a time.
+Use `oxid test --filter smoke` to run tests with `smoke` in their name.
+In a workspace, `--filter apps/server::smoke` selects by member path and test name.
 
 The commands find `oxid.toml` above the current directory. Build failures preserve
-the previous executable. `fmt` takes one file and writes its result to stdout.
+the previous executable. `fmt` with a file path prints its result to stdout.
+Use `oxid build --timings --workspace` to measure a workspace build.
+Both project formatting commands cover the entry, its modules and the tests
+declared in `oxid.toml`. Add `--workspace` to select every member or `-p NAME`
+to select one.
 
 ## Edit with live diagnostics
 
@@ -134,9 +143,10 @@ resolved offline; prepare Git dependencies with ordinary project commands first.
 Manifests and lockfiles are read from disk. Diagnostics reflect editor source
 buffers and do not replace `oxid check --frozen` for saved-input verification.
 Use Go to Definition on a named type, a record or field in a constructor or
-destructuring pattern, or a variant in a constructor or `match` arm. Type
-arguments and type parameters also link to their declarations. Navigation follows
-visible imports and reads unsaved source. See the [language server contract](../rfcs/0065-typed-language-server.md)
+destructuring pattern, or a variant in a constructor or `match` arm. In a
+type-correct project, you can also jump to each field in a read or assignment
+such as `settings.display.width`. Type arguments and type parameters link to
+their declarations. Navigation follows visible imports and reads unsaved source. See the [language server contract](../rfcs/0065-typed-language-server.md)
 and [navigation scope](../rfcs/0066-editor-symbol-navigation.md).
 
 ## Generate API documentation
@@ -155,6 +165,11 @@ Use `oxid doc --workspace` for every workspace member or
 the workspace root. Locking options such as `--frozen` also apply. All selected
 packages are checked before replacing a page; checking or file publication
 failures preserve the previous page. The command generates documentation without running the program.
+
+Use `oxid doc --versioned --frozen` to keep a separate HTML page for the
+package version in `oxid.toml`. For a workspace member, run
+`oxid doc --versioned --package math --frozen`. Open or share
+`.oxid/doc/versions/math/1.2.3/index.html`, using your package name and version.
 
 ## Project settings
 
@@ -182,15 +197,38 @@ standard error. It returns `WriteSomeStatus::Written(count)` or
 `WriteSomeStatus::Error(code)`. Handle short writes by passing the remaining
 bytes in the next call. `std::io::write_some` writes to standard output.
 
-On Linux and macOS, import `enable_termination_notifications` and
-`termination_requested` from `std::process`. Call `enable_termination_notifications()`
-from `main` to receive SIGINT and SIGTERM. If it returns true, poll
+Import `enable_termination_notifications` and `termination_requested` from
+`std::process`. Call `enable_termination_notifications()` from a process entry
+to receive SIGINT and SIGTERM on Linux and macOS, or Ctrl+C and Ctrl+Break in a
+Windows x64 console. If it returns true, poll
 `termination_requested()` between work items and return from `main` to close
 files and release other owned values.
 Import `wait_for_termination` from `std::process` to wait when there is no work
 ready. Pass a timeout in milliseconds. It returns true after a notification and
 false when the wait expires. A zero timeout polls immediately. Negative timeouts
 and calls before enabling notifications return false immediately.
+
+On Linux and macOS, enable notifications before using `std::process::wait_for_stdin(1000)` to
+wait up to one second for input. It returns true when a read can proceed,
+including when the input stream closes. A timeout, termination notification,
+or unavailable input returns false. Check `termination_requested()` to decide
+when to exit. Pass zero to check immediately.
+
+## Reading environment variables
+
+In a process entry, import `std::env::read_variable` and
+`std::io::ReadSomeStatus`. Pass the variable's name and a separate mutable byte buffer.
+
+```oxid
+let name = b"TERM";
+let mut value = b"                                ";
+let received = read_variable(&name, &mut value);
+```
+
+`Data(n)` means the first `n` bytes are available. An empty value returns
+`Data(0)`. A missing variable returns `Eof`. The buffer stays intact if the
+name is invalid or the value does not fit. Names are ASCII and may contain up
+to 255 bytes. The largest value this call copies is 32 KiB.
 
 ## Measuring elapsed time
 
@@ -219,6 +257,11 @@ and use `seeded(42u32)` to create a generator. Call `below(&mut generator, 100u3
 to draw a number from 0 to 99. Reuse the seed to repeat the same sequence.
 
 ## Reading and writing file buffers
+
+Use `open_regular_read(&path)` from `std::fs` to read a regular file.
+It returns `OpenResult::Opened(file)` or an error. On Linux and macOS it
+rejects named pipes immediately, even when the path is a symbolic link.
+Use `open_read(&path)` when you want to read from a pipe.
 
 Use `open_append(&path)` from `std::fs` to add bytes at the end of a file.
 It creates the file when needed and preserves existing contents.
@@ -355,6 +398,40 @@ author lock and the library's declared tests without running their bodies.
 Use dependencies from the same registry when publishing. The published library
 records the dependency versions from your lockfile.
 
+Find packages by name or prefix. The search lists the newest available version
+of each match and skips releases that have been yanked.
+
+```sh
+oxid registry search file:///home/me/oxid-registry math
+```
+
+To let people browse your registry over HTTPS, export its catalog and serve
+the resulting file at an HTTPS address.
+
+```sh
+oxid registry catalog file:///home/me/oxid-registry > packages.txt
+oxid registry search https://packages.example.com/ox/packages.txt math
+```
+
+HTTPS search uses curl. If your server requires a bearer token, put it in
+an environment variable and pass the variable's name with `--token-env`.
+
+```sh
+oxid registry search https://packages.example.com/ox/packages.txt math --token-env OXID_REGISTRY_TOKEN
+```
+
+To mirror a published release, serve your registry's `packages/` directory
+over HTTPS and share the SHA-256 printed by `oxid publish`. On the receiving
+machine, create a local registry and mirror the release and its dependencies.
+
+```sh
+oxid registry init /home/me/oxid-registry
+oxid registry mirror file:///home/me/oxid-registry math 1.2.0 \
+  https://packages.example.com/ox --sha256 "$MATH_SHA256"
+```
+
+Add `--token-env OXID_REGISTRY_TOKEN` for a private HTTPS server.
+
 Choose an alias, package name and version for each dependency.
 
 ```toml
@@ -432,12 +509,25 @@ still checked, and the runtime and executable are rebuilt. The cache reports
 
 ## Share source packages
 
+Use Linux or macOS on x86_64 or ARM64 to create and extract source packages.
+
 ```sh
 oxid lock
 oxid package --frozen --output application.oxpkg.tar
 oxid package --verify application.oxpkg.tar
 oxid package --extract application.oxpkg.tar --output restored
 ```
+
+To restore a package from an HTTPS server, use its URL in place of the archive
+path and supply the publisher's SHA-256 checksum.
+
+```sh
+oxid package --extract https://packages.example.com/application.oxpkg.tar --sha256 "$PACKAGE_SHA256" --output restored
+```
+
+HTTPS downloads use curl. Add `--token-env OXID_REGISTRY_TOKEN` if the server
+requires a bearer token. Use `--verify` with the same URL and checksum to
+check the archive before extracting it.
 
 A source package includes the project, local dependencies, declared tests and
 matching lock. Extraction requires a new directory. Enter the project root

@@ -415,6 +415,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             Function::EnableTermination
             | Function::TerminationRequested
             | Function::WaitForTermination
+            | Function::WaitForStdin
             | Function::MonotonicMillis
             | Function::UnixMillis
             | Function::SleepMillis => {
@@ -447,7 +448,8 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             Function::ReadSome
             | Function::WriteSome
             | Function::WriteStderr
-            | Function::ArgBytes => {
+            | Function::ArgBytes
+            | Function::ReadVariable => {
                 return Err(bad("binary operation requires prepared delivery", span));
             }
             Function::Len | Function::Capacity => {

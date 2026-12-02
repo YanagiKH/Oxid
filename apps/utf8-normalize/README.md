@@ -16,7 +16,7 @@ oxid build -p app --profile=release --frozen
 app/.oxid/bin/utf8-normalize < input.txt > output.txt
 ```
 
-Native builds require Linux x86_64 and LLVM 19.1.7. Set `OXID_LLVM_BIN` to the
+Native builds require Linux x86_64 or ARM64 and LLVM 19.1.7. Set `OXID_LLVM_BIN` to the
 directory containing `clang`, `opt`, and `ld.lld` if needed. The executable can
 be copied elsewhere and run without Oxid or the application sources.
 
@@ -43,11 +43,28 @@ status before using the file.
 
 | Exit status | Meaning |
 | --- | --- |
-| 0 | All normalized text was written. |
+| 0 | All normalized text was written, or `--help` printed usage. |
+| 64 | An argument was unrecognized or extra arguments were supplied. |
 | 65 | The input is not valid UTF-8. |
 | 70 | Buffer capacity would overflow. |
 | 71 | Allocation failed or the memory limit was reached. |
 | 74 | Reading or writing failed, or a write made no progress. |
+
+To send the workspace and its library for an offline rebuild, run this from
+`apps/utf8-normalize` after creating the lock:
+
+```sh
+oxid package --workspace --frozen --output utf8-normalize.oxpkg.tar
+```
+
+Send the archive and the SHA-256 printed by Oxid. Use that checksum to unpack
+into a new directory and build with the same LLVM version:
+
+```sh
+oxid package --extract utf8-normalize.oxpkg.tar --sha256 "$checksum" --output unpacked
+cd unpacked/source/apps/utf8-normalize
+oxid build -p app --profile=release --frozen
+```
 
 The reusable [`utf8-text` library](../../packages/utf8_text/README.md) provides
 validation, owned text, Unicode scalar appends, and truncation at character
@@ -56,4 +73,13 @@ boundaries. To run its API checks after creating the workspace lock:
 ```sh
 cd contracts
 oxid test --frozen
+```
+
+From the repository root, compare the streaming build with an equivalent Rust
+program on the same inputs. The comparison checks the output bytes before
+recording timings.
+
+```sh
+python3 scripts/benchmark_utf8_application.py --oxid "$(command -v oxid)" \
+  --llvm-bin "$OXID_LLVM_BIN" --output utf8-benchmark.json
 ```

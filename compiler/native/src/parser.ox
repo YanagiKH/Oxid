@@ -14,6 +14,13 @@ use crate::model::function;
 use crate::model::function_binding;
 use crate::model::argument_count_binding;
 use crate::model::argument_bytes_binding;
+use crate::model::unix_millis_binding;
+use crate::model::sleep_millis_binding;
+use crate::model::is_time_operation;
+use crate::model::enable_termination_binding;
+use crate::model::wait_for_termination_binding;
+use crate::model::wait_for_stdin_binding;
+use crate::model::is_termination_operation;
 use crate::model::byte_operation_binding;
 use crate::model::is_byte_operation;
 use crate::model::is_byte_buffer;
@@ -286,7 +293,8 @@ fn record_argument(c: &mut Compiler, expected: i32) -> Value {
 }
 fn vector_constructor(c: &mut Compiler) -> Value {
     expect(&mut *c, 45);
-    let ty = vector_type_argument(&mut *c);
+    let owner = c.functions[c.current];
+    let ty = vector_type_argument(&mut *c, owner.source_module);
     expect(&mut *c, 20); expect(&mut *c, 21);
     if c.error != 0 { return invalid(); }
     return Value { ty: ty, id: -1 };
@@ -384,6 +392,34 @@ fn file_call(c: &mut Compiler, target: i32, depth: i32) -> Value {
     if c.error != 0 { return invalid(); }
     return crate::emit::file_io(&mut *c, operation, file, destination);
 }
+fn time_call(c: &mut Compiler, target: i32, depth: i32) -> Value {
+    expect(&mut *c, 20);
+    if target == sleep_millis_binding() {
+        let duration = expression(&mut *c, 1, depth + 1);
+        if duration.ty != 1 { fail(&mut *c); return invalid(); }
+        expect(&mut *c, 21);
+        if c.error != 0 { return invalid(); }
+        return crate::emit::sleep_millis(&mut *c, duration);
+    }
+    expect(&mut *c, 21);
+    if c.error != 0 { return invalid(); }
+    return crate::emit::clock_millis(&mut *c, target == unix_millis_binding());
+}
+
+fn termination_call(c: &mut Compiler, target: i32, depth: i32) -> Value {
+    expect(&mut *c, 20);
+    if target <= wait_for_termination_binding() {
+        let duration = expression(&mut *c, 1, depth + 1);
+        if duration.ty != 1 { fail(&mut *c); return invalid(); }
+        expect(&mut *c, 21);
+        if c.error != 0 { return invalid(); }
+        return crate::emit::termination_wait(&mut *c, duration, target == wait_for_stdin_binding());
+    }
+    expect(&mut *c, 21);
+    if c.error != 0 { return invalid(); }
+    return crate::emit::termination_flag(&mut *c, target == enable_termination_binding());
+}
+
 fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
     if is_vector_operation(target) {
         return vector_call(&mut *c, vector_operation_binding(0) - target, depth);
@@ -394,6 +430,8 @@ fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
     if is_byte_operation(target) {
         return byte_buffer_call(&mut *c, byte_operation_binding(0) - target, depth);
     }
+    if is_time_operation(target) { return time_call(&mut *c, target, depth); }
+    if is_termination_operation(target) { return termination_call(&mut *c, target, depth); }
     if target == argument_count_binding() {
         expect(&mut *c, 20); expect(&mut *c, 21);
         if c.error != 0 { return invalid(); }
@@ -449,7 +487,7 @@ fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
     if count != f.count { fail(&mut *c); return invalid(); }
     // Nested calls keep the loans of their enclosing argument list.
     truncate(&mut *c.loans, outer_loans);
-    if c.call_sites >= 4096 { c.error = 68; return invalid(); }
+    if c.call_sites >= 16384 { c.error = 68; return invalid(); }
     c.call_sites = c.call_sites + 1;
     return crate::emit::call(&mut *c, target, &args, f.result);
 }
@@ -672,7 +710,7 @@ fn vector_field_value(c: &mut Compiler, binding: Binding, position: i32,
     }
     let buffer = vector_field_reference(&mut *c, binding, path);
     let pointer = crate::emit::vector_index(&mut *c, buffer, index, element);
-    return crate::emit::load_element(&mut *c, pointer, element);
+    return crate::emit::vector_load(&mut *c, pointer, element);
 }
 
 fn field_value(c: &mut Compiler, binding: Binding, position: i32, depth: i32) -> Value {
@@ -740,7 +778,7 @@ fn named_value(c: &mut Compiler, depth: i32) -> Value {
         if index.ty != 1 || !target.available { fail(&mut *c); return invalid(); }
         if vector_item != 0 {
             let selected = vector_binding_index(&mut *c, binding, index, vector_item);
-            return crate::emit::load_element(&mut *c, selected, vector_item);
+            return crate::emit::vector_load(&mut *c, selected, vector_item);
         }
         if is_slice(binding.ty) { return crate::emit::slice_index(&mut *c, binding, index); }
         return crate::emit::array_index(&mut *c, binding, index);
@@ -1351,7 +1389,11 @@ fn statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> (
         c.cursor = c.cursor + 1;
         let value_start = c.cursor;
         let mut value = Value { ty: 3, id: -1 };
+        // A return cannot carry a moved owner into another loop iteration.
+        let return_floor = c.loop_move_floor;
+        c.loop_move_floor = 0;
         if kind(&*c) != 25 { value = expression(&mut *c, 1, 0); }
+        c.loop_move_floor = return_floor;
         expect(&mut *c, 25);
         let f = c.functions[c.current];
         if value.ty != f.result {

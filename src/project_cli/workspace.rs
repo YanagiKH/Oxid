@@ -515,9 +515,36 @@ impl Workspace {
 
     pub(super) fn execute(&self, options: &Options) -> Result<i32, String> {
         options.validate_lock_options()?;
-        let selected = self.selected(options)?;
+        let mut selected = self.selected(options)?;
+        if options.command() == "fmt" {
+            return formatting::execute(
+                options,
+                &self.root,
+                selected.into_iter().map(|index| {
+                    let member = &self.members[index];
+                    (member.root.as_path(), &member.snapshot.manifest)
+                }),
+            );
+        }
+        let documentation_version = if options.versioned_docs {
+            let [index] = selected.as_slice() else {
+                return Err("versioned docs require one package; select it with --package".into());
+            };
+            let version = documentation::version(&self.members[*index].snapshot.manifest)?;
+            if self.members.iter().enumerate().any(|(other, member)| {
+                other != *index && version.matches(&member.snapshot.manifest)
+            }) {
+                return Err(
+                    "two workspace members share this documentation name and version".into(),
+                );
+            }
+            Some(version)
+        } else {
+            None
+        };
         if options.command() == "test" {
             options.test_parallelism()?;
+            options.validate_test_filter()?;
         }
         let build_options = match options.command() {
             "build" => validate_build_options(options)?,
@@ -556,6 +583,20 @@ impl Workspace {
                 options.command()
             ));
         }
+        if options.command() == "test" && options.test_filter.is_some() {
+            selected.retain(|&index| {
+                let member = &self.members[index];
+                member
+                    .snapshot
+                    .manifest
+                    .tests
+                    .keys()
+                    .any(|name| options.test_matches(Some(&member.path), name))
+            });
+            if selected.is_empty() {
+                return Err(options.unmatched_test_filter());
+            }
+        }
         let test_child = options.project_test.is_some();
         if options.command() == "run"
             && (selected.len() != 1 || self.members[selected[0]].library() && !test_child)
@@ -581,6 +622,7 @@ impl Workspace {
                 true,
             ));
         }
+        let mut timings = BuildTimings::start(options);
         let mut registry_budget = self.registry_budget.clone();
         let existing = project_lock::read_with_registry(
             &self.root,
@@ -601,13 +643,19 @@ impl Workspace {
             options.update,
             registry_budget,
         )?;
+        if let Some(timings) = &mut timings {
+            timings.record("Resolve dependencies");
+        }
         let mut prepared = Vec::new();
         let mut files = 0usize;
         let mut bytes = 0usize;
         for (slot, &index) in scope.iter().enumerate() {
             let member = &self.members[index];
+            let select_test_entry = (options.command() == "test"
+                && (options.test_filter.is_none() || selected.contains(&index)))
+                || (test_child && (options.test_filter.is_none() || selected == [index]));
             let entry =
-                if !member.library() && (options.command() == "test" || test_child) {
+                if !member.library() && select_test_entry {
                     let name = if selected == [index] {
                         options.project_test.as_ref()
                     } else {
@@ -625,6 +673,7 @@ impl Workspace {
                                 .manifest
                                 .tests
                                 .iter()
+                                .filter(|(name, _)| options.test_matches(Some(&member.path), name))
                                 .min_by_key(|(name, _)| *name)
                                 .map(|(_, path)| path),
                         };
@@ -685,7 +734,7 @@ impl Workspace {
                     &mut remaining,
                 )?);
             }
-            return documentation::publish(&self.root, &pages, options);
+            return documentation::publish(&self.root, &pages, documentation_version, options);
         }
         if test_child {
             let index = selected[0];
@@ -769,6 +818,9 @@ impl Workspace {
                 execution_policy(&self.members[selected[0]].snapshot.manifest)?,
             ));
         }
+        if let Some(timings) = &mut timings {
+            timings.record("Prepare sources and verify lock");
+        }
         let mut failed = 0;
         for (selection, &index) in selected.iter().enumerate() {
             let slot = scope
@@ -820,6 +872,12 @@ impl Workspace {
             };
             output(options, &format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"workspace-member\",\"member\":{},\"status\":{}}}", json_string(&member.path), json_string(state)), &format!("{}: {state}", member.path))?;
         }
+        if failed == 0 {
+            if let Some(mut timings) = timings {
+                timings.record("Build selected members");
+                timings.report(options)?;
+            }
+        }
         summary(options, selected.len(), failed)?;
         Ok(i32::from(failed != 0))
     }
@@ -844,7 +902,13 @@ impl Workspace {
                 .iter()
                 .position(|candidate| *candidate == index)
                 .expect("selected session");
-            let mut declared = member.snapshot.manifest.tests.iter().collect::<Vec<_>>();
+            let mut declared = member
+                .snapshot
+                .manifest
+                .tests
+                .iter()
+                .filter(|(name, _)| options.test_matches(Some(&member.path), name))
+                .collect::<Vec<_>>();
             declared.sort_by_key(|(name, _)| *name);
             for (name, path) in declared {
                 if name.len() > 255 || name.is_empty() || name.chars().any(char::is_control) {

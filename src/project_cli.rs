@@ -5,6 +5,7 @@
 use crate::{frontend, project_lock, runtime};
 mod documentation;
 mod editor;
+mod formatting;
 mod package;
 mod registry;
 mod test_runner;
@@ -19,6 +20,7 @@ use std::{
     io::{self, Write},
     num::NonZeroUsize,
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 pub(crate) use editor::project_graphs as editor_project_graphs;
@@ -36,12 +38,16 @@ struct Options {
     frozen: bool,
     update: bool,
     workspace: bool,
+    versioned_docs: bool,
+    build_timings: bool,
     package: Option<String>,
     workspace_option_error: Option<String>,
     lock_option_error: Option<String>,
     profile_value_missing: bool,
     test_jobs: Option<NonZeroUsize>,
     invalid_test_jobs: bool,
+    test_filter: Option<String>,
+    invalid_test_filter: bool,
     words: Vec<String>,
     invalid: bool,
 }
@@ -120,8 +126,10 @@ impl Options {
             {
                 result.profile_value_missing = true;
             }
-            if name == "--jobs" && result.words.first().is_some_and(|word| word == "test") {
-                let jobs = if let Some((_, value)) = args[index].split_once('=') {
+            if (matches!(name, "--jobs" | "--filter") && result.command() == "test")
+                || (name == "--filter" && result.project_test_seen)
+            {
+                let value = if let Some((_, value)) = args[index].split_once('=') {
                     Some(value)
                 } else if let Some(value) =
                     args.get(index + 1).filter(|value| !value.starts_with('-'))
@@ -131,9 +139,15 @@ impl Options {
                 } else {
                     None
                 };
-                let jobs = jobs.and_then(|value| value.parse::<NonZeroUsize>().ok());
-                result.invalid_test_jobs |= result.test_jobs.is_some() || jobs.is_none();
-                result.test_jobs = jobs;
+                if name == "--jobs" {
+                    let jobs = value.and_then(|value| value.parse::<NonZeroUsize>().ok());
+                    result.invalid_test_jobs |= result.test_jobs.is_some() || jobs.is_none();
+                    result.test_jobs = jobs;
+                } else {
+                    let filter = value.filter(|value| !value.is_empty());
+                    result.invalid_test_filter |= result.test_filter.is_some() || filter.is_none();
+                    result.test_filter = filter.map(str::to_owned);
+                }
                 index += 1;
                 continue;
             }
@@ -164,6 +178,8 @@ impl Options {
                 "--frozen" => Some(&mut result.frozen),
                 "--update" => Some(&mut result.update),
                 "--workspace" => Some(&mut result.workspace),
+                "--versioned" if result.command() == "doc" => Some(&mut result.versioned_docs),
+                "--timings" if result.command() == "build" => Some(&mut result.build_timings),
                 _ => None,
             };
             if let Some(flag) = flag {
@@ -223,6 +239,25 @@ impl Options {
             return Err("--jobs requires a positive integer and may only be specified once".into());
         }
         Ok(self.test_jobs.unwrap_or(NonZeroUsize::MIN))
+    }
+
+    fn validate_test_filter(&self) -> Result<(), String> {
+        if self.invalid_test_filter {
+            return Err("--filter requires one nonempty test name or substring and may only be specified once".into());
+        }
+        Ok(())
+    }
+
+    fn test_matches(&self, member: Option<&str>, name: &str) -> bool {
+        self.test_filter.as_ref().is_none_or(|filter| {
+            name.contains(filter)
+                || member.is_some_and(|member| format!("{member}::{name}").contains(filter))
+        })
+    }
+
+    fn unmatched_test_filter(&self) -> String {
+        let filter = self.test_filter.as_deref().expect("test filter");
+        format!("no declared test matches {filter:?}")
     }
 
     fn json(&self) -> bool {
@@ -286,6 +321,7 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
             || options.words.len() != 1
             || options.edition.as_deref() != Some("typed-preview")
             || options.entry_mode.as_deref() != Some("process")
+            || options.invalid_test_filter
             || options.json()
             || options.has_workspace_options())
     {
@@ -295,10 +331,29 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
             true,
         ));
     }
-    if options.invalid || options.edition.as_deref() == Some("legacy-0.9") {
+    if options.edition.as_deref() == Some("legacy-0.9") && options.versioned_docs {
+        return Some(report_error(
+            &options,
+            "versioned docs require a typed project",
+            false,
+        ));
+    }
+    if options.invalid {
         return None;
     }
     let command = options.command();
+    let format_write = command == "fmt"
+        && options.words.iter().any(|word| word == "--write")
+        && operands(&options.words).is_empty();
+    if options.edition.as_deref() == Some("legacy-0.9") {
+        return format_write.then(|| {
+            report_error(
+                &options,
+                "formatting in place requires a typed project",
+                false,
+            )
+        });
+    }
     if options.edition.as_deref() == Some("typed-preview")
         && command == "run"
         && options.entry_mode.as_deref() == Some("process")
@@ -317,8 +372,13 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
     }
     let operands = operands(&options.words);
     let explicit = options.edition.is_some();
+    let format_project = format_write
+        || (command == "fmt"
+            && operands.is_empty()
+            && options.words.iter().any(|word| word == "--check"));
     let project_operation = matches!(command, "lock" | "build" | "test" | "doc" | "new" | "init")
-        || (matches!(command, "check" | "run") && operands.is_empty());
+        || (matches!(command, "check" | "run") && operands.is_empty())
+        || format_project;
     if explicit && !project_operation {
         return None;
     }
@@ -388,7 +448,7 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
             // this request, including its JSON and process stderr contracts.
             return None;
         }
-        return if explicit {
+        return if explicit || options.versioned_docs || format_write {
             Some(report_error(
                 &options,
                 "typed-preview project commands require an oxid.toml manifest",
@@ -400,16 +460,28 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
     };
     if !explicit {
         match runtime::manifest_edition(&manifest_path) {
-            Ok(None) => return None,
-            Ok(Some(edition)) if edition == "legacy-0.9" => return None,
-            Ok(Some(edition)) if edition == "typed-preview" => {}
-            Ok(Some(edition)) => {
-                return Some(report_error(
-                    &options,
-                    &format!("unknown manifest edition `{edition}`; expected legacy-0.9 or typed-preview"),
-                    false,
-                ));
-            }
+            Ok(edition) => match edition.as_deref() {
+                None | Some("legacy-0.9") => {
+                    if format_write {
+                        return Some(report_error(
+                            &options,
+                            "formatting in place requires a typed project",
+                            false,
+                        ));
+                    }
+                    return options.versioned_docs.then(|| {
+                        report_error(&options, "versioned docs require a typed project", false)
+                    });
+                }
+                Some("typed-preview") => {}
+                Some(edition) => {
+                    return Some(report_error(
+                        &options,
+                        &format!("unknown manifest edition `{edition}`; expected legacy-0.9 or typed-preview"),
+                        false,
+                    ));
+                }
+            },
             Err(error) => return Some(report_error(&options, &error, false)),
         }
     }
@@ -467,6 +539,11 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
         "build" => build(root, &snapshot, &options, process),
         "test" => test(root, &snapshot, &options),
         "doc" => documentation::command(root, &snapshot, &options),
+        "fmt" if format_project => (|| {
+            let root = fs::canonicalize(root)
+                .map_err(|error| format!("cannot locate project: {error}"))?;
+            formatting::execute(&options, &root, [(&*root, manifest)])
+        })(),
         "check" | "run" if operands.is_empty() => {
             if options
                 .words
@@ -1318,6 +1395,50 @@ pub(crate) fn native_doctor_project() -> Result<Option<String>, String> {
         graph.specs.len(), if existing.is_some() { "oxid.lock verified against retained inputs" } else { "oxid.lock absent (optional); reproducibility is not locked" })))
 }
 
+struct BuildTimings {
+    last: Instant,
+    stages: Vec<(&'static str, Duration)>,
+}
+
+impl BuildTimings {
+    fn start(options: &Options) -> Option<Self> {
+        options.build_timings.then(|| Self {
+            last: Instant::now(),
+            stages: Vec::new(),
+        })
+    }
+
+    fn record(&mut self, stage: &'static str) {
+        let now = Instant::now();
+        self.stages.push((stage, now.duration_since(self.last)));
+        self.last = now;
+    }
+
+    fn report(&self, options: &Options) -> Result<(), String> {
+        let result = if options.json() {
+            let stages = self
+                .stages
+                .iter()
+                .map(|(name, elapsed)| {
+                    format!(
+                        "{{\"name\":{},\"elapsed_ns\":{}}}",
+                        json_string(name),
+                        elapsed.as_nanos()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            writeln!(io::stdout().lock(), "{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"build-timings\",\"stages\":[{stages}]}}")
+        } else {
+            let mut stderr = io::stderr().lock();
+            self.stages.iter().try_for_each(|(name, elapsed)| {
+                writeln!(stderr, "{name} {:.2} ms", elapsed.as_secs_f64() * 1000.0)
+            })
+        };
+        result.map_err(|error| format!("cannot report build timings: {error}"))
+    }
+}
+
 fn execute_project(
     root: &Path,
     snapshot: &runtime::ManifestSnapshot,
@@ -1337,6 +1458,7 @@ fn execute_project(
             true,
         ));
     }
+    let mut timings = BuildTimings::start(options);
     let (existing, graph) = project_operation_graph(
         root,
         snapshot,
@@ -1346,6 +1468,9 @@ fn execute_project(
         false,
         false,
     )?;
+    if let Some(timings) = &mut timings {
+        timings.record("Resolve dependencies");
+    }
     let entry_override = entry_override
         .map(|entry| local_source(&graph.specs[0].root, entry))
         .transpose()?;
@@ -1364,7 +1489,10 @@ fn execute_project(
     if pure_test {
         return Ok(prepared.execute_test(execution_policy(&snapshot.manifest)?));
     }
-    Ok(match native_settings {
+    if let Some(timings) = &mut timings {
+        timings.record("Prepare sources and verify lock");
+    }
+    let status = match native_settings {
         Some(settings) => prepared.execute_with_native_settings(
             command,
             options.json(),
@@ -1378,7 +1506,14 @@ fn execute_project(
             process,
             execution_policy(&snapshot.manifest)?,
         ),
-    })
+    };
+    if status == 0 {
+        if let Some(mut timings) = timings {
+            timings.record("Compile and link");
+            timings.report(options)?;
+        }
+    }
+    Ok(status)
 }
 
 fn lock_project(
@@ -1571,12 +1706,13 @@ fn test(
     options: &Options,
 ) -> Result<i32, String> {
     options.test_parallelism()?;
+    options.validate_test_filter()?;
     let manifest = &snapshot.manifest;
     if options.words.len() != 1 || options.entry_mode.is_some() {
         return Err(if frontend::NativeBuildSettings::windows_msvc_host() {
-            "typed-preview test accepts --jobs, edition, message-format and locking options; declared tests require fn main() -> i32 with no parameters"
+            "oxid test accepts --jobs, --filter, edition, message format and locking options. On Windows, declared tests require fn main() -> i32 with no parameters."
         } else {
-            "typed-preview test accepts --jobs, edition, message-format and locking options; test entries always use process mode"
+            "oxid test accepts --jobs, --filter, edition, message format and locking options."
         }.into());
     }
     if manifest.tests.is_empty() {
@@ -1584,9 +1720,16 @@ fn test(
             "no typed test entries declared; add name = \"tests/name.ox\" under [tests]".into(),
         );
     }
-    let mut entries: Vec<_> = manifest.tests.iter().collect();
+    let mut entries: Vec<_> = manifest
+        .tests
+        .iter()
+        .filter(|(name, _)| options.test_matches(None, name))
+        .collect();
+    if entries.is_empty() {
+        return Err(options.unmatched_test_filter());
+    }
     entries.sort_by_key(|(name, _)| *name);
-    // Validate every configured path before running the first user test.
+    // Validate every selected path before running the first user test.
     let entries = entries
         .into_iter()
         .map(|(name, path)| {

@@ -61,6 +61,7 @@ const MAX_COST: usize = 100_000;
 const MAX_NATIVE_BYTES: usize = 1024 * 1024;
 const MAX_DIAGNOSTIC_BYTES: usize = 16 * 1024 * 1024;
 const MAX_IR_BYTES: usize = 64 * 1024 * 1024;
+const MAX_HOSTED_IR_BYTES: usize = 128 * 1024 * 1024;
 
 fn reject(message: impl Into<String>, span: Option<Span>) -> Box<Diagnostic> {
     Diagnostic::new("E0700", "native-admission", message, span)
@@ -291,6 +292,7 @@ impl Limits {
                 blocks: super::super::native::MAX_HOSTED_BLOCKS,
                 inventory_items: MAX_HOSTED_NATIVE_INVENTORY_ITEMS,
                 owner_width: MAX_HOSTED_NATIVE_OWNER_WIDTH,
+                ir_bytes: MAX_HOSTED_IR_BYTES,
                 ..Self::DEFAULT
             }
         } else {
@@ -704,9 +706,9 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
                         None,
                     ));
                 }
-                if !super::process::supported_host() {
+                if !super::process::termination_supported(operation) {
                     return Err(reject(
-                        "termination notifications require Linux or macOS on x86_64 or ARM64",
+                        super::process::termination_host_requirement(operation),
                         None,
                     ));
                 }
@@ -891,6 +893,7 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
     ))]
     let windows_resources = plan.has_file_delivery()
         || plan.has_binary_delivery()
+        || plan.has_environment_read()
         || plan.has_program_arguments()
         || plan.has_clock()
         || plan.has_unix_clock()
@@ -1290,6 +1293,14 @@ fn runtime_storage_bytes<W: PlanWitness>(
                 experimental::FILE_DELIVERY_BYTES
             } else {
                 0
+            } + if plan.has_environment_read() {
+                experimental::ENVIRONMENT_DELIVERY_BYTES
+            } else {
+                0
+            } + if plan.has_regular_file_open() {
+                byte_buffer::file_regular_control_bytes()
+            } else {
+                0
             } + if plan.has_file_seek() {
                 experimental::FILE_SEEK_BYTES
             } else {
@@ -1363,6 +1374,14 @@ fn runtime_storage_bytes<W: PlanWitness>(
         runtime_bytes,
         if plan.has_termination_wait() {
             experimental::TERMINATION_WAIT_BYTES
+        } else {
+            0
+        },
+    )?;
+    let runtime_bytes = add(
+        runtime_bytes,
+        if plan.has_stdin_wait() {
+            experimental::STDIN_WAIT_BYTES
         } else {
             0
         },
@@ -2876,7 +2895,7 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
                 // The sealed binary adapter already commits the status to
                 // the caller; its immediate return emits no transfer tree.
                 if plan.binary_delivery_cost(f.id).is_none()
-                    && plan.file_delivery_cost(f.id).is_none()
+                    && plan.reference_delivery_cost(f.id).is_none()
                     && plan.process_delivery_cost(f.id).is_none()
                     && !vector::delivery(plan, f.id)
                     && !owned_vector::delivery(plan, f.id)
@@ -2973,7 +2992,7 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
             if matches!(
                 block.terminator.as_ref().expect("verified terminator").kind,
                 OwnedTerminatorKind::ReturnScalar(_) | OwnedTerminatorKind::ReturnOwned(_)
-            ) && plan.file_delivery_cost(function.id).is_none()
+            ) && plan.reference_delivery_cost(function.id).is_none()
                 && plan.process_delivery_cost(function.id).is_none()
                 && !vector::delivery(plan, function.id)
                 && !owned_vector::delivery(plan, function.id)
@@ -3979,6 +3998,10 @@ fn emit_selected<W: PlanWitness, R: EmittedFunctions>(
         out.write_str("declare i32 @__oxid_wait_for_termination(i32)\n")
             .unwrap();
     }
+    if plan.has_stdin_wait() {
+        out.write_str("declare i32 @__oxid_wait_for_stdin(i32)\n")
+            .unwrap();
+    }
     if plan.uses_owned_vectors() {
         let elements = plan
             .witness()
@@ -4065,6 +4088,16 @@ fn emit_selected<W: PlanWitness, R: EmittedFunctions>(
     if plan.witness().builtin_function().is_some() {
         out.write_str("declare i32 @__oxid_read_stdin_byte(ptr)\n")
             .unwrap();
+    }
+    if plan.has_environment_read() {
+        out.write_str("declare i32 @__oxid_environment_bytes(ptr, i32, ptr, i32, ptr, ptr, i64)\n")
+            .unwrap();
+        if out.policy.hosted() {
+            out.write_str(
+                "declare i32 @__oxid_environment_bytes_hosted(ptr, i32, ptr, i32, ptr, ptr, i64)\n",
+            )
+            .unwrap();
+        }
     }
     if plan.has_program_arguments() {
         out.write_str("declare void @__oxid_arguments_start(i32, ptr)\ndeclare i32 @__oxid_arg_count()\ndeclare i32 @__oxid_arg_bytes(i32, ptr, i32, ptr, ptr, i64)\n").unwrap();
@@ -4755,7 +4788,7 @@ fn emit_function<W: PlanWitness>(
         }
         if guarded
             && plan.binary_delivery_cost(id).is_none()
-            && plan.file_delivery_cost(id).is_none()
+            && plan.reference_delivery_cost(id).is_none()
             && plan.process_delivery_cost(id).is_none()
             && !vector::delivery(plan, id)
             && !owned_vector::delivery(plan, id)
@@ -6347,7 +6380,7 @@ fn emit_terminator<W: PlanWitness>(
         }
         OwnedTerminatorKind::ReturnOwned(owner) => {
             if plan.binary_delivery_cost(id).is_some()
-                || plan.file_delivery_cost(id).is_some()
+                || plan.reference_delivery_cost(id).is_some()
                 || vector::delivery(plan, id)
                 || owned_vector::delivery(plan, id)
             {

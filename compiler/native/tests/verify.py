@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run actual scalar-compiler, Clang, differential and deployment acceptance.
 
-The reference compiler is an offline oracle only; it is not passed to
-the Oxid compiler or build driver. No self-rebuild qualification is inferred.
+The reference compiler is an offline oracle. An optional two-generation
+rebuild runs the Oxid compiler and LLVM tools separately.
 """
 from __future__ import annotations
 
@@ -13,13 +13,21 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shutil
+import signal
 import subprocess
+import tarfile
+import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("scalar_build", ROOT / "build.py")
 driver = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(driver)
+PACKAGE_SPEC = importlib.util.spec_from_file_location("scalar_package", ROOT / "package.py")
+packager = importlib.util.module_from_spec(PACKAGE_SPEC)
+PACKAGE_SPEC.loader.exec_module(packager)
 INPUT_SPEC = importlib.util.spec_from_file_location(
     "scalar_compiler_fixture_data", ROOT.parents[1] / "scripts/verify_native_compiler_fixture_data.py")
 fixture_data = importlib.util.module_from_spec(INPUT_SPEC)
@@ -51,6 +59,7 @@ def run(command: list[str], cwd: Path, timeout: int, clear_environment: bool = T
 SOURCE_ERROR = b": error: invalid or unsupported Oxid source\n"
 INPUT_ERROR = b"error: could not read Oxid source\n"
 RESOURCE_ERROR = b"error: compiler resource limit exceeded\n"
+SOURCE_BYTE_LIMIT = 512 * 1024
 
 
 def check_source_rejection(name, result, source: Path | None = None):
@@ -208,7 +217,7 @@ def actual_protocol(compiler: Path, clang: Path, runtime: Path,
             "existing output bytes/inode changed")
 
     rows = []
-    for selected in (driver.DEFAULT_TARGET, driver.ARM64_TARGET):
+    for selected in driver.TARGETS.values():
         command = [str(compiler), str(source), f"--target={selected}"]
         result = run(command, evidence, timeout)
         driver.module_from_result(result, selected)
@@ -256,13 +265,43 @@ def actual_protocol(compiler: Path, clang: Path, runtime: Path,
     pipe_result = subprocess.CompletedProcess(command, child.returncode, b"", stderr)
     rows.append(record(evidence, "closed-stdout", command, pipe_result))
 
+    maximum = evidence / "maximum-source.ox"
+    maximum.write_bytes(b"fn main()->i32{return 42;}\n".ljust(SOURCE_BYTE_LIMIT, b" "))
+    maximum_command = driver.compiler_command(compiler, maximum, target)
+    maximum_result = run(maximum_command, evidence, timeout)
+    driver.module_from_result(maximum_result, target)
+    rows.append(record(evidence, "maximum-source", maximum_command, maximum_result))
+
     too_large = evidence / "too-large.ox"
-    too_large.write_bytes(b" " * 65537)
+    too_large.write_bytes(b" " * (SOURCE_BYTE_LIMIT + 1))
     large_command = driver.compiler_command(compiler, too_large, target)
     large_result = run(large_command, evidence, timeout)
     require((large_result.returncode, large_result.stdout, large_result.stderr) == (68, b"", RESOURCE_ERROR),
             "input byte limit was not enforced")
     rows.append(record(evidence, "input-limit", large_command, large_result))
+
+    function_source = evidence / "function-limit.ox"
+    functions = "fn main()->i32{return 42;}\n" + "".join(
+        f"fn f{index}()->i32{{return {index};}}\n" for index in range(511)
+    )
+    function_source.write_text(functions, encoding="ascii")
+    function_command = driver.compiler_command(compiler, function_source, target)
+    admitted = run(function_command, evidence, timeout)
+    driver.module_from_result(admitted, target)
+    rows.append(record(evidence, "maximum-functions", function_command, admitted))
+    function_source.write_text(functions + "fn extra()->i32{return 0;}\n", encoding="ascii")
+    refused = run(function_command, evidence, timeout)
+    require((refused.returncode, refused.stdout, refused.stderr) == (68, b"", RESOURCE_ERROR),
+            "function count limit was not enforced")
+    rows.append(record(evidence, "function-limit", function_command, refused))
+
+    tokens = evidence / "token-limit.ox"
+    tokens.write_bytes(b";" * 131073)
+    token_command = driver.compiler_command(compiler, tokens, target)
+    token_result = run(token_command, evidence, timeout)
+    require((token_result.returncode, token_result.stdout, token_result.stderr) == (68, b"", RESOURCE_ERROR),
+            "token count limit was not enforced")
+    rows.append(record(evidence, "token-limit", token_command, token_result))
 
     nested = evidence / "nested"
     nested.mkdir()
@@ -530,7 +569,7 @@ def verify_modules(compiler: Path, clang: Path, runtime: Path, reference: Path,
         }),
         ("combined-input-limit", 68, False, {
             "main.ox": "mod a;fn main()->i32{return 42;}",
-            "a.ox": " " * 65536,
+            "a.ox": " " * SOURCE_BYTE_LIMIT,
         }),
         ("module-local-records", 0, True, {
             "main.ox": "mod data;#[derive(Copy)]struct Row{local:i32}"
@@ -942,6 +981,23 @@ fn main()->i32{
 }
 ''',
         }),
+        ("return-moves-an-owner-out-of-a-loop", 0, True, {
+            "main.ox": '''
+use alloc::bytes::ByteBuf;
+use alloc::bytes::len;
+use alloc::bytes::new;
+use alloc::bytes::try_resize;
+fn work(again:bool)->ByteBuf{
+    let mut value=new();
+    while again{
+        try_resize(&mut value,42,7u8);
+        return value;
+    }
+    return value;
+}
+fn main()->i32{let result=work(true);return len(&result);}
+''',
+        }),
         ("byte-buffer-refuses-stale-owner", 65, True, {
             "main.ox": "use alloc::bytes::new;use alloc::bytes::len;"
                        "fn main()->i32{let bytes=new();let moved=bytes;return len(&bytes);}",
@@ -1124,6 +1180,108 @@ fn main()->i32{
             "main.ox": "use alloc::vec::Vec;struct Row{values:Vec<i32>}"
                        "fn replace(row:&Row)->(){row.values[0]=42;}"
                        "fn main()->i32{return 42;}",
+        }),
+        ("copy-record-vector-preserves-fields-and-padding", 0, True, {
+            "main.ox": '''
+mod data;
+use crate::data::Row;
+use alloc::vec::Vec;
+use alloc::vec::new;
+use alloc::vec::try_push;
+use alloc::vec::try_resize;
+struct Table{rows:Vec<Row>}
+fn read(table:&Table)->i32{
+    if table.rows.len()!=2{return 1;}
+    let old=table.rows[0];
+    if old.ready||old.code!=7u8{return 2;}
+    let picked=table.rows[1];
+    if !picked.ready{return 3;}
+    let number=picked.number;
+    let code=picked.code;
+    return number.to_i32_checked()+code.to_i32();
+}
+fn main()->i32{
+    let mut table=Table{rows:new::<crate::data::Row>()};
+    let initial=crate::data::make(9i64,false,7u8);
+    try_push(&mut table.rows,initial);
+    try_resize(&mut table.rows,2,initial);
+    table.rows[1]=crate::data::make(40i64,true,2u8);
+    return read(&table);
+}
+''',
+            "data.ox": '''
+#[derive(Copy)] pub struct Empty{}
+#[derive(Copy)] pub struct Row{pub ready:bool,pub gap:Empty,pub number:i64,pub code:u8}
+pub fn make(number:i64,ready:bool,code:u8)->Row{
+    return Row{ready:ready,gap:Empty{},number:number,code:code};
+}
+''',
+        }),
+        ("copy-record-vector-with-empty-elements", 0, True, {
+            "main.ox": '''
+use alloc::vec::new;
+use alloc::vec::try_push;
+#[derive(Copy)] struct Empty{}
+fn score(value:Empty)->i32{return 42;}
+fn main()->i32{
+    let mut values=new::<Empty>();
+    try_push(&mut values,Empty{});
+    try_push(&mut values,Empty{});
+    if values.len()!=2{return 1;}
+    let selected=values[1];
+    return score(selected);
+}
+''',
+        }),
+        ("copy-record-vector-refuses-another-nominal-type", 65, True, {
+            "main.ox": "use alloc::vec::new;use alloc::vec::try_push;"
+                       "#[derive(Copy)]struct First{number:i32}#[derive(Copy)]struct Second{number:i32}"
+                       "fn main()->i32{let mut values=new::<First>();"
+                       "try_push(&mut values,Second{number:42});return 42;}",
+        }),
+        ("copy-record-slices-project-mutate-and-extend", 0, True, {
+            "main.ox": '''
+use alloc::vec::new;
+use alloc::vec::try_push;
+use alloc::vec::try_extend;
+#[derive(Copy)]struct Row{active:bool,number:i64,code:u8}
+fn read(view:&[Row])->i32{
+    if view.len()!=1{return 1;}
+    let chosen=view[0];
+    if !chosen.active{return 2;}
+    let number=chosen.number;
+    let code=chosen.code;
+    return number.to_i32_checked()+code.to_i32();
+}
+fn length(view:&[Row])->i32{return view.len();}
+fn update(view:&mut [Row])->i32{
+    view[0]=Row{active:true,number:40i64,code:2u8};
+    return read(&*view[0..1]);
+}
+fn main()->i32{
+    let mut source=new::<Row>();
+    let row=Row{active:false,number:1i64,code:0u8};
+    try_push(&mut source,row);
+    try_push(&mut source,row);
+    try_push(&mut source,row);
+    if update(&mut source[1..3])!=42{return 3;}
+    if length(&source[3..3])!=0{return 4;}
+    let mut copied=new::<Row>();
+    try_extend(&mut copied,&source[1..2]);
+    return read(&copied);
+}
+''',
+        }),
+        ("copy-record-slice-signature-without-vector-imports", 0, True, {
+            "main.ox": "#[derive(Copy)]struct Row{number:i32}"
+                       "fn read(view:&[Row])->i32{let first=view[0];return first.number;}"
+                       "fn main()->i32{return 42;}",
+        }),
+        ("copy-record-slices-preserve-nominal-type", 65, True, {
+            "main.ox": "use alloc::vec::new;#[derive(Copy)]struct First{number:i32}"
+                       "#[derive(Copy)]struct Second{number:i32}"
+                       "fn read(view:&[Second])->i32{return view.len();}"
+                       "fn main()->i32{let values=new::<First>();return read(&values);}",
         }),
         ("private-record-import", 65, True, {
             "main.ox": "mod data;use crate::data::Row;fn main()->i32{return 42;}",
@@ -1615,6 +1773,273 @@ fn main()->i32{
     return rows
 
 
+def verify_time(compiler: Path, clang: Path, runtime: Path, reference: Path,
+                output: Path, timeout: int) -> list[dict]:
+    evidence = output / "time"
+    evidence.mkdir()
+    source = evidence / "clock.ox"
+    source.write_text("""use std::time::monotonic_millis as clock;
+use std::time::unix_millis;
+use std::time::sleep_millis as pause;
+fn main() -> i64 {
+    if pause(-1) || !pause(0) { return -1i64; }
+    let start = clock();
+    if start < 0i64 || !pause(40) { return -2i64; }
+    let end = clock();
+    if end < start || end - start < 40i64 { return -3i64; }
+    return unix_millis();
+}
+""", encoding="utf-8")
+    rows = []
+
+    def observe(name, command, clear_environment):
+        before = time.time_ns() // 1_000_000
+        result = run(command, evidence, timeout, clear_environment=clear_environment)
+        after = time.time_ns() // 1_000_000
+        require(result.returncode == 0 and not result.stderr and result.stdout.strip().isdigit(),
+                name + ": invalid clock or sleep result")
+        observed = int(result.stdout)
+        require(before <= observed <= after, name + ": Unix timestamp did not match the host clock")
+        rows.append({**record(evidence, name, command, result), "unix_millis": observed,
+                     "observed_between": [before, after]})
+
+    observe("reference", [str(reference), "run", str(source), "--edition=typed-preview",
+                          "--entry-mode=result"], False)
+    binaries = []
+    for profile in ("dev", "release"):
+        binary = evidence / ("time-" + profile)
+        driver.build(compiler, source, clang, runtime, binary, profile, timeout,
+                     evidence / (profile + "-build"))
+        binaries.append((profile, binary))
+    source.rename(evidence / "retained-clock.ox")
+    for profile, binary in binaries:
+        observe(profile, [str(binary)], True)
+
+    for name, imports, expression in (
+        ("wrong-argument", "sleep_millis", "if sleep_millis(true) { return 0; }"),
+        ("extra-argument", "unix_millis", "let unexpected = unix_millis(1);"),
+    ):
+        rejected = evidence / (name + ".ox")
+        rejected.write_text(f"use std::time::{imports}; fn main() -> i32 {{ {expression} return 1; }}",
+                            encoding="utf-8")
+        command = driver.compiler_command(compiler, rejected, driver.host_target())
+        result = run(command, evidence, timeout)
+        check_source_rejection(name, result, rejected)
+        rows.append(record(evidence, name, command, result))
+    return rows
+
+
+def verify_termination(compiler: Path, clang: Path, runtime: Path, reference: Path,
+                       output: Path, timeout: int) -> list[dict]:
+    evidence = output / "termination"
+    evidence.mkdir()
+    source = evidence / "process.ox"
+    source.write_text("""use std::process::enable_termination_notifications;
+use std::process::termination_requested;
+use std::process::wait_for_termination;
+use std::process::wait_for_stdin as input_ready;
+use std::io::read_some;
+use std::io::ReadSomeStatus;
+use std::io::write_some;
+use std::io::WriteSomeStatus;
+fn notify(bytes: &[u8]) -> bool {
+    let written = write_some(&*bytes);
+    match written {
+        WriteSomeStatus::Written(count) => { return count == 1; },
+        WriteSomeStatus::Error(code) => { return false; },
+    }
+}
+fn main() -> i32 {
+    if input_ready(0) || wait_for_termination(0) || termination_requested() { return 81; }
+    if !enable_termination_notifications() || input_ready(-1) || wait_for_termination(-1) { return 82; }
+    let ready = b"R";
+    if !notify(&ready) { return 83; }
+    if !input_ready(15000) {
+        if termination_requested() { return 44; }
+        return 84;
+    }
+    let mut input = b".";
+    let read = read_some(&mut input);
+    match read {
+        ReadSomeStatus::Data(count) => {
+            if count != 1 { return 85; }
+            if input[0] == 71u8 { return 42; }
+            let waiting = b"S";
+            if input[0] == 84u8 && notify(&waiting) && wait_for_termination(15000)
+                && termination_requested() { return 45; }
+            return 86;
+        },
+        ReadSomeStatus::Eof => { return 43; },
+        ReadSomeStatus::Error(code) => { return 87; },
+    }
+}
+""", encoding="utf-8")
+    rows = []
+
+    def observe(label, command, native):
+        for case, status in (("data", 42), ("eof", 43), ("readiness-cancel", 44), ("wait-cancel", 45)):
+            with subprocess.Popen(command, cwd=evidence, env={} if native else None,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                markers = bytearray()
+
+                def marker(value):
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(child.stdout, selectors.EVENT_READ)
+                        require(selector.select(20), label + ": process did not reach its wait")
+                        data = os.read(child.stdout.fileno(), 1)
+                    require(data == value, label + ": unexpected process marker")
+                    markers.extend(data)
+
+                try:
+                    marker(b"R")
+                    if case == "data":
+                        child.stdin.write(b"G")
+                        child.stdin.flush()
+                    elif case == "eof":
+                        child.stdin.close()
+                        child.stdin = None
+                    elif case == "readiness-cancel":
+                        child.send_signal(signal.SIGTERM)
+                    else:
+                        child.stdin.write(b"T")
+                        child.stdin.flush()
+                        marker(b"S")
+                        child.send_signal(signal.SIGINT)
+                    child.wait(timeout=20)
+                    stdout, stderr = child.communicate(timeout=20)
+                    result = subprocess.CompletedProcess(command, child.returncode, bytes(markers) + stdout, stderr)
+                    rows.append(record(evidence, label + "-" + case, command, result))
+                    require(child.returncode == status and not stdout and not stderr,
+                            label + "-" + case + ": wrong process status or output")
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate()
+
+    observe("reference", [str(reference), "run", str(source), "--edition=typed-preview",
+                          "--entry-mode=process"], False)
+    programs = []
+    for profile in ("dev", "release"):
+        binary = evidence / profile
+        driver.build(compiler, source, clang, runtime, binary, profile, timeout,
+                     evidence / (profile + "-build"), entry_mode="process")
+        programs.append((profile, binary))
+    source.rename(evidence / "retained-process.ox")
+    for profile, binary in programs:
+        observe(profile, [str(binary)], True)
+
+    rejected = evidence / "result-mode.ox"
+    rejected.write_text("use std::process::wait_for_stdin; fn main() -> i32 { return 42; }\n",
+                        encoding="utf-8")
+    command = driver.compiler_command(compiler, rejected, driver.host_target())
+    result = run(command, evidence, timeout)
+    check_source_rejection("termination import outside process entry", result, rejected)
+    rows.append(record(evidence, "result-mode", command, result))
+    return rows
+
+
+def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Path,
+                            environment: dict[str, str], expected: dict, timeout: int) -> dict:
+    target = driver.host_target()
+    system = "macos" if target in driver.MACOS_TARGETS else "linux"
+    archive_path = evidence / f"oxid-native-{system}-{target.split('-', 1)[0]}.tar.gz"
+    bundle = packager.package(seed, archive_path, source)
+    require(bundle["target"] == target, "native compiler archive has the wrong target")
+    manifest_name = packager.MANIFEST.as_posix()
+    with tempfile.TemporaryDirectory(prefix="oxid-native-install-") as directory:
+        work = Path(directory)
+        repeated = packager.package(seed, work / "repeated.tar.gz", source)
+        require(repeated["archive_sha256"] == bundle["archive_sha256"], "native compiler archive changed")
+        installed = work / "native-kit"
+        installed.mkdir()
+        with tarfile.open(archive_path, "r:gz") as archive:
+            members = archive.getmembers()
+            expected_files = set(bundle["files"]) | {manifest_name}
+            require(len(members) == len(expected_files)
+                    and {member.name for member in members} == expected_files
+                    and all(member.isfile() for member in members), "native compiler archive members changed")
+            archive.extractall(installed, filter="data")
+        manifest = json.loads((installed / manifest_name).read_bytes())
+        require(manifest == {name: bundle[name] for name in ("compiler", "files", "target")},
+                "native compiler archive manifest changed")
+        for name, digest in manifest["files"].items():
+            require(hashlib.sha256((installed / name).read_bytes()).hexdigest() == digest,
+                    "native compiler archive checksum failed: " + name)
+
+        project = installed / packager.PROJECT
+        spec = importlib.util.spec_from_file_location("portable_native_build", project / "build.py")
+        installed_driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installed_driver)
+        installed_driver.host_target = driver.host_target
+        rebuilt = installed_driver.build(installed / manifest["compiler"], project / "src/main.ox",
+            clang, installed_driver.DEFAULT_RUNTIME, work / "rebuilt", "release", timeout,
+            evidence / "kit-rebuild", entry_mode="process", linker_environment=environment)
+        require(rebuilt["module_sha256"] == expected["module_sha256"]
+                and rebuilt["sha256"] == expected["sha256"], "unpacked compiler rebuilt different bytes")
+    return {"archive": bundle, "rebuilt_sha256": rebuilt["sha256"],
+            "module_sha256": rebuilt["module_sha256"]}
+
+
+def verify_native_rebuild(compiler: Path, clang: Path, runtime: Path,
+                          output: Path, timeout: int) -> dict:
+    evidence = output / "native-rebuild"
+    evidence.mkdir()
+    source = evidence / "source"
+    shutil.copytree(ROOT / "src", source)
+    files = {path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+             for path in sorted(source.rglob("*.ox"))}
+    with tempfile.TemporaryDirectory(prefix="oxid-native-llvm-tools-") as directory:
+        tools = Path(directory)
+        llvm_bin = Path(os.environ.get("OXID_LLVM_BIN", clang.parent))
+        linker_name = driver.linker_name(driver.host_target())
+        linker = (llvm_bin / linker_name).resolve(strict=True)
+        require(os.access(linker, os.X_OK), "LLVM linker is not executable")
+        (tools / linker_name).symlink_to(linker)
+        environment = {"PATH": str(tools)}
+        if "LD_LIBRARY_PATH" in os.environ:
+            environment["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+
+        first = evidence / "c2"
+        second = evidence / "c3"
+        c2 = driver.build(compiler, source / "main.ox", clang, runtime, first, "release",
+                          timeout, evidence / "c2-build", entry_mode="process",
+                          linker_environment=environment)
+        c3 = driver.build(first, source / "main.ox", clang, runtime, second, "release",
+                          timeout, evidence / "c3-build", entry_mode="process",
+                          linker_environment=environment)
+        require(c2["module_sha256"] == c3["module_sha256"] and c2["sha256"] == c3["sha256"],
+                "native compiler rebuild changed the LLVM or binary")
+        for name, digest in files.items():
+            require(hashlib.sha256((source / name).read_bytes()).hexdigest() == digest,
+                    "rebuild changed compiler source: " + name)
+        kit = None
+        if runtime == driver.DEFAULT_RUNTIME:
+            kit = verify_bootstrap_bundle(second, source, clang, evidence, environment, c3, timeout)
+        source.rename(evidence / "retained-source")
+
+        deployed = evidence / "deployed"
+        deployed.mkdir()
+        probe = evidence / "main.ox"
+        probe.write_text("fn main()->i32{let index=3;return 9*(index+2)-3;}\n", encoding="ascii")
+        runs = []
+        programs = []
+        for generation, binary in (("c2", first), ("c3", second)):
+            relocated = deployed / generation
+            binary.rename(relocated)
+            program = deployed / (generation + "-program")
+            driver.build(relocated, probe, clang, runtime, program, "release", timeout,
+                         evidence / (generation + "-probe"), linker_environment=environment)
+            programs.append(program)
+        probe.unlink()
+        for program in programs:
+            command = [str(program)]
+            completed = run(command, deployed, timeout)
+            check_native_behavior({"name": program.name, "kind": "value", "stdout": "42\n"}, completed)
+            runs.append(record(evidence, program.name, command, completed))
+        return {"status": "passed", "source_sha256": files, "c2": c2, "c3": c3,
+                "program_runs": runs, "bootstrap_kit": kit}
+
+
 def verify(args) -> dict:
     target = driver.host_target()
     cases, authenticated_sources = fixture_data.load_cases(ROOT.parents[1])
@@ -1635,14 +2060,9 @@ def verify(args) -> dict:
               "driver_sha256": hashlib.sha256((ROOT / "build.py").read_bytes()).hexdigest(),
               "cases_sha256": hashlib.sha256((ROOT / "tests/cases.json").read_bytes()).hexdigest()}
     if runtime == driver.DEFAULT_RUNTIME:
-        runtime_sources = (
-            "native/typed_preview.c", "native/typed_character.c", "native/typed_bytebuf.c",
-            "native/typed_vector.c", "native/experimental_bytebuf.c", "native/experimental_bytebuf.h",
-            "native/experimental_vector.c", "native/experimental_vector.h", "native/experimental_files.c",
-        )
         report["runtime_sources_sha256"] = {
             name: hashlib.sha256((ROOT.parents[1] / name).read_bytes()).hexdigest()
-            for name in runtime_sources
+            for name in packager.RUNTIME_FILES
         }
     (output / "retained-inputs").mkdir()
     try:
@@ -1711,6 +2131,9 @@ def verify(args) -> dict:
                 check_native_behavior(case, executed)
             report["cases"].append(row)
         report["protocol"] = actual_protocol(compiler, clang, runtime, output, args.timeout)
+        if getattr(args, "verify_rebuild", False):
+            report["native_compiler_rebuild"] = verify_native_rebuild(
+                compiler, clang, runtime, output, args.timeout)
         if args.reference is not None:
             report["modules"] = verify_modules(compiler, clang, runtime, args.reference.resolve(strict=True),
                                                output, args.timeout)
@@ -1725,6 +2148,11 @@ def verify(args) -> dict:
             report["file_reads"] = verify_file_reads(compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             report["file_writes"] = verify_file_writes(compiler, clang, runtime,
+                args.reference.resolve(strict=True), output, args.timeout)
+            time_compiler = output / "native-rebuild/deployed/c3" if args.verify_rebuild else compiler
+            report["time"] = verify_time(time_compiler, clang, runtime,
+                args.reference.resolve(strict=True), output, args.timeout)
+            report["termination"] = verify_termination(time_compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
         report["reference_used_only_as_offline_oracle"] = args.reference is not None
         report["status"] = "passed"
@@ -1744,13 +2172,18 @@ def main() -> int:
     parser.add_argument("--reference", type=Path, required=True,
                         help="offline differential oracle; never invoked by the compiler or build driver")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--verify-rebuild", action="store_true",
+                        help="rebuild the native compiler twice and compare both outputs")
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
     try:
         report = verify(args)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"scalar compiler verification failed: {error}\n")
-    print(json.dumps({"status": report["status"], "cases": len(report["cases"]), "self_hosting": False}))
+    summary = {"status": report["status"], "cases": len(report["cases"]), "self_hosting": False}
+    if args.verify_rebuild:
+        summary["native_compiler_rebuild"] = report["native_compiler_rebuild"]["status"]
+    print(json.dumps(summary))
     return 0
 
 

@@ -77,6 +77,7 @@ jobs:
           python3 -B scripts/verify_characters.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/current-character-reference" --reference-only
           python3 scripts/verify_repo.py target/release/oxid
+          python3 -B scripts/verify_registry_https_search.py target/release/oxid
           python3 -B scripts/verify_typed_package_app.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/current-package-interpreter"
           python3 -B scripts/verify_typed_package_lock.py target/debug/oxid target/release/oxid \
@@ -899,7 +900,7 @@ jobs:
           cargo build --locked
           cargo build --release --locked
       - name: Install and run a release archive on this host
-        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid --published-previous 0.8.0
+        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid --published-previous auto
       - name: Verify native diagnosis on the actual host
         run: cargo test --locked --test native_doctor -- --include-ignored --test-threads=1
       - name: Verify native file lifetime and failure contracts
@@ -909,6 +910,7 @@ jobs:
         run: |
           set -euo pipefail
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify Mach-O execution and deployment
@@ -921,6 +923,26 @@ jobs:
             --output "$RUNNER_TEMP/current-macos-native/copy-records" --llvm-bin "$OXID_LLVM_BIN"
           python3 -B scripts/verify_copy_record_vectors.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/current-macos-native/copy-record-vectors" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify the UTF-8 streaming application on macOS
+        run: |
+          python3 -B scripts/verify_utf8_text_app.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-macos-native/utf8-application" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify background file jobs and cancellation
+        run: |
+          python3 -B scripts/verify_file_worker.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-macos-native/file-worker" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Rebuild and run the Oxid compiler on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd compiler/native
+            "$GITHUB_WORKSPACE/target/release/oxid" build --profile=release
+          )
+          python3 -B compiler/native/tests/verify.py \
+            --compiler compiler/native/.oxid/bin/oxid-scalar-compiler \
+            --clang "$OXID_LLVM_BIN/clang" --reference target/release/oxid \
+            --verify-rebuild --output "$RUNNER_TEMP/current-macos-native/scalar-compiler"
       - name: Run C Rust and Python clients against relocated macOS libraries
         env:
           TMPDIR: ${{ runner.temp }}/current-macos-native/libraries
@@ -1140,7 +1162,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and run a release archive on this host
         run: |
-          python -B scripts/verify_release_install.py --binary target/release/oxid.exe --published-previous 0.8.0
+          python -B scripts/verify_release_install.py --binary target/release/oxid.exe --published-previous auto
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows diagnosis, capture limits and source admission
         run: |
@@ -1163,6 +1185,11 @@ jobs:
         run: |
           $env:OXID_TEST_LLVM_BIN = $env:OXID_LLVM_BIN
           cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Windows native environment reads
+        run: |
+          $env:OXID_TEST_LLVM_BIN = $env:OXID_LLVM_BIN
+          cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify PE execution, publication and standalone deployment
         run: |
@@ -1412,8 +1439,13 @@ jobs:
         run: |
           set -euo pipefail
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
+      - name: Verify background file jobs and cancellation
+        run: |
+          python3 -B scripts/verify_file_worker.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-file-worker" --llvm-bin "$OXID_LLVM_BIN"
       - name: Verify native CPU training, gradients and checkpoint recovery
         run: |
           python3 -B scripts/verify_cpu_training.py target/debug/oxid target/release/oxid \
@@ -1464,7 +1496,7 @@ jobs:
           cargo test --locked --test native_library actual_same_library -- --ignored --nocapture
           cargo test --release --locked --test native_library actual_same_library -- --ignored --nocapture
       - name: Install and run a release archive on this host
-        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid --published-previous 0.8.0
+        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid --published-previous auto
       - name: Verify source-free file copies larger than the process memory limit
         run: |
           python3 -B scripts/verify_native_files.py target/debug/oxid target/release/oxid \
@@ -1485,7 +1517,7 @@ jobs:
           python3 -B compiler/native/tests/verify.py \
             --compiler compiler/native/.oxid/bin/oxid-scalar-compiler \
             --clang "$OXID_LLVM_BIN/clang" --reference target/release/oxid \
-            --output "$RUNNER_TEMP/current-scalar-compiler"
+            --verify-rebuild --output "$RUNNER_TEMP/current-scalar-compiler"
       - name: Retain current native evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -1517,6 +1549,7 @@ jobs:
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-utf8-characters-native
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-utf8-text-application
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-native-files
+            ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-cpu-training
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-math
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-checkpoints
@@ -1673,6 +1706,7 @@ jobs:
         run: |
           set -euo pipefail
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify native ARM64 builds and source-free execution
@@ -1697,8 +1731,16 @@ jobs:
             --oxid-debug target/debug/oxid --oxid-release target/release/oxid \
             --output "$RUNNER_TEMP/linux-arm64-native/owned-text" \
             --llvm-bin "$OXID_LLVM_BIN" --native
+      - name: Verify the UTF-8 streaming application on ARM64
+        run: |
+          python3 -B scripts/verify_utf8_text_app.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/utf8-application" --llvm-bin "$OXID_LLVM_BIN"
       - name: Install and run a release archive on this host
-        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid
+        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid --published-previous auto
+      - name: Verify background file jobs and cancellation
+        run: |
+          python3 -B scripts/verify_file_worker.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/file-worker" --llvm-bin "$OXID_LLVM_BIN"
       - name: Run the Oxid-authored compiler and its Linux ARM64 programs
         shell: bash
         run: |
@@ -1710,7 +1752,7 @@ jobs:
           python3 -B compiler/native/tests/verify.py \
             --compiler compiler/native/.oxid/bin/oxid-scalar-compiler \
             --clang "$OXID_LLVM_BIN/clang" --reference target/release/oxid \
-            --output "$RUNNER_TEMP/linux-arm64-native/scalar-compiler"
+            --verify-rebuild --output "$RUNNER_TEMP/linux-arm64-native/scalar-compiler"
       - name: Verify offline ARM64 exports rebuild and deploy with both compiler profiles
         shell: bash
         run: |

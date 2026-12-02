@@ -49,6 +49,8 @@ pub struct Record {
 pub struct Field { pub name: i32, pub ty: i32, pub public: bool }
 #[derive(Copy)]
 pub struct FieldPath { pub code: i64, pub depth: i32, pub ty: i32, pub pointer: i32 }
+#[derive(Copy)]
+pub struct RecordShape { pub width: i32, pub alignment: i32, pub dense: i32, pub leaves: i32 }
 
 pub struct Compiler {
     pub source: ByteBuf, pub source_path: ByteBuf, pub literals: ByteBuf, pub sources: Vec<SourceModule>, pub imports: Vec<Import>,
@@ -58,16 +60,18 @@ pub struct Compiler {
     pub module: ByteBuf, pub slots: ByteBuf, pub body: ByteBuf,
     pub cursor: i32, pub current: i32, pub main: i32,
     pub next_value: i32, pub next_label: i32, pub next_slot: i32,
-    pub target_arm64: bool, pub process_entry: bool, pub uses_argument_count: bool,
+    pub target: i32, pub process_entry: bool, pub uses_argument_count: bool,
     pub uses_argument_bytes: bool, pub argument_status: i32,
-    pub uses_binary_io: bool, pub read_status: i32, pub write_status: i32,
+    pub uses_binary_io: bool, pub read_status: i32, pub write_status: i32, pub uses_time: bool,
+    pub uses_termination: bool,
     pub byte_buffer: i32, pub growth_status: i32,
     pub file_owner: i32, pub file_open_result: i32, pub file_status: i32,
     pub vector_types: Vec<i32>,
+    pub uses_record_slices: bool,
     pub live: bool, pub terminated: bool, pub error: i32, pub error_start: i32, pub error_module: i32
 }
 
-pub fn new_compiler(source: ByteBuf, source_path: ByteBuf, target_arm64: bool, process_entry: bool) -> Compiler {
+pub fn new_compiler(source: ByteBuf, source_path: ByteBuf, target: i32, process_entry: bool) -> Compiler {
     return Compiler {
         source: source, source_path: source_path, literals: bytes_new(), sources: new::<SourceModule>(), imports: new::<Import>(),
         tokens: new::<Token>(), params: new::<Parameter>(),
@@ -76,12 +80,14 @@ pub fn new_compiler(source: ByteBuf, source_path: ByteBuf, target_arm64: bool, p
         loop_move_floor: 0, call_sites: 0,
         module: bytes_new(), slots: bytes_new(), body: bytes_new(),
         cursor: 0, current: 0, main: -1, next_value: 0, next_label: 0,
-        next_slot: 0, target_arm64: target_arm64, process_entry: process_entry, uses_argument_count: false,
+        next_slot: 0, target: target, process_entry: process_entry, uses_argument_count: false,
         uses_argument_bytes: false, argument_status: -1,
-        uses_binary_io: false, read_status: -1, write_status: -1,
+        uses_binary_io: false, read_status: -1, write_status: -1, uses_time: false,
+        uses_termination: false,
         byte_buffer: -1, growth_status: -1,
         file_owner: -1, file_open_result: -1, file_status: -1,
         vector_types: new::<i32>(),
+        uses_record_slices: false,
         live: true, terminated: false, error: 0, error_start: 0, error_module: 0
     };
 }
@@ -107,6 +113,9 @@ pub fn kind(c: &Compiler) -> i32 {
     let current = token(&*c, c.cursor);
     return current.kind;
 }
+
+pub fn source_byte_limit() -> i32 { return 524288; }
+pub fn source_token_limit() -> i32 { return 131072; }
 
 pub fn fail(c: &mut Compiler) -> () {
     if c.error == 0 {
@@ -184,12 +193,22 @@ pub fn record_type(index: i32) -> i32 { return 8199 + index; }
 pub fn is_record(ty: i32) -> bool { return ty >= 8199 && ty < 8327; }
 pub fn record_index(ty: i32) -> i32 { return ty - 8199; }
 pub fn slice_type(element: i32, exclusive: bool) -> i32 {
+    if is_record(element) {
+        if exclusive { return 9528 + record_index(element); }
+        return 9400 + record_index(element);
+    }
     if exclusive { return 9010 + element; }
     return 9000 + element;
 }
-pub fn is_mutable_slice(ty: i32) -> bool { return ty > 9010 && ty <= 9017; }
-pub fn is_slice(ty: i32) -> bool { return (ty > 9000 && ty <= 9007) || is_mutable_slice(ty); }
-pub fn slice_element(ty: i32) -> i32 { return ty % 10; }
+pub fn is_mutable_slice(ty: i32) -> bool {
+    return (ty > 9010 && ty <= 9017) || (ty >= 9528 && ty < 9656);
+}
+pub fn is_record_slice(ty: i32) -> bool { return ty >= 9400 && ty < 9656; }
+pub fn is_slice(ty: i32) -> bool { return (ty > 9000 && ty <= 9007) || is_mutable_slice(ty) || is_record_slice(ty); }
+pub fn slice_element(ty: i32) -> i32 {
+    if is_record_slice(ty) { return record_type((ty - 9400) % 128); }
+    return ty % 10;
+}
 pub fn record_reference(ty: i32, exclusive: bool) -> i32 {
     let index = record_index(ty);
     if exclusive { return 9228 + index; }
@@ -406,16 +425,31 @@ pub fn is_file(c: &Compiler, ty: i32) -> bool {
     return c.file_owner >= 0 && ty == record_type(c.file_owner);
 }
 pub fn uses_heap(c: &Compiler) -> bool {
-    return c.byte_buffer >= 0 || c.file_owner >= 0 || len(&*c.vector_types) > 0;
+    return c.byte_buffer >= 0 || c.file_owner >= 0 || len(&*c.vector_types) > 0 || c.uses_record_slices;
 }
 pub fn vector_type_binding() -> i32 { return -34; }
 pub fn vector_operation_binding(operation: i32) -> i32 { return -35 - operation; }
 pub fn is_vector_operation(binding: i32) -> bool {
     return binding <= vector_operation_binding(0) && binding >= vector_operation_binding(8);
 }
+pub fn monotonic_millis_binding() -> i32 { return -44; }
+pub fn unix_millis_binding() -> i32 { return -45; }
+pub fn sleep_millis_binding() -> i32 { return -46; }
+pub fn is_time_operation(binding: i32) -> bool {
+    return binding >= sleep_millis_binding() && binding <= monotonic_millis_binding();
+}
+pub fn enable_termination_binding() -> i32 { return -47; }
+pub fn termination_requested_binding() -> i32 { return -48; }
+pub fn wait_for_termination_binding() -> i32 { return -49; }
+pub fn wait_for_stdin_binding() -> i32 { return -50; }
+pub fn is_termination_operation(binding: i32) -> bool {
+    return binding >= wait_for_stdin_binding() && binding <= enable_termination_binding();
+}
 pub fn vector_type(c: &Compiler, element: i32) -> i32 {
-    if element <= 0 || element >= len(&*c.vector_types) { return 0; }
-    let index = c.vector_types[element];
+    let mut slot = element;
+    if is_record(element) { slot = 8 + record_index(element); }
+    if slot <= 0 || slot >= len(&*c.vector_types) { return 0; }
+    let index = c.vector_types[slot];
     if index < 0 { return 0; }
     return record_type(index);
 }
@@ -424,14 +458,40 @@ pub fn vector_element(c: &Compiler, ty: i32) -> i32 {
     let row = c.records[record_index(ty)];
     return row.vector_element;
 }
-pub fn vector_scalar_tag(element: i32) -> i32 {
+pub fn vector_runtime_tag(element: i32) -> i32 {
+    if is_record(element) { return -2147483648 + record_index(element); }
     if element == 1 { return 7; }
     if element == 2 { return 1; }
     if element == 4 { return 4; }
     if element == 5 { return 9; }
     if element == 6 { return 15; }
     if element == 7 { return 8; }
+    if element == 3 { return 2; }
     return 0;
+}
+pub fn aligned_width(width: i32, alignment: i32) -> i32 {
+    return ((width + alignment - 1) / alignment) * alignment;
+}
+pub fn copy_record_shape(c: &Compiler, ty: i32) -> RecordShape {
+    if !is_record(ty) {
+        let mut width = 4;
+        if ty == 2 || ty == 3 || ty == 4 { width = 1; }
+        if ty == 5 { width = 8; }
+        return RecordShape { width: width, alignment: width, dense: width, leaves: 1 };
+    }
+    let row = c.records[record_index(ty)];
+    if row.field_count == 0 { return RecordShape { width: 1, alignment: 1, dense: 1, leaves: 1 }; }
+    let mut shape = RecordShape { width: 0, alignment: 1, dense: 0, leaves: 0 };
+    for index in 0..row.field_count {
+        let field = c.fields[row.first_field + index];
+        let child = copy_record_shape(&*c, field.ty);
+        shape.width = aligned_width(shape.width, child.alignment) + child.width;
+        if child.alignment > shape.alignment { shape.alignment = child.alignment; }
+        shape.dense = shape.dense + child.dense;
+        shape.leaves = shape.leaves + child.leaves;
+    }
+    shape.width = aligned_width(shape.width, shape.alignment);
+    return shape;
 }
 pub fn needs_drop(c: &Compiler, ty: i32) -> bool {
     if !is_record(ty) { return false; }

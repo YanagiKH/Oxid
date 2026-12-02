@@ -24,8 +24,9 @@ use crate::model::is_file;
 use crate::model::needs_drop;
 use crate::model::uses_heap;
 use crate::model::vector_element;
-use crate::model::vector_scalar_tag;
+use crate::model::vector_runtime_tag;
 use crate::model::referent_record;
+use crate::model::copy_record_shape;
 use alloc::vec::len as vector_len;
 use alloc::vec::Vec;
 use alloc::bytes::len;
@@ -380,7 +381,26 @@ pub fn array_index(c: &mut Compiler, binding: Binding, index: Value) -> Value {
     let pointer = array_address(&mut *c, binding, index);
     return load_element(&mut *c, pointer, array_element(binding.ty));
 }
+fn record_slice_address(c: &mut Compiler, view: Value, index: Value, element: i32) -> i32 {
+    let prefix = b"  %v";
+    let address = b" = getelementptr inbounds i8, ptr ";
+    let displacement = b", i64 ";
+    let end = b"\n";
+    let shape = copy_record_shape(&*c, element);
+    let width = shape.dense;
+    let scale = constant(&mut *c, 5, width.to_i64());
+    let extended = widen(&mut *c, index, 5);
+    let offset = binary(&mut *c, 31, extended, scale);
+    let base = extract_field(&mut *c, view, 0, 0);
+    let pointer = fresh(&mut *c);
+    append(&mut *c, 2, &prefix); number(&mut *c, 2, pointer);
+    append(&mut *c, 2, &address); operand(&mut *c, 2, base);
+    append(&mut *c, 2, &displacement); operand(&mut *c, 2, offset); append(&mut *c, 2, &end);
+    return pointer;
+}
 fn slice_address(c: &mut Compiler, view: Value, index: Value) -> i32 {
+    let element_type = slice_element(view.ty);
+    if is_record(element_type) { return record_slice_address(&mut *c, view, index, element_type); }
     let name = b"  %v";
     let element = b" = getelementptr inbounds ";
     let pointer_operand = b", ptr ";
@@ -388,7 +408,6 @@ fn slice_address(c: &mut Compiler, view: Value, index: Value) -> i32 {
     let line = b"\n";
     let base = extract_field(&mut *c, view, 0, 0);
     let pointer = fresh(&mut *c);
-    let element_type = slice_element(view.ty);
     append(&mut *c, 2, &name); number(&mut *c, 2, pointer); append(&mut *c, 2, &element);
     write_scalar_type(&mut *c, 2, element_type, false);
     append(&mut *c, 2, &pointer_operand); operand(&mut *c, 2, base);
@@ -404,7 +423,7 @@ fn checked_slice_address(c: &mut Compiler, binding: Binding, index: Value) -> i3
 }
 pub fn slice_index(c: &mut Compiler, binding: Binding, index: Value) -> Value {
     let pointer = checked_slice_address(&mut *c, binding, index);
-    return load_element(&mut *c, pointer, slice_element(binding.ty));
+    return vector_load(&mut *c, pointer, slice_element(binding.ty));
 }
 fn slice_value(c: &mut Compiler, ty: i32, length: Value, pointer: i32, stack_slot: bool) -> Value {
     let name = b"  %v";
@@ -457,7 +476,8 @@ pub fn array_store(c: &mut Compiler, binding: Binding, index: Value, value: Valu
 }
 pub fn slice_store(c: &mut Compiler, binding: Binding, index: Value, value: Value) -> () {
     let pointer = checked_slice_address(&mut *c, binding, index);
-    store_element(&mut *c, pointer, value);
+    if is_record(value.ty) { vector_store(&mut *c, pointer, value); }
+    else { store_element(&mut *c, pointer, value); }
     return;
 }
 pub fn borrow_record(c: &mut Compiler, binding: Binding, ty: i32) -> Value {
@@ -500,7 +520,7 @@ pub fn vector_view(c: &mut Compiler, buffer: Value, element: i32, ty: i32) -> Va
     let pointer = fresh(&mut *c);
     append(&mut *c, 2, &prefix); number(&mut *c, 2, pointer); append(&mut *c, 2, &invocation);
     operand(&mut *c, 2, buffer); append(&mut *c, 2, &type_id);
-    number(&mut *c, 2, vector_scalar_tag(element)); append(&mut *c, 2, &extent);
+    number(&mut *c, 2, vector_runtime_tag(element)); append(&mut *c, 2, &extent);
     number(&mut *c, 2, output); append(&mut *c, 2, &end);
     let count = load(&mut *c, output, 1);
     return slice_value(&mut *c, ty, count, pointer, false);
@@ -514,7 +534,7 @@ pub fn vector_index(c: &mut Compiler, buffer: Value, index: Value, element: i32)
     let result = fresh(&mut *c);
     append(&mut *c, 2, &prefix); number(&mut *c, 2, result); append(&mut *c, 2, &invocation);
     operand(&mut *c, 2, buffer); append(&mut *c, 2, &integer);
-    number(&mut *c, 2, vector_scalar_tag(element)); append(&mut *c, 2, &integer);
+    number(&mut *c, 2, vector_runtime_tag(element)); append(&mut *c, 2, &integer);
     operand(&mut *c, 2, index); append(&mut *c, 2, &end);
     return result;
 }
@@ -524,7 +544,59 @@ fn vector_scalar(c: &mut Compiler, value: Value) -> Value {
     return value;
 }
 
+fn packed_slot(c: &mut Compiler, bytes: i32) -> i32 {
+    let prefix = b"  %s";
+    let array = b" = alloca [";
+    let end = b" x i8]\n";
+    let id = c.next_slot;
+    let cells = (bytes + 7) / 8;
+    if cells > 4096 - id { c.error = 68; return 0; }
+    c.next_slot = id + cells;
+    append(&mut *c, 1, &prefix); number(&mut *c, 1, id);
+    append(&mut *c, 1, &array); number(&mut *c, 1, bytes); append(&mut *c, 1, &end);
+    return id;
+}
+
+fn pack_vector_item(c: &mut Compiler, value: Value) -> i32 {
+    let invocation = b"  call void @__oxid_scalar_vector_pack(i32 ";
+    let pointer = b", ptr %s";
+    let end = b")\n";
+    let shape = copy_record_shape(&*c, value.ty);
+    let owner = slot(&mut *c, value.ty);
+    store(&mut *c, owner, value);
+    let packed = packed_slot(&mut *c, shape.dense);
+    append(&mut *c, 2, &invocation); number(&mut *c, 2, vector_runtime_tag(value.ty));
+    append(&mut *c, 2, &pointer); number(&mut *c, 2, owner);
+    append(&mut *c, 2, &pointer); number(&mut *c, 2, packed); append(&mut *c, 2, &end);
+    return packed;
+}
+
+pub fn vector_load(c: &mut Compiler, pointer: i32, element: i32) -> Value {
+    if !is_record(element) { return load_element(&mut *c, pointer, element); }
+    let invocation = b"  call void @__oxid_scalar_vector_unpack(i32 ";
+    let source = b", ptr %v";
+    let output = b", ptr %s";
+    let end = b")\n";
+    let owner = slot(&mut *c, element);
+    store(&mut *c, owner, Value { ty: element, id: -1 });
+    append(&mut *c, 2, &invocation); number(&mut *c, 2, vector_runtime_tag(element));
+    append(&mut *c, 2, &source); number(&mut *c, 2, pointer);
+    append(&mut *c, 2, &output); number(&mut *c, 2, owner); append(&mut *c, 2, &end);
+    return load(&mut *c, owner, element);
+}
+
 pub fn vector_store(c: &mut Compiler, pointer: i32, value: Value) -> () {
+    if is_record(value.ty) {
+        let invocation = b"  call void @__oxid_scalar_vector_write(i32 ";
+        let source = b", ptr %s";
+        let output = b", ptr %v";
+        let end = b")\n";
+        let packed = pack_vector_item(&mut *c, value);
+        append(&mut *c, 2, &invocation); number(&mut *c, 2, vector_runtime_tag(value.ty));
+        append(&mut *c, 2, &source); number(&mut *c, 2, packed);
+        append(&mut *c, 2, &output); number(&mut *c, 2, pointer); append(&mut *c, 2, &end);
+        return;
+    }
     let item = vector_scalar(&mut *c, value);
     store_element(&mut *c, pointer, item);
     return;
@@ -559,9 +631,12 @@ pub fn vector_operation(c: &mut Compiler, operation: i32, buffer: Value,
     let null_source = b", ptr null, i32 0)\n";
     let mut scalar_slot = -1;
     if operation == 4 || operation == 6 {
-        let item = vector_scalar(&mut *c, scalar);
-        scalar_slot = slot(&mut *c, item.ty);
-        store(&mut *c, scalar_slot, item);
+        if is_record(scalar.ty) { scalar_slot = pack_vector_item(&mut *c, scalar); }
+        else {
+            let item = vector_scalar(&mut *c, scalar);
+            scalar_slot = slot(&mut *c, item.ty);
+            store(&mut *c, scalar_slot, item);
+        }
     }
     let mut base = Value { ty: 0, id: -1 };
     let mut length = Value { ty: 0, id: -1 };
@@ -569,7 +644,7 @@ pub fn vector_operation(c: &mut Compiler, operation: i32, buffer: Value,
         base = extract_field(&mut *c, view, 0, 0);
         length = extract_field(&mut *c, view, 1, 1);
     }
-    let tag = vector_scalar_tag(vector_element(&*c, ty));
+    let tag = vector_runtime_tag(vector_element(&*c, ty));
     let id = fresh(&mut *c);
     append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &invocation);
     number(&mut *c, 2, operation); append(&mut *c, 2, &integer); number(&mut *c, 2, tag);
@@ -980,8 +1055,19 @@ pub fn finish_function(c: &mut Compiler, function: i32) -> () {
     append(&mut *c, 0, &body); append(&mut *c, 0, &literal_bytes_6);
     return;
 }
+fn preamble_macos(c: &mut Compiler) -> () {
+    if c.target == 3 {
+        let text = b"; Oxid scalar compiler 1\ntarget triple = \"arm64-apple-macosx11.0.0\"\n";
+        append(&mut *c, 0, &text);
+        return;
+    }
+    let text = b"; Oxid scalar compiler 1\ntarget triple = \"x86_64-apple-macosx11.0.0\"\n";
+    append(&mut *c, 0, &text);
+    return;
+}
 fn preamble_text_0_0(c: &mut Compiler) -> () {
-    if c.target_arm64 {
+    if c.target >= 2 { preamble_macos(&mut *c); return; }
+    if c.target == 1 {
         let text = b"; Oxid scalar compiler 1\ntarget triple = \"aarch64-unknown-linux-gnu\"\n";
         append(&mut *c, 0, &text);
         return;
@@ -1193,6 +1279,10 @@ fn record_preamble(c: &mut Compiler) -> () {
             let tag = b"i32, ";
             append(&mut *c, 0, &tag);
         }
+        if row.field_count == 0 {
+            let empty = b"i8";
+            append(&mut *c, 0, &empty);
+        }
         let mut field = 0;
         while field < row.field_count {
             if field > 0 { append(&mut *c, 0, &comma); }
@@ -1268,7 +1358,7 @@ fn drop_record_body(c: &mut Compiler, ty: i32, row: Record) -> () {
 fn drop_vector_body(c: &mut Compiler, element: i32) -> () {
     let invocation = b"  call void @__oxid_vector_drop(ptr %owner, i32 ";
     let end = b")\n";
-    append(&mut *c, 0, &invocation); number(&mut *c, 0, vector_scalar_tag(element));
+    append(&mut *c, 0, &invocation); number(&mut *c, 0, vector_runtime_tag(element));
     append(&mut *c, 0, &end);
     return;
 }
@@ -1326,6 +1416,84 @@ fn binary_io_preamble(c: &mut Compiler) -> () {
     return;
 }
 
+fn time_preamble(c: &mut Compiler) -> () {
+    let clocks = b"declare i64 @__oxid_monotonic_millis()\ndeclare i64 @__oxid_unix_millis()\ndeclare i32 @__oxid_sleep_millis(i32)\n";
+    append(&mut *c, 0, &clocks);
+    return;
+}
+
+fn termination_scope_preamble(c: &mut Compiler) -> () {
+    let scope = b"declare i32 @__oxid_termination_scope_start()\ndeclare void @__oxid_termination_scope_end()\n";
+    append(&mut *c, 0, &scope);
+    return;
+}
+
+fn termination_operations_preamble(c: &mut Compiler) -> () {
+    let flags = b"declare i32 @__oxid_enable_termination_notifications()\ndeclare i32 @__oxid_termination_requested()\n";
+    let waits = b"declare i32 @__oxid_wait_for_termination(i32)\ndeclare i32 @__oxid_wait_for_stdin(i32)\n";
+    append(&mut *c, 0, &flags);
+    append(&mut *c, 0, &waits);
+    return;
+}
+
+pub fn clock_millis(c: &mut Compiler, wall_clock: bool) -> Value {
+    let prefix = b"  %v";
+    let monotonic = b" = call i64 @__oxid_monotonic_millis()\n";
+    let unix = b" = call i64 @__oxid_unix_millis()\n";
+    let id = fresh(&mut *c);
+    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    if wall_clock { append(&mut *c, 2, &unix); }
+    else { append(&mut *c, 2, &monotonic); }
+    return Value { ty: 5, id: id };
+}
+
+fn runtime_flag(c: &mut Compiler, status: i32) -> Value {
+    let prefix = b"  %v";
+    let compare = b" = icmp ne i32 %v";
+    let zero = b", 0\n";
+    let id = fresh(&mut *c);
+    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    append(&mut *c, 2, &compare); number(&mut *c, 2, status); append(&mut *c, 2, &zero);
+    return Value { ty: 2, id: id };
+}
+
+fn runtime_wait_call(c: &mut Compiler, function: &[u8], duration: Value) -> Value {
+    let prefix = b"  %v";
+    let suffix = b")\n";
+    let status = fresh(&mut *c);
+    append(&mut *c, 2, &prefix); number(&mut *c, 2, status);
+    append(&mut *c, 2, &*function); operand(&mut *c, 2, duration); append(&mut *c, 2, &suffix);
+    return runtime_flag(&mut *c, status);
+}
+
+pub fn sleep_millis(c: &mut Compiler, duration: Value) -> Value {
+    let sleep = b" = call i32 @__oxid_sleep_millis(i32 ";
+    return runtime_wait_call(&mut *c, &sleep, duration);
+}
+
+pub fn termination_wait(c: &mut Compiler, duration: Value, stdin: bool) -> Value {
+    if stdin {
+        let input = b" = call i32 @__oxid_wait_for_stdin(i32 ";
+        return runtime_wait_call(&mut *c, &input, duration);
+    }
+    let notice = b" = call i32 @__oxid_wait_for_termination(i32 ";
+    return runtime_wait_call(&mut *c, &notice, duration);
+}
+
+pub fn termination_flag(c: &mut Compiler, enable: bool) -> Value {
+    let prefix = b"  %v";
+    let status = fresh(&mut *c);
+    append(&mut *c, 2, &prefix); number(&mut *c, 2, status);
+    if enable {
+        let install = b" = call i32 @__oxid_enable_termination_notifications()\n";
+        append(&mut *c, 2, &install);
+    } else {
+        let requested = b" = call i32 @__oxid_termination_requested()\n";
+        append(&mut *c, 2, &requested);
+    }
+    return runtime_flag(&mut *c, status);
+}
+
 fn heap_lifetime_declarations(c: &mut Compiler) -> () {
     let lifetime = b"declare void @__oxid_bytebuf_start()\ndeclare void @__oxid_scalar_heap_finish()\n";
     let drop = b"declare void @__oxid_bytebuf_drop(ptr)\n";
@@ -1361,6 +1529,13 @@ fn vector_preamble(c: &mut Compiler) -> () {
 fn vector_operation_preamble(c: &mut Compiler) -> () {
     let operation = b"declare i32 @__oxid_scalar_vector_operation(i32, i32, ptr, i32, ptr, ptr, i32)\n";
     append(&mut *c, 0, &operation);
+    return;
+}
+fn record_vector_preamble(c: &mut Compiler) -> () {
+    let pack = b"declare void @__oxid_scalar_vector_pack(i32, ptr, ptr)\n";
+    let unpack = b"declare void @__oxid_scalar_vector_unpack(i32, ptr, ptr)\n";
+    let write = b"declare void @__oxid_scalar_vector_write(i32, ptr, ptr)\n";
+    append(&mut *c, 0, &pack); append(&mut *c, 0, &unpack); append(&mut *c, 0, &write);
     return;
 }
 
@@ -1521,10 +1696,22 @@ fn preamble_resources(c: &mut Compiler) -> () {
     if c.uses_argument_count { argument_preamble(&mut *c); }
     if c.uses_argument_bytes { argument_bytes_preamble(&mut *c); }
     if c.uses_binary_io { binary_io_preamble(&mut *c); }
+    if c.uses_time { time_preamble(&mut *c); }
+    if c.uses_termination {
+        termination_scope_preamble(&mut *c);
+        termination_operations_preamble(&mut *c);
+    }
     if uses_heap(&*c) { heap_lifetime_declarations(&mut *c); }
     if c.byte_buffer >= 0 { byte_buffer_preamble(&mut *c); }
     if c.file_owner >= 0 { file_preamble(&mut *c); file_seek_preamble(&mut *c); }
-    if vector_len(&*c.vector_types) > 0 { vector_preamble(&mut *c); vector_operation_preamble(&mut *c); }
+    let vectors = vector_len(&*c.vector_types) > 0;
+    if vectors {
+        vector_preamble(&mut *c); vector_operation_preamble(&mut *c);
+    }
+    if vectors || c.uses_record_slices {
+        record_vector_preamble(&mut *c);
+        crate::vector_schema::write(&mut *c);
+    }
     record_preamble(&mut *c);
     if uses_heap(&*c) { drop_record_functions(&mut *c); }
     preamble_text_1_0(&mut *c); preamble_text_1_1(&mut *c);
@@ -1663,6 +1850,18 @@ fn process_setup(c: &mut Compiler) -> () {
     append(&mut *c, 0, &setup); append(&mut *c, 0, &edges);
     return;
 }
+fn termination_scope_start(c: &mut Compiler) -> () {
+    let start = b"%signal_status = call i32 @__oxid_termination_scope_start()\n  %signal_ready = icmp eq i32 %signal_status, 0\n";
+    let edges = b"  br i1 %signal_ready, label %signal_scope, label %setup_error\nsignal_scope:\n  ";
+    append(&mut *c, 0, &start);
+    append(&mut *c, 0, &edges);
+    return;
+}
+fn termination_scope_end(c: &mut Compiler) -> () {
+    let finish = b"  call void @__oxid_termination_scope_end()\n";
+    append(&mut *c, 0, &finish);
+    return;
+}
 fn process_exit(c: &mut Compiler) -> () {
     let check = b"  %accepted = icmp ule i32 %value, 255\n  br i1 %accepted, label %exit, label %bad_status\n";
     let failure = b"bad_status:\n  call void @__oxid_overflow(ptr @status_error, i64 44)\n  unreachable\n";
@@ -1690,29 +1889,35 @@ fn heap_lifetime(c: &mut Compiler, start: bool) -> () {
     }
     return;
 }
-pub fn wrapper(c: &mut Compiler) -> () {
+fn print_result(c: &mut Compiler, ty: i32) -> () {
     let print_long = b"  %status = call i32 @__oxid_print_i64(i64 %value)\n";
     let print_character = b"  %status = call i32 @__oxid_print_char(i32 %value)\n";
     let print_unsigned = b"  %wide = zext i32 %value to i64\n  %status = call i32 @__oxid_print_u64(i64 %wide)\n";
+    if ty == 1 { wrapper_text_5_0(&mut *c); }
+    if ty == 2 { wrapper_text_6_0(&mut *c); }
+    if ty == 3 { wrapper_text_7_0(&mut *c); }
+    if ty == 4 { wrapper_byte_result(&mut *c); }
+    if ty == 5 { append(&mut *c, 0, &print_long); }
+    if ty == 6 { append(&mut *c, 0, &print_character); }
+    if ty == 7 { append(&mut *c, 0, &print_unsigned); }
+    return;
+}
 
+pub fn wrapper(c: &mut Compiler) -> () {
     let entry = c.main;
     let f = c.functions[entry];
     wrapper_text_0_0(&mut *c);
     if c.process_entry { process_setup(&mut *c); }
+    if c.uses_termination { termination_scope_start(&mut *c); }
     if c.uses_argument_count { install_argument_count(&mut *c); }
     heap_lifetime(&mut *c, true);
     if f.result != 3 { wrapper_text_1_0(&mut *c); }
     wrapper_text_2_0(&mut *c); write_type(&mut *c, 0, f.result, true);
     wrapper_text_3_0(&mut *c); number(&mut *c, 0, entry); wrapper_text_4_0(&mut *c);
     heap_lifetime(&mut *c, false);
+    if c.uses_termination { termination_scope_end(&mut *c); }
     if c.process_entry { process_exit(&mut *c); return; }
-    if f.result == 1 { wrapper_text_5_0(&mut *c); }
-    if f.result == 2 { wrapper_text_6_0(&mut *c); }
-    if f.result == 3 { wrapper_text_7_0(&mut *c); }
-    if f.result == 4 { wrapper_byte_result(&mut *c); }
-    if f.result == 5 { append(&mut *c, 0, &print_long); }
-    if f.result == 6 { append(&mut *c, 0, &print_character); }
-    if f.result == 7 { append(&mut *c, 0, &print_unsigned); }
+    print_result(&mut *c, f.result);
     wrapper_text_8_0(&mut *c);
     return;
 }

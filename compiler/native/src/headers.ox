@@ -17,6 +17,15 @@ use crate::model::function_binding;
 use crate::model::argument_count_binding;
 use crate::model::argument_bytes_binding;
 use crate::model::argument_status_binding;
+use crate::model::monotonic_millis_binding;
+use crate::model::unix_millis_binding;
+use crate::model::sleep_millis_binding;
+use crate::model::is_time_operation;
+use crate::model::enable_termination_binding;
+use crate::model::termination_requested_binding;
+use crate::model::wait_for_termination_binding;
+use crate::model::wait_for_stdin_binding;
+use crate::model::is_termination_operation;
 use crate::model::read_some_binding;
 use crate::model::write_some_binding;
 use crate::model::write_stderr_binding;
@@ -95,9 +104,15 @@ pub fn ty(c: &mut Compiler, source_module: i32) -> i32 {
             return record_reference(target, exclusive);
         }
         expect(&mut *c, 51);
-        let element = scalar_type(kind(&*c));
-        if element == 0 { fail(&mut *c); return 0; }
-        c.cursor = c.cursor + 1;
+        let mut element = scalar_type(kind(&*c));
+        if element != 0 { c.cursor = c.cursor + 1; }
+        else {
+            element = named_type(&mut *c, source_module);
+            if !is_record(element) { fail(&mut *c); return 0; }
+            let row = c.records[record_index(element)];
+            if !row.copy { fail(&mut *c); return 0; }
+            c.uses_record_slices = true;
+        }
         expect(&mut *c, 52);
         return slice_type(element, exclusive);
     }
@@ -126,12 +141,16 @@ fn vector_alias(c: &Compiler, source_module: i32, name: i32) -> bool {
     return false;
 }
 
-pub fn vector_type_argument(c: &mut Compiler) -> i32 {
+pub fn vector_type_argument(c: &mut Compiler, source_module: i32) -> i32 {
     expect(&mut *c, 37);
-    let element = scalar_type(kind(&*c));
+    let mut element = scalar_type(kind(&*c));
+    if element != 0 { c.cursor = c.cursor + 1; }
+    else {
+        if vector_alias(&*c, source_module, c.cursor) { fail(&mut *c); return 0; }
+        element = named_type(&mut *c, source_module);
+    }
     let result = vector_type(&*c, element);
     if result == 0 { fail(&mut *c); return 0; }
-    c.cursor = c.cursor + 1;
     if kind(&*c) == 40 {
         // A type annotation can end immediately before its initializer's "=".
         let mut assignment = token(&*c, c.cursor);
@@ -155,7 +174,7 @@ fn named_type(c: &mut Compiler, source_module: i32) -> i32 {
     if k == 1 {
         if vector_alias(&*c, source_module, c.cursor) {
             expect(&mut *c, 1);
-            return vector_type_argument(&mut *c);
+            return vector_type_argument(&mut *c, source_module);
         }
         let index = record_binding(&*c, source_module, c.cursor);
         if index >= 0 {
@@ -427,6 +446,42 @@ fn allocation_import(c: &mut Compiler) -> i32 {
     return byte_import(&mut *c);
 }
 
+fn time_import(c: &mut Compiler, item: Token) -> i32 {
+    let monotonic = b"monotonic_millis";
+    let unix = b"unix_millis";
+    let sleep = b"sleep_millis";
+    if word(&*c.source, item.start, item.end, &monotonic) { return monotonic_millis_binding(); }
+    if word(&*c.source, item.start, item.end, &unix) { return unix_millis_binding(); }
+    if word(&*c.source, item.start, item.end, &sleep) { return sleep_millis_binding(); }
+    fail(&mut *c); return -1;
+}
+
+fn process_import(c: &mut Compiler, item: Token) -> i32 {
+    let enable = b"enable_termination_notifications";
+    let requested = b"termination_requested";
+    let wait = b"wait_for_termination";
+    let stdin = b"wait_for_stdin";
+    if word(&*c.source, item.start, item.end, &enable) { return enable_termination_binding(); }
+    if word(&*c.source, item.start, item.end, &requested) { return termination_requested_binding(); }
+    if word(&*c.source, item.start, item.end, &wait) { return wait_for_termination_binding(); }
+    if word(&*c.source, item.start, item.end, &stdin) { return wait_for_stdin_binding(); }
+    fail(&mut *c); return -1;
+}
+
+fn stream_import(c: &mut Compiler, item: Token) -> i32 {
+    let read_name = b"read_some";
+    let write_name = b"write_some";
+    let stderr_name = b"write_stderr";
+    let read_type = b"ReadSomeStatus";
+    let write_type = b"WriteSomeStatus";
+    if word(&*c.source, item.start, item.end, &read_name) { return read_some_binding(); }
+    if word(&*c.source, item.start, item.end, &write_name) { return write_some_binding(); }
+    if word(&*c.source, item.start, item.end, &stderr_name) { return write_stderr_binding(); }
+    if word(&*c.source, item.start, item.end, &read_type) { return read_status_binding(); }
+    if word(&*c.source, item.start, item.end, &write_type) { return write_status_binding(); }
+    fail(&mut *c); return -1;
+}
+
 fn standard_import(c: &mut Compiler) -> i32 {
     let allocation = b"alloc";
     let root = token(&*c, c.cursor);
@@ -437,12 +492,17 @@ fn standard_import(c: &mut Compiler) -> i32 {
     let env_name = b"env";
     let io_name = b"io";
     let fs_name = b"fs";
+    let time_name = b"time";
+    let process_name = b"process";
     expect_name(&mut *c, &std_name); expect(&mut *c, 45);
     let namespace = token(&*c, c.cursor);
     expect(&mut *c, 1); expect(&mut *c, 45);
     let item = token(&*c, c.cursor);
     expect(&mut *c, 1);
     if word(&*c.source, namespace.start, namespace.end, &fs_name) { return file_import(&mut *c, item); }
+    if word(&*c.source, namespace.start, namespace.end, &time_name) { return time_import(&mut *c, item); }
+    if word(&*c.source, namespace.start, namespace.end, &process_name) { return process_import(&mut *c, item); }
+    if word(&*c.source, namespace.start, namespace.end, &io_name) { return stream_import(&mut *c, item); }
     if word(&*c.source, namespace.start, namespace.end, &env_name) {
         let count_name = b"arg_count";
         let bytes_name = b"arg_bytes";
@@ -450,18 +510,6 @@ fn standard_import(c: &mut Compiler) -> i32 {
         if word(&*c.source, item.start, item.end, &count_name) { return argument_count_binding(); }
         if word(&*c.source, item.start, item.end, &bytes_name) { return argument_bytes_binding(); }
         if word(&*c.source, item.start, item.end, &status_name) { return argument_status_binding(); }
-    }
-    if word(&*c.source, namespace.start, namespace.end, &io_name) {
-        let read_name = b"read_some";
-        let write_name = b"write_some";
-        let stderr_name = b"write_stderr";
-        let read_type = b"ReadSomeStatus";
-        let write_type = b"WriteSomeStatus";
-        if word(&*c.source, item.start, item.end, &read_name) { return read_some_binding(); }
-        if word(&*c.source, item.start, item.end, &write_name) { return write_some_binding(); }
-        if word(&*c.source, item.start, item.end, &stderr_name) { return write_stderr_binding(); }
-        if word(&*c.source, item.start, item.end, &read_type) { return read_status_binding(); }
-        if word(&*c.source, item.start, item.end, &write_type) { return write_status_binding(); }
     }
     fail(&mut *c); return -1;
 }
@@ -561,9 +609,17 @@ fn register_file_types(c: &mut Compiler) -> () {
 }
 
 fn register_vector_types(c: &mut Compiler) -> () {
+    let nominal_count = len(&*c.records);
     for element in 0..8 {
         let mut index = -1;
         if is_value_scalar(element) { index = register_resource(&mut *c, vector_type_binding(), element); }
+        if c.error != 0 { return; }
+        if !grown(try_push(&mut *c.vector_types, index)) { c.error = 68; return; }
+    }
+    for ordinal in 0..nominal_count {
+        let row = c.records[ordinal];
+        let mut index = -1;
+        if row.copy { index = register_resource(&mut *c, vector_type_binding(), record_type(ordinal)); }
         if c.error != 0 { return; }
         if !grown(try_push(&mut *c.vector_types, index)) { c.error = 68; return; }
     }
@@ -682,6 +738,11 @@ fn resolve_imports(c: &mut Compiler) -> () {
         }
         row.target = target;
         c.imports[index] = row;
+        if is_time_operation(target) { c.uses_time = true; }
+        if is_termination_operation(target) {
+            if !c.process_entry { fail(&mut *c); return; }
+            c.uses_termination = true;
+        }
         if target == argument_count_binding() { c.uses_argument_count = true; }
         if target == argument_bytes_binding() {
             c.uses_argument_count = true;
@@ -698,7 +759,7 @@ fn resolve_imports(c: &mut Compiler) -> () {
 
 fn collect_function(c: &mut Compiler, source_module: i32, public: bool) -> () {
     let entry_name = b"main";
-    if len(&*c.functions) >= 128 { c.error = 68; return; }
+    if len(&*c.functions) >= 512 { c.error = 68; return; }
     expect(&mut *c, 3);
     let name = c.cursor;
     expect(&mut *c, 1);

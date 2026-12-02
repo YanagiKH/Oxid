@@ -15,20 +15,24 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = "a02d64b1e3b8913007b70028dd90d565bd6bf753"
-REVIEWED_PARENTS = ("2bc91632de07c02cc3c9c850d4753d6cea8d5911",)
-REVIEWED_TREE = "7badc625b25271f866dc5d39b2f53e7f8b6194b6"
+REVIEWED_SOURCE = "03cd202bbf7d74d5e8940f3e17dcff4453f99886"
+REVIEWED_PARENTS = ("df2d7d8f0d8bdc93b4fe88ca299b3c84752e9731",)
+REVIEWED_TREE = "332a6022b724eaff77e20967630bc9745520da21"
 PUBLIC_TESTS = {
-    "tests/file_open_append.rs",
+    "tests/typed_build_timings.rs",
+    "tests/file_open_append.rs", "tests/typed_environment.rs", "tests/typed_test_filter.rs",
     "tests/termination_runtime.c", "tests/typed_process_termination.rs",
     "tests/typed_owned_record_element_loans.rs", "tests/typed_registry_ranges.rs",
     "tests/windows_file_io.rs", "tests/windows_file_runtime.c",
 }
-PUBLIC_TEST_UPDATES = {"tests/typed_frontend.rs", "tests/typed_language_server.rs"}
+PUBLIC_TEST_UPDATES = {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
+                       "tests/typed_documentation.rs"}
 PUBLIC_VECTOR_UPDATES = {
     "examples/owned-vector-results/src/main.ox",
     "packages/owned_vec/src/lib.ox",
 }
+PUBLIC_TEXT_UPDATES = {"packages/utf8_text/src/lib.ox"}
+PUBLIC_BUILD_UPDATES = {"build.rs"}
 SOURCE_ROOTS = ("src", "native")
 RESOURCE_ADAPTER = "scripts/process_termination_resource_adapter.py"
 RESOURCE_ADAPTER_PIN = (3196, "d6b3bcd1bd0c958e4a2164d66425a231c086ba1f767657ea9c6ac360473aad0d")
@@ -74,15 +78,16 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 309, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 339, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 28 and len(modified) == 126 and not added & modified,
+    require(len(added) == 36 and len(modified) == 133 and not added & modified,
             "wrong reviewed compiler delta membership")
-    require(PUBLIC_TESTS <= added and PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES <= modified
+    updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
+    require(PUBLIC_TESTS <= added and updates <= modified
             and all(name.startswith(("src/", "native/"))
-                    for name in (added | modified) - PUBLIC_TESTS - PUBLIC_TEST_UPDATES - PUBLIC_VECTOR_UPDATES),
+                    for name in (added | modified) - PUBLIC_TESTS - updates),
             "unexpected reviewed compiler path")
     return added, modified
 
@@ -105,7 +110,7 @@ def capture_sources(repo, baseline, parent):
                 path = Path(directory) / name
                 require(not path.is_symlink(), "symlink compiler input")
                 (directories if name in dirs else actual).add(path.relative_to(repo).as_posix())
-    require(actual == compiler and directories == expected_dirs and len(compiler) == 521,
+    require(actual == compiler and directories == expected_dirs and len(compiler) == 526,
             "wrong compiler source membership")
     inputs = {name: regular(repo, name) for name in sorted(expected)}
     for name, body in inputs.items():
@@ -190,7 +195,7 @@ def run(args):
             retained = json.loads(body)
             require(retained.get("status") == ("prepared" if args.prepare_only else "passed")
                     and retained.get("semantic_pass") is (not args.prepare_only)
-                    and retained.get("current_input_members") == 631
+                    and retained.get("current_input_members") == 639
                     and retained.get("historical_results_apply_to_current") is False
                     and context.get("output") == delegated.output, "incomplete retained compiler results")
             if not args.prepare_only:

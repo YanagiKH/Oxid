@@ -2,7 +2,7 @@
 """Compare the UTF-8 library application with Python's strict Unicode decoder.
 
 Retain exact inputs, outputs, commands, locks and raw executables. Native mode
-checks both optimization profiles, object reuse, relocation and execution after
+checks both optimization profiles, cache reporting, relocation and execution after
 removing all application/library sources. These are scoped application checks.
 """
 import linux_native_target as native_target
@@ -23,12 +23,14 @@ import tomllib
 
 from verify_owned_enum_app import Oracle, ROOT, MAX_CAPTURE, digest, require, save, tree_hashes
 from verify_typed_package_lock import framed, reference_source_checksum
+from verify_macos_native import macho
 
 APP = Path("apps/utf8-normalize")
 LIBRARY = Path("packages/utf8_text")
 LOCATIONS = ("app", "contracts", "../../packages/utf8_text")
 CONTROLLERS = ("verify_utf8_text_app.py", "verify_owned_enum_app.py",
-               "verify_typed_package_app.py", "verify_typed_package_lock.py")
+               "verify_typed_package_app.py", "verify_typed_package_lock.py", "verify_macos_native.py")
+USAGE = b"Usage: utf8-normalize [--stream|--help] < input > output\n"
 LONG_INPUT = b"a\r\nb\r\x00" * 2049 + "\U0001f44b".encode()
 
 
@@ -74,6 +76,7 @@ def cases():
 
 
 CASES = cases()
+MACOS_CPU = {"x86_64": 0x1000007, "arm64": 0x100000C, "aarch64": 0x100000C}
 
 
 def streaming_cases():
@@ -207,8 +210,45 @@ class TextOracle(Oracle):
             _, index = self.command(label + "-" + name, argv, cwd, payload, status, b"",
                                     overrides=overrides, full_stdout=True)
             indexes.append(index)
-        indexes.append(self.partial_write(label, argv, cwd, overrides))
+        if sys.platform.startswith("linux"):
+            indexes.append(self.partial_write(label, argv, cwd, overrides))
         return indexes
+
+    def open_pipe(self, label, argv, cwd, payload, status, stdout, stderr, overrides):
+        folder = self.output / "commands" / f"{len(self.commands):04d}-{label}"
+        folder.mkdir()
+        (folder / "stdin.bin").write_bytes(payload)
+        row = {"label": label, "argv": [str(path) for path in argv], "cwd": str(cwd),
+               "receipt": str(folder), "status": "running", "expected_status": status,
+               "stdin_was_open_until_exit": True, "environment_overrides": overrides or {},
+               "expected_stdout_sha256": hashlib.sha256(stdout).hexdigest(),
+               "expected_stderr_sha256": hashlib.sha256(stderr).hexdigest()}
+        self.commands.append(row)
+        try:
+            with (folder / "stdout.bin").open("wb") as out, (folder / "stderr.bin").open("wb") as err:
+                with subprocess.Popen(row["argv"], cwd=cwd, env={**self.environment, **(overrides or {})},
+                                      stdin=subprocess.PIPE, stdout=out, stderr=err) as child:
+                    try:
+                        child.stdin.write(payload)
+                        child.stdin.flush()
+                        row["exit_status"] = child.wait(timeout=10)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                            child.wait()
+            require(row["exit_status"] == status, label + ": process exit status differs")
+            for name, expected_bytes in (("stdout", stdout), ("stderr", stderr)):
+                path = folder / (name + ".bin")
+                require(path.stat().st_size == len(expected_bytes) and path.read_bytes() == expected_bytes,
+                        label + ": " + name + " differs")
+                row[name + "_sha256"] = digest(path)
+            row["status"] = "passed"
+            return len(self.commands) - 1
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            row.update(status="failed", error=str(error))
+            raise
+        finally:
+            save(folder / "command.json", row)
 
     def streaming(self, label, argv, cwd, overrides=None):
         indexes = []
@@ -216,6 +256,12 @@ class TextOracle(Oracle):
             _, index = self.command(label + "-" + name, argv, cwd, payload, status, output,
                                     overrides=overrides)
             indexes.append(index)
+        for name, invalid in (
+                ("overlong-three", b"\xe0\x80"), ("overlong-four", b"\xf0\x80"),
+                ("surrogate", b"\xed\xa0"), ("out-of-range", b"\xf4\x90"),
+                ("invalid-third", b"\xf0\x9fA")):
+            indexes.append(self.open_pipe(
+                label + "-open-pipe-" + name, argv, cwd, b"abc" + invalid, 65, b"", b"", overrides))
         for name, options in (
                 ("directory-input", {"directory_stdin": True}),
                 ("full-output", {"payload": LONG_INPUT, "full_stdout": True})):
@@ -224,8 +270,18 @@ class TextOracle(Oracle):
             indexes.append(index)
         return indexes
 
+    def arguments(self, label, argv, cwd, overrides=None):
+        for name, args, status in (
+                ("help", ["--help"], 0), ("unknown", ["--unknown"], 64),
+                ("empty", [""], 64), ("extra", ["--stream", "--help"], 64)):
+            self.open_pipe(label + "-" + name, [*argv, *args], cwd, b"", status,
+                           USAGE if status == 0 else b"", USAGE if status else b"", overrides)
+
     def large_stream(self, binary, cwd):
         limit = 32 * 1024 * 1024
+        memory_limit = limit if sys.platform.startswith("linux") else None
+        def limit_child():
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
         sample = b"A" * 4095 + "\r\n🦀\0雪\r".encode()
         normalized = expected(sample)[1]
         repeats = 10000
@@ -242,7 +298,7 @@ class TextOracle(Oracle):
         with source.open("rb") as stdin, capture.open("xb") as stdout:
             result = subprocess.run(
                 command, cwd=cwd, env=self.environment, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
-                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (limit, limit)), timeout=120)
+                preexec_fn=limit_child if memory_limit is not None else None, timeout=120)
         with source.open("rb") as stream:
             input_hash = hashlib.file_digest(stream, "sha256").hexdigest()
         with capture.open("rb") as stream:
@@ -251,7 +307,7 @@ class TextOracle(Oracle):
         require(source.stat().st_size == len(sample) * repeats > limit
                 and capture.stat().st_size == len(normalized) * repeats
                 and output_hash == expected_hash.hexdigest(), "large streaming conversion produced incorrect bytes")
-        return {"command": command, "address_space_bytes": limit, "input": str(source),
+        return {"command": command, "address_space_bytes": memory_limit, "input": str(source),
                 "input_bytes": source.stat().st_size, "input_sha256": input_hash,
                 "output": str(capture), "output_bytes": capture.stat().st_size,
                 "output_sha256": output_hash}
@@ -319,16 +375,23 @@ class TextOracle(Oracle):
             "member": member, "status": "ok"}], "build selected wrong member")
         require(len([row for row in rows if row.get("kind") == "compile-summary"
                      and row.get("success") is True]) == 1, "expected one successful native link")
-        require([row for row in rows if row.get("kind") == "build-cache"] == ([] if cache is None else [{
+        if cache is not None and sys.platform == "darwin":
+            cache = "unavailable"
+        reported_cache = [row for row in rows if row.get("kind") == "build-cache"]
+        require(reported_cache == ([] if cache is None else [{
             "schema_version": 1, "edition": "typed-preview", "kind": "build-cache",
-            "stage": "native-object", "status": cache}]), "cache outcome differs")
+            "stage": "native-object", "status": cache}]),
+            f"cache outcome differs for {label}: expected {cache!r}, got {reported_cache!r}")
         binary_name = "utf8-normalize" if member == "app" else "utf8-text-contracts"
         artifact = self.output / "artifacts" / label
         shutil.copyfile(project / member / ".oxid/bin" / binary_name, artifact)
         artifact.chmod(0o555)
         body = artifact.read_bytes()
-        require(body[:7] == b"\x7fELF\x02\x01\x01" and body[16:20] == native_target.elf_identity(3),
-                "expected a host PIE ELF")
+        if sys.platform == "darwin":
+            macho(body, MACOS_CPU[platform.machine()])
+        else:
+            require(body[:7] == b"\x7fELF\x02\x01\x01" and body[16:20] == native_target.elf_identity(3),
+                    "expected a host PIE ELF")
         require(str(project).encode() not in body and str(self.output).encode() not in body,
                 "reproducible output contains an absolute project path")
         self.report["builds"].append({"label": label, "member": member, "profile": profile,
@@ -336,6 +399,47 @@ class TextOracle(Oracle):
                                        "command": index, "cache": cache, "artifact": str(artifact),
                                        "sha256": digest(artifact), "bytes": len(body)})
         return artifact
+
+    def source_bundle(self, compiler, project, label):
+        archive = self.output / (label + ".oxpkg.tar")
+        result, index = self.command(label + "-package", [
+            compiler, "package", "--workspace", "--frozen", "--output", archive,
+            "--message-format=json",
+        ], project, overrides=self.no_tools())
+        [record] = records(result)
+        root = (Path("source") / APP).as_posix()
+        checksum = digest(archive)
+        require(record.get("success") is True and record.get("operation") == "create"
+                and record.get("root") == root and record.get("sha256") == checksum,
+                "unexpected UTF-8 source package identity")
+        return archive, checksum, index
+
+    def recover_bundle(self, compiler, label, package):
+        archive, checksum, created = package
+        destination = self.output / (label + "-unpacked")
+        _, verified = self.command(label + "-verify-package", [
+            compiler, "package", "--verify", archive, "--sha256", checksum,
+        ], self.output, overrides=self.no_tools())
+        _, extracted = self.command(label + "-extract-package", [
+            compiler, "package", "--extract", archive, "--sha256", checksum, "--output", destination,
+        ], self.output, overrides=self.no_tools())
+        project = destination / "source" / APP
+        result, checked = self.command(label + "-check-package", [
+            compiler, "check", "--workspace", "--frozen", "--message-format=json",
+        ], project, overrides=self.no_tools())
+        summary(records(result), "check", 2)
+        result, tested = self.command(label + "-test-package", [
+            compiler, "test", "--frozen", "--message-format=json",
+        ], project / "contracts", overrides=self.no_tools())
+        summary(records(result), "test", 1)
+        _, ran = self.command(label + "-run-package", [compiler, "run", "--frozen", "--", "--stream"],
+                              project / "app", LONG_INPUT, 0, expected(LONG_INPUT)[1],
+                              overrides=self.no_tools())
+        self.report["source_bundles"].append({
+            "path": str(archive), "sha256": checksum, "create": created, "verify": verified,
+            "extract": extracted, "check": checked, "test": tested, "run": ran,
+        })
+        return destination
 
     def controls(self, compiler, project, label, native):
         main = project / "app/src/main.ox"
@@ -386,7 +490,8 @@ class TextOracle(Oracle):
 
 
 def verify(args):
-    require(native_target.host() is not None, "requires Linux x86_64 or ARM64")
+    macos = sys.platform == "darwin" and platform.machine() in MACOS_CPU
+    require(native_target.host() is not None or macos, "requires Linux or macOS x86_64 or ARM64")
     output = args.output.resolve()
     require(not output.exists() and not args.output.is_symlink() and ROOT not in output.parents and output != ROOT,
             "output must be a new directory outside the repository")
@@ -400,6 +505,10 @@ def verify(args):
                    "LC_ALL": "C.UTF-8", "TZ": "UTC", "SOURCE_DATE_EPOCH": "0", "TMPDIR": str(output / "scratch")}
     if llvm:
         environment["OXID_LLVM_BIN"] = str(llvm)
+        if macos:
+            sdk = os.environ.get("SDKROOT")
+            require(sdk and Path(sdk).is_dir(), "set SDKROOT to the xcrun macOS SDK path")
+            environment["SDKROOT"] = sdk
     if "LD_LIBRARY_PATH" in os.environ:
         environment["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
     report = {"schema": "oxid-utf8-text-application-v1", "status": "running",
@@ -407,17 +516,20 @@ def verify(args):
               "core_cases": len(CASES), "full_v1_qualification": False, "environment": environment,
               "sources": {str(path): tree_hashes(ROOT / path) for path in (APP, LIBRARY)},
               "controllers_sha256": {name: digest(ROOT / "scripts" / name) for name in CONTROLLERS},
-              "compilers": [], "tools": [], "locks": [], "builds": [], "controls": [], "deployments": []}
+              "compilers": [], "tools": [], "locks": [], "builds": [], "controls": [], "deployments": [],
+              "source_bundles": []}
     oracle = TextOracle(output, {**os.environ, **environment}, report)
     baseline = {}
     try:
         if llvm:
-            for name in ("clang", "opt", "ld.lld"):
+            for name in ("clang", "opt", "ld64.lld" if macos else "ld.lld"):
                 tool = (llvm / name).resolve(strict=True)
                 identity_before = digest(tool)
                 result, index = oracle.command("version-" + name, [llvm / name, "--version"], output)
                 with tool.open("rb") as stream:
-                    require(stream.read(4) == b"\x7fELF", "native cache checks need original ELF tools")
+                    formats = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf") \
+                        if macos else (b"\x7fELF",)
+                    require(stream.read(4) in formats, "native cache checks need original platform tools")
                 require(b"19.1.7" in result.stdout and digest(tool) == identity_before, "wrong LLVM tool/version")
                 report["tools"].append({"name": name, "path": str(tool), "sha256": identity_before, "command": index})
         for number, compiler in enumerate(compilers):
@@ -444,6 +556,8 @@ def verify(args):
                     and rows[0].get("name") == "utf8" and rows[0].get("stdout") == rows[0].get("stderr") == "",
                     "API checks did not pass through oxid test")
             oracle.cases(prefix + "-reference", [retained, "run", "--frozen"], project / "app", oracle.no_tools())
+            oracle.arguments(prefix + "-reference-args", [retained, "run", "--frozen", "--"],
+                             project / "app", oracle.no_tools())
             oracle.streaming(prefix + "-reference-stream", [retained, "run", "--frozen", "--", "--stream"],
                              project / "app", oracle.no_tools())
             require(not oracle.marker.exists(), "reference commands invoked native tools")
@@ -463,7 +577,7 @@ def verify(args):
                     warm = oracle.build(retained, project, profile, label + "-warm", "hit")
                     moved = oracle.build(retained, moved_root / APP, profile, label + "-relocated")
                     require(clean.read_bytes() == cold.read_bytes() == warm.read_bytes() == moved.read_bytes(),
-                            "raw ELF differs across clean/cache/relocation in " + profile)
+                            "native executable differs across clean/cache/relocation in " + profile)
                     require(digest(clean) == baseline.setdefault(profile, digest(clean)), "Rust compiler profile changed output")
                     status, value = expected(LONG_INPUT)
                     for binary in (cold, warm, moved):
@@ -471,6 +585,7 @@ def verify(args):
                     contract = oracle.build(retained, project, profile, label + "-api", member="contracts")
                     oracle.command(label + "-api-run", [contract], output, stdout=b"0\n")
                     deployed.append((profile, moved, contract))
+            bundle = oracle.source_bundle(retained, project, prefix)
             oracle.controls(retained, project, prefix, bool(llvm))
             require(tree_hashes(first_root) == source_hashes, "source/lock inputs changed")
             if moved_root.exists():
@@ -478,6 +593,14 @@ def verify(args):
             shutil.rmtree(first_root)
             if moved_root.exists():
                 shutil.rmtree(moved_root)
+            recovered = oracle.recover_bundle(retained, prefix, bundle)
+            if llvm:
+                rebuilt = oracle.build(retained, recovered / "source" / APP,
+                                       "release", prefix + "-package-release")
+                require(digest(rebuilt) == baseline["release"], "native rebuild from package changed executable")
+                report["source_bundles"][-1]["rebuilt_sha256"] = digest(rebuilt)
+            require(not oracle.marker.exists(), "offline package check invoked native tools")
+            shutil.rmtree(recovered)
             inherited = oracle.environment
             try:
                 oracle.environment = {}
@@ -485,6 +608,7 @@ def verify(args):
                     empty = output / (prefix + "-" + profile + "-empty")
                     empty.mkdir()
                     indexes = oracle.cases(binary.name + "-deployed", [binary], empty, complete_unicode=True)
+                    oracle.arguments(binary.name + "-deployed-args", [binary], empty)
                     stream_indexes = oracle.streaming(binary.name + "-deployed-stream", [binary, "--stream"], empty)
                     large_stream = oracle.large_stream(binary, empty)
                     oracle.command(contract.name + "-deployed", [contract], empty, stdout=b"0\n")

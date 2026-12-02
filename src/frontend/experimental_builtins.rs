@@ -42,9 +42,12 @@ pub(in crate::frontend) enum Item {
     UnixMillis,
     OpenAppend,
     WriteStderr,
+    WaitForStdin,
+    OpenRegularRead,
+    ReadVariable,
 }
 impl Item {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -75,6 +78,8 @@ impl Item {
         Self::SeekAbsolute,
         Self::OpenAppend,
         Self::WriteStderr,
+        Self::OpenRegularRead,
+        Self::ReadVariable,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -97,6 +102,8 @@ impl Item {
             Self::OpenResult => "OpenResult",
             Self::FileStatus => "FileStatus",
             Self::OpenRead => "open_read",
+            Self::OpenRegularRead => "open_regular_read",
+            Self::ReadVariable => "read_variable",
             Self::Create => "create",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -111,6 +118,7 @@ impl Item {
             Self::EnableTermination => "enable_termination_notifications",
             Self::TerminationRequested => "termination_requested",
             Self::WaitForTermination => "wait_for_termination",
+            Self::WaitForStdin => "wait_for_stdin",
             Self::MonotonicMillis => "monotonic_millis",
             Self::SleepMillis => "sleep_millis",
             Self::UnixMillis => "unix_millis",
@@ -124,6 +132,7 @@ impl Item {
             | Self::OpenResult
             | Self::FileStatus
             | Self::OpenRead
+            | Self::OpenRegularRead
             | Self::Create
             | Self::FileReadSome
             | Self::FileWriteSome
@@ -131,8 +140,11 @@ impl Item {
             | Self::Close
             | Self::SeekAbsolute
             | Self::OpenAppend => 3,
-            Self::ArgStatus | Self::ArgCount | Self::ArgBytes => 4,
-            Self::EnableTermination | Self::TerminationRequested | Self::WaitForTermination => 5,
+            Self::ArgStatus | Self::ArgCount | Self::ArgBytes | Self::ReadVariable => 4,
+            Self::EnableTermination
+            | Self::TerminationRequested
+            | Self::WaitForTermination
+            | Self::WaitForStdin => 5,
             Self::MonotonicMillis | Self::SleepMillis | Self::UnixMillis => 6,
             _ => 0,
         }
@@ -161,6 +173,8 @@ impl Item {
             Self::WriteSome => Function::WriteSome,
             Self::Take => Function::Take,
             Self::OpenRead => Function::OpenRead,
+            Self::OpenRegularRead => Function::OpenRegularRead,
+            Self::ReadVariable => Function::ReadVariable,
             Self::Create => Function::Create,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -174,6 +188,7 @@ impl Item {
             Self::EnableTermination => Function::EnableTermination,
             Self::TerminationRequested => Function::TerminationRequested,
             Self::WaitForTermination => Function::WaitForTermination,
+            Self::WaitForStdin => Function::WaitForStdin,
             Self::MonotonicMillis => Function::MonotonicMillis,
             Self::SleepMillis => Function::SleepMillis,
             Self::UnixMillis => Function::UnixMillis,
@@ -280,9 +295,17 @@ pub(in crate::frontend) enum Function {
     UnixMillis,
     OpenAppend,
     WriteStderr,
+    WaitForStdin,
+    OpenRegularRead,
+    ReadVariable,
 }
 impl Function {
-    pub const PROCESS_IO: [Self; 3] = [Self::ReadSome, Self::WriteSome, Self::WriteStderr];
+    pub const PROCESS_IO: [Self; 4] = [
+        Self::ReadSome,
+        Self::WriteSome,
+        Self::WriteStderr,
+        Self::ReadVariable,
+    ];
     pub const BINARY_DELIVERY: [Self; 4] = [
         Self::ReadSome,
         Self::WriteSome,
@@ -301,6 +324,7 @@ impl Function {
             Self::EnableTermination => Some(super::termination::Function::Enable),
             Self::TerminationRequested => Some(super::termination::Function::Requested),
             Self::WaitForTermination => Some(super::termination::Function::Wait),
+            Self::WaitForStdin => Some(super::termination::Function::WaitStdin),
             Self::MonotonicMillis => Some(super::termination::Function::MonotonicMillis),
             Self::SleepMillis => Some(super::termination::Function::SleepMillis),
             Self::UnixMillis => Some(super::termination::Function::UnixMillis),
@@ -310,10 +334,13 @@ impl Function {
     pub fn is_file(self) -> bool {
         self.item().family() == 3
     }
+    pub fn is_reference_delivery(self) -> bool {
+        self.is_file() || self == Self::ReadVariable
+    }
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -336,6 +363,8 @@ impl Function {
         Self::SeekAbsolute,
         Self::OpenAppend,
         Self::WriteStderr,
+        Self::OpenRegularRead,
+        Self::ReadVariable,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -351,6 +380,8 @@ impl Function {
             Self::WriteSome => Item::WriteSome,
             Self::Take => Item::Take,
             Self::OpenRead => Item::OpenRead,
+            Self::OpenRegularRead => Item::OpenRegularRead,
+            Self::ReadVariable => Item::ReadVariable,
             Self::Create => Item::Create,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -364,6 +395,7 @@ impl Function {
             Self::EnableTermination => Item::EnableTermination,
             Self::TerminationRequested => Item::TerminationRequested,
             Self::WaitForTermination => Item::WaitForTermination,
+            Self::WaitForStdin => Item::WaitForStdin,
             Self::MonotonicMillis => Item::MonotonicMillis,
             Self::SleepMillis => Item::SleepMillis,
             Self::UnixMillis => Item::UnixMillis,
@@ -372,9 +404,11 @@ impl Function {
     pub fn result_enum(self) -> Option<Enumeration> {
         match self {
             Self::Reserve | Self::Push | Self::Extend | Self::Resize => Some(Enumeration::Grow),
-            Self::ReadSome | Self::FileReadSome => Some(Enumeration::Read),
+            Self::ReadSome | Self::FileReadSome | Self::ReadVariable => Some(Enumeration::Read),
             Self::WriteSome | Self::WriteStderr | Self::FileWriteSome => Some(Enumeration::Write),
-            Self::OpenRead | Self::Create | Self::OpenAppend => Some(Enumeration::Open),
+            Self::OpenRead | Self::OpenRegularRead | Self::Create | Self::OpenAppend => {
+                Some(Enumeration::Open)
+            }
             Self::SyncAll | Self::Close | Self::SeekAbsolute => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
             _ => None,
@@ -404,7 +438,7 @@ impl Function {
         let (parameters, count) = match self {
             New | ArgCount | EnableTermination | TerminationRequested | MonotonicMillis
             | UnixMillis => ([unit; 3], 0),
-            WaitForTermination | SleepMillis => ([scalar(Ty::I32), unit, unit], 1),
+            WaitForTermination | WaitForStdin | SleepMillis => ([scalar(Ty::I32), unit, unit], 1),
             Take => ([exclusive, unit, unit], 1),
             Len | Capacity => ([shared, unit, unit], 1),
             Reserve | Truncate => ([exclusive, scalar(Ty::I32), unit], 2),
@@ -412,9 +446,17 @@ impl Function {
             Extend => ([exclusive, bytes(BorrowKind::Shared), unit], 2),
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
-            WriteSome | WriteStderr | OpenRead | Create | OpenAppend => {
+            WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | OpenAppend => {
                 ([bytes(BorrowKind::Shared), unit, unit], 1)
             }
+            ReadVariable => (
+                [
+                    bytes(BorrowKind::Shared),
+                    bytes(BorrowKind::Exclusive),
+                    unit,
+                ],
+                2,
+            ),
             FileReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
             FileWriteSome => ([file, bytes(BorrowKind::Shared), unit], 2),
             SyncAll | Close => ([file, unit, unit], 1),
@@ -426,9 +468,8 @@ impl Function {
             Len | Capacity | ArgCount => ValueTy::Scalar(Ty::I32),
             MonotonicMillis | UnixMillis => ValueTy::Scalar(Ty::I64),
             Truncate => ValueTy::Scalar(Ty::Unit),
-            EnableTermination | TerminationRequested | WaitForTermination | SleepMillis => {
-                ValueTy::Scalar(Ty::Bool)
-            }
+            EnableTermination | TerminationRequested | WaitForTermination | WaitForStdin
+            | SleepMillis => ValueTy::Scalar(Ty::Bool),
             _ => ValueTy::Owned(AggregateTy::Enum(enumeration(
                 self.result_enum().expect("enum result"),
             ))),
@@ -483,15 +524,21 @@ const OWNED_VECTOR_ITEM_START: usize = 38;
 const PROCESS_ITEM_START: usize = 40;
 const FILE_APPEND_ITEM_BIT: usize = 46;
 const STDERR_ITEM_BIT: usize = 47;
+const STDIN_WAIT_ITEM_BIT: usize = 48;
+const FILE_REGULAR_READ_ITEM_BIT: usize = 49;
+const READ_VARIABLE_ITEM_BIT: usize = 50;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
             Self::SeekAbsolute => SEEK_ITEM_BIT,
             Self::OpenAppend => FILE_APPEND_ITEM_BIT,
+            Self::OpenRegularRead => FILE_REGULAR_READ_ITEM_BIT,
+            Self::ReadVariable => READ_VARIABLE_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
             Self::EnableTermination => PROCESS_ITEM_START,
             Self::TerminationRequested => PROCESS_ITEM_START + 1,
             Self::WaitForTermination => PROCESS_ITEM_START + 2,
+            Self::WaitForStdin => STDIN_WAIT_ITEM_BIT,
             Self::MonotonicMillis => PROCESS_ITEM_START + 3,
             Self::SleepMillis => PROCESS_ITEM_START + 4,
             Self::UnixMillis => PROCESS_ITEM_START + 5,
@@ -502,10 +549,16 @@ impl Item {
 impl Inventory {
     pub(in crate::frontend) fn process(self) -> super::termination::Inventory {
         use super::termination::Inventory;
-        Inventory::from_bits(((self.bits() >> PROCESS_ITEM_START) as u8) & Inventory::MASK)
+        let original = (self.bits() >> PROCESS_ITEM_START) as u8
+            & ((1 << (FILE_APPEND_ITEM_BIT - PROCESS_ITEM_START)) - 1);
+        let stdin_wait = ((self.bits() >> STDIN_WAIT_ITEM_BIT) & 1) as u8;
+        Inventory::from_bits(
+            original | (stdin_wait << super::termination::Function::WaitStdin as u8),
+        )
     }
     pub(in crate::frontend) fn admit_process(self, item: super::termination::Function) -> Self {
-        Self((self.bits() | (1u64 << (PROCESS_ITEM_START + item as usize))).to_le_bytes())
+        let bit = item.operation().item().inventory_bit();
+        Self((self.bits() | (1u64 << bit)).to_le_bytes())
     }
     pub(in crate::frontend) fn contains_owned_vector(
         self,
@@ -564,10 +617,15 @@ impl Inventory {
                     <= PROCESS_ITEM_START
             );
             assert!(
-                PROCESS_ITEM_START + super::termination::Function::ALL.len()
+                PROCESS_ITEM_START + super::termination::Function::WaitStdin as usize
                     <= FILE_APPEND_ITEM_BIT
             );
-            assert!(FILE_APPEND_ITEM_BIT < STDERR_ITEM_BIT && STDERR_ITEM_BIT < 60);
+            assert!(
+                FILE_APPEND_ITEM_BIT < STDERR_ITEM_BIT && STDERR_ITEM_BIT < STDIN_WAIT_ITEM_BIT
+            );
+            assert!(STDIN_WAIT_ITEM_BIT < FILE_REGULAR_READ_ITEM_BIT);
+            assert!(FILE_REGULAR_READ_ITEM_BIT < READ_VARIABLE_ITEM_BIT);
+            assert!(READ_VARIABLE_ITEM_BIT < 60);
         }
         debug_assert!(legacy < 9);
         ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
@@ -582,6 +640,7 @@ impl Inventory {
             Item::EnableTermination
                 | Item::TerminationRequested
                 | Item::WaitForTermination
+                | Item::WaitForStdin
                 | Item::MonotonicMillis
                 | Item::SleepMillis
                 | Item::UnixMillis
@@ -669,6 +728,7 @@ impl Inventory {
             Item::EnableTermination
                 | Item::TerminationRequested
                 | Item::WaitForTermination
+                | Item::WaitForStdin
                 | Item::MonotonicMillis
                 | Item::SleepMillis
                 | Item::UnixMillis
@@ -936,7 +996,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 22));
+        assert_eq!((all.enums(), all.functions()), (6, 24));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

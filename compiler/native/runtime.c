@@ -1,6 +1,21 @@
+#if (defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION)) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../../native/typed_preview.c"
 #include "../../native/typed_character.c"
 #include <string.h>
+
+#if defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION)
+#ifndef OXID_SCALAR_TERMINATION
+#define OXID_TIME_ONLY
+#endif
+#ifdef OXID_SCALAR_TIME
+#define OXID_MONOTONIC_MILLIS
+#define OXID_UNIX_MILLIS
+#define OXID_SLEEP_MILLIS
+#endif
+#include "../../native/typed_termination.c"
+#endif
 
 /* The low word selects the status variant. The high word holds its i32 value. */
 uint64_t __oxid_scalar_binary_io(int32_t operation, uint8_t *bytes, int32_t length) {
@@ -136,5 +151,31 @@ uint8_t *__oxid_scalar_vector_view(const oxid_vector *vector, uint32_t element, 
     int32_t status = __oxid_vector_view(vector, element, 0, 0, 0, &bytes, length);
     if (status != 0) invalid_heap_resource(status);
     return bytes;
+}
+
+void __oxid_scalar_vector_pack(uint32_t element, uint8_t *owner, uint8_t *packed) {
+    const oxid_vector_record_schema *schema = vector_record_schema(element);
+    if (!schema || !vector_record_layout_valid(schema) || !owner
+        || vector_heap_overlap(owner, schema->owner_bytes)) {
+        invalid_heap_resource(OXID_BUFFER_DESCRIPTOR);
+    }
+    /* LLVM bool fields use i1. Normalize their containing bytes in the
+       temporary owner before the dense runtime validates and copies them. */
+    for (uint32_t i = 0; i < schema->leaf_count; ++i) {
+        const oxid_vector_record_leaf *leaf = &schema->leaves[i];
+        if (leaf->element == OXID_VECTOR_BOOL) owner[leaf->owner_offset] &= 1;
+    }
+    int32_t status = __oxid_record_vector_pack(element, owner, packed);
+    if (status != 0) invalid_heap_resource(status);
+}
+
+void __oxid_scalar_vector_unpack(uint32_t element, const uint8_t *packed, uint8_t *owner) {
+    int32_t status = __oxid_record_vector_unpack(element, packed, owner);
+    if (status != 0) invalid_heap_resource(status);
+}
+
+void __oxid_scalar_vector_write(uint32_t element, const uint8_t *packed, uint8_t *destination) {
+    int32_t status = __oxid_record_vector_write(element, packed, destination);
+    if (status != 0) invalid_heap_resource(status);
 }
 #endif

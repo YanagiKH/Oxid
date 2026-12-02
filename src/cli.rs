@@ -9,8 +9,10 @@ mod runtime {
 
 mod doctor_cli;
 mod frontend;
+mod https;
 mod lsp_cli;
 mod program_arguments;
+mod program_environment;
 mod program_termination;
 mod project_cli;
 mod project_lock;

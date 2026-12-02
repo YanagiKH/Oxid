@@ -2087,16 +2087,16 @@ mod process_suffix_tests {
                 );
             }
         }
-        assert_eq!(experimental::Function::ALL.len(), 22);
+        assert_eq!(experimental::Function::ALL.len(), 24);
         assert!(
             HirPlan::calculate_with_vectors(
                 HirCounts {
                     functions: 1,
-                    signatures: 24,
+                    signatures: 26,
                     ..Default::default()
                 },
                 at,
-                23,
+                25,
                 0
             )
             .is_err(),

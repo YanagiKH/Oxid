@@ -9,7 +9,7 @@ oxid run -- data/sample.oxds 30 4
 
 The sample has eight rows. Thirty epochs with batches of four produce 60 updates and reduce mean squared error from about 3.68 to 0.0121.
 
-Build a native executable:
+Build a native executable on Linux or macOS:
 
 ```sh
 oxid build --profile release
@@ -79,6 +79,35 @@ Add `--checkpoint` with a new filename prefix to save the initial model and each
 ```
 
 Keep both `run.a` and `run.b`. They alternate between saves. If the newest file is incomplete or corrupt, training resumes from the latest valid file. Each save includes the model, completed epoch count, shuffle state and a checksum of the selected rows. Use one trainer per prefix and keep the dataset unchanged. The summary reports cumulative epochs and batches, with initial loss measured at the start of that invocation.
+
+Press Ctrl+C to stop between training batches. On Linux and macOS, SIGTERM
+also requests a stop. In a Windows console, Ctrl+Break also works.
+The program exits with status 130. To continue, run the same
+`--resume` command with the number of additional epochs you want. Resume starts
+from the most recent valid checkpoint.
+
+## Build on another machine
+
+Create a source archive from the project directory.
+
+```sh
+oxid lock --offline
+oxid package --frozen --output streaming-training.oxpkg.tar
+```
+
+Copy the archive and record the SHA-256 printed by `oxid package`. On the
+destination machine, use that checksum to extract and build the project offline.
+
+```sh
+oxid package --extract streaming-training.oxpkg.tar --sha256 "$checksum" --output unpacked
+cd unpacked/source/streaming-training
+oxid test --frozen
+oxid build --frozen --profile release
+.oxid/bin/streaming-training data/sample.oxds 30 4
+```
+
+Set `checksum` to the recorded SHA-256 before running these commands. To resume
+an existing run, transfer your dataset and both checkpoint files separately.
 
 ## Use the reader in Oxid
 

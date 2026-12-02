@@ -2,7 +2,7 @@
 
 This experimental compiler reads an Oxid source file and emits LLVM. Its lexer,
 parser, name/type checks, control-flow lowering and emitter are written in Oxid.
-It does not yet compile its own implementation or satisfy the self-hosting gate.
+The native compiler can rebuild its Linux or macOS executable from source with Clang.
 
 Build and use it from the repository root:
 
@@ -11,11 +11,20 @@ Build and use it from the repository root:
 python3 compiler/native/build.py input.ox output --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
 ```
 
+To rebuild the compiler, pass `compiler/native/src/main.ox` as the input
+and add `--profile release --entry-mode process`. Use the resulting executable
+as `--compiler` to build another program or repeat the rebuild.
+When using an unpacked compiler kit, use `compiler/native/bin/oxid-scalar-compiler`
+for `--compiler`. The kit includes the Oxid source and C runtime. Rebuilding
+requires Python, Clang 19.1.7 and LLD 19.1.7. On Linux, install the system
+development libraries. On macOS, install the Command Line Tools or Xcode SDK.
+Set `OXID_LLVM_BIN` to the directory containing `clang` and `ld64.lld`.
+
 The project uses process entry mode: a successful compiler exits 0 and writes
 only one complete LLVM module to stdout, with no printed main return value.
 The driver rejects failed status, stderr diagnostics, missing framing, partial
 output or any bytes after the module footer. It never strips a printed `0` or
-other lines. The driver selects the current Linux target on x86-64 or ARM64.
+other lines. The driver selects the host target on Linux and macOS with x86-64 or ARM64.
 LLVM/Clang and the scalar C I/O adapter are explicit dependencies;
 they do not parse or check Oxid source. Existing output paths are refused.
 
@@ -43,6 +52,19 @@ In process mode, `std::io::read_some(&mut bytes)` reads from stdin.
 `write_some(&bytes)` writes to stdout, and `write_stderr(&bytes)` writes to
 stderr. Match `ReadSomeStatus` or `WriteSomeStatus` for the transferred byte
 count, end of input or an operating system error.
+Use `std::time::monotonic_millis()` to measure elapsed time and
+`std::time::unix_millis()` for a Unix timestamp. Use `std::time::sleep_millis(ms)`
+to pause the current thread. These functions work in result and process mode.
+Both clocks return `i64` milliseconds. An unavailable monotonic clock returns
+`-1`. An unavailable Unix clock returns the smallest `i64` value. Sleep returns
+true on completion, including a zero duration, and false for a negative duration
+or failed wait.
+In a process entry, import `enable_termination_notifications`,
+`termination_requested`, `wait_for_termination` and `wait_for_stdin` from
+`std::process`. Enable notifications before waiting. SIGINT and SIGTERM then
+let your program return from `main` and release its owned resources. Waits
+take milliseconds. A zero wait checks immediately. Standard input readiness
+includes end of input.
 Use `alloc::bytes::new()` to create an empty `ByteBuf`. Use `try_resize`,
 `try_push` or `try_extend` to add bytes, and match `GrowStatus` to check
 whether the operation succeeded. Borrow the buffer as `&[u8]` or
@@ -55,6 +77,8 @@ Create a vector with `alloc::vec::new::<i32>()`. Vectors accept
 Use `try_push` to add an element, `values[index]` to read or replace one,
 and `&values[start..end]` to borrow a slice. Use `values.len()` to get the
 current length. The same operations work on a vector stored in a struct.
+Vectors of `#[derive(Copy)]` structs support indexing and borrowing slices.
+Use `try_extend` to copy elements from a slice of the same type.
 Use `std::fs::open_read(&path)` with a byte path and match `OpenResult`.
 Call `std::fs::read_some(&mut file, &mut bytes)` to read data into a slice.
 The file closes when its owner goes out of scope. Use `std::fs::close`
@@ -176,8 +200,9 @@ Use `pub fn` to expose a function and call it with
 Source files share the input and function limits. The compiler accepts up to
 128 source files including the entry file and up to 32 levels of modules.
 
-Input is limited to 65536 bytes, 32768 tokens, 128 functions, 16 parameters/function,
-128 struct and enum declarations, 4096 call sites and a 32 KiB budget for local storage per function. Expression/block/comment nesting
+Input is limited to 512 KiB, 131072 tokens, 512 functions and 16 parameters per
+function. A project can declare up to 128 structs and enums and use up to 16384
+call sites. Each function has a 32 KiB local storage budget. Expression/block/comment nesting
 is limited to 64 and LLVM output to 8 MiB. Each function also has checked budgets
 of 4096 active bindings, 131072 temporary values and 65536 labels.
 Compiler status 64 means usage, 65 rejected

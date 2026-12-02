@@ -293,11 +293,11 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             .into_iter()
             .any(|operation| self.witness.experimental_function(operation).is_some())
     }
-    pub(super) fn file_delivery_cost(&self, function: hir::DefId) -> Option<usize> {
+    pub(super) fn reference_delivery_cost(&self, function: hir::DefId) -> Option<usize> {
         use crate::frontend::builtin_catalog::experimental::Function;
         Function::ALL
             .into_iter()
-            .filter(|operation| operation.is_file())
+            .filter(|operation| operation.is_reference_delivery())
             .any(|operation| self.witness.experimental_function(operation) == Some(function))
             .then(|| {
                 let term = self.witness.functions()[function.0].blocks[0]
@@ -306,6 +306,12 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                     .expect("sealed file return");
                 self.terminator_cost(function, &term.kind)
             })
+    }
+    pub(super) fn has_environment_read(&self) -> bool {
+        use crate::frontend::builtin_catalog::experimental::Function;
+        self.witness
+            .experimental_function(Function::ReadVariable)
+            .is_some()
     }
     pub(super) fn has_program_arguments(&self) -> bool {
         use crate::frontend::builtin_catalog::experimental::Function;
@@ -351,6 +357,14 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .experimental_function(Function::WaitForTermination)
                 .is_some()
     }
+    pub(super) fn has_stdin_wait(&self) -> bool {
+        use crate::frontend::builtin_catalog::termination::Function;
+        self.witness
+            .raw_program()
+            .builtins
+            .process()
+            .contains(Function::WaitStdin)
+    }
     pub(super) fn process_delivery_cost(&self, function: hir::DefId) -> Option<usize> {
         if !self.has_process_delivery() {
             return None;
@@ -371,6 +385,12 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
     }
     pub(super) fn has_file_delivery(&self) -> bool {
         self.witness.has_file_delivery()
+    }
+    pub(super) fn has_regular_file_open(&self) -> bool {
+        use crate::frontend::builtin_catalog::experimental::Function;
+        self.witness
+            .experimental_function(Function::OpenRegularRead)
+            .is_some()
     }
     pub(super) fn has_file_seek(&self) -> bool {
         self.witness

@@ -3164,7 +3164,7 @@ fn help() {
     println!("  oxid new <name>                   Create a script project");
     println!("  oxid run <file.ox|file.oxb>        Run a script or package");
     println!("  oxid check <file.ox>              Check script syntax");
-    println!("  oxid test [--jobs N]             Run project tests");
+    println!("  oxid test [--filter NAME] [--jobs N]   Run project tests");
     println!("  oxid build                       Package the project for Oxid");
     println!("  oxid fmt [path]                  Format script files in place");
     println!("  oxid repl                        Open the interactive interpreter");
@@ -3179,6 +3179,9 @@ fn help() {
     println!("  oxid build --debug-info           Include source line information for debuggers");
     println!("  oxid build --incremental          Reuse matching native objects");
     println!("  oxid fmt <file.ox>                Print formatted source");
+    println!("  oxid fmt --check [--workspace]   Check project formatting");
+    println!("  oxid fmt --write [--workspace]   Format project source files");
+    println!("  oxid build --timings            Show build times by stage");
     println!("  oxid lsp --stdio                 Start editor diagnostics and formatting");
     println!("  oxid doctor --native              Check native build tools");
     println!("  oxid check --workspace            Check all workspace members");
@@ -3195,6 +3198,9 @@ fn help() {
     println!("  oxid package --extract ARCHIVE --output NEW_DIRECTORY");
     println!("  oxid vendor --frozen --output NEW_DIRECTORY  Copy a project for offline use (Linux)");
     println!("  oxid registry init NEW_DIRECTORY          Create a private file registry (Linux)");
+    println!("  oxid registry search SOURCE [PREFIX] [--token-env NAME]");
+    println!("  oxid registry mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX");
+    println!("  oxid registry catalog FILE_URI            Export a catalog for HTTPS search");
     println!("  oxid registry yank FILE_URI NAME VERSION Stop selecting a version for new ranges");
     println!("  oxid registry unyank FILE_URI NAME VERSION Restore a version for new ranges");
     println!("  oxid publish --registry file:///DIRECTORY [--package MEMBER]");

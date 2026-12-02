@@ -59,7 +59,10 @@ pub(super) enum OwnedRunFailure {
     BinaryEntry(Span),
     BinaryHost(Span),
     TerminationEntry(Span),
-    TerminationHost(Span),
+    TerminationHost(
+        Span,
+        crate::frontend::builtin_catalog::termination::Function,
+    ),
     ProcessHost,
     ProcessSetup,
     ProcessEntry(Span),
@@ -94,10 +97,10 @@ impl OwnedRunFailure {
                 "termination notifications require process entry mode",
                 Some(*span).filter(|span| sources.is_valid_span(*span)),
             ),
-            Self::TerminationHost(span) => Diagnostic::new(
+            Self::TerminationHost(span, operation) => Diagnostic::new(
                 "E0608",
                 "oir-owned-run",
-                "termination notifications require Linux or macOS on x86_64 or ARM64",
+                process::termination_host_requirement(*operation),
                 Some(*span).filter(|span| sources.is_valid_span(*span)),
             ),
             Self::BinaryEntry(span) => Diagnostic::new(
@@ -3976,7 +3979,7 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                         self.process_delivery(frame, operation, destination, span)?;
                         continue;
                     }
-                    if operation.is_file() {
+                    if operation.is_reference_delivery() {
                         self.file_delivery(frame, operation, destination, span)?;
                         continue;
                     }
@@ -4540,20 +4543,16 @@ fn checked_entry_policy<W: PlanWitness>(
     policy: EntryPolicy,
 ) -> Result<hir::DefId> {
     if witness.raw_program().builtins.process().has_signals() {
-        for operation in [
-            crate::frontend::builtin_catalog::experimental::Function::EnableTermination,
-            crate::frontend::builtin_catalog::experimental::Function::TerminationRequested,
-            crate::frontend::builtin_catalog::experimental::Function::WaitForTermination,
-        ] {
+        for operation in crate::frontend::builtin_catalog::termination::Function::SIGNALS {
             #[cfg(test)]
             super::termination_queries::vm_catalog_row();
-            if let Some(function) = witness.experimental_function(operation) {
+            if let Some(function) = witness.experimental_function(operation.operation()) {
                 let span = witness.functions()[function.0].span;
                 if policy != EntryPolicy::Process {
                     return Err(OwnedRunFailure::TerminationEntry(span));
                 }
-                if !process::supported_host() {
-                    return Err(OwnedRunFailure::TerminationHost(span));
+                if !process::termination_supported(operation) {
+                    return Err(OwnedRunFailure::TerminationHost(span, operation));
                 }
             }
         }
@@ -4760,8 +4759,16 @@ fn execute_plan_policy<V: StoredValue, W: PlanWitness>(
                     binary_delivery_control_bytes()
                 } else {
                     0
-                } + if plan.has_file_delivery() {
+                } + if plan.has_file_delivery() || plan.has_environment_read() {
                     experimental::file_delivery_control_bytes()
+                } else {
+                    0
+                } + if plan.has_environment_read() {
+                    crate::program_environment::control_bytes()
+                } else {
+                    0
+                } + if plan.has_regular_file_open() {
+                    byte_buffer::file_regular_control_bytes()
                 } else {
                     0
                 } + if plan.has_file_seek() {
@@ -4991,8 +4998,16 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
                     binary_delivery_control_bytes()
                 } else {
                     0
-                } + if plan.has_file_delivery() {
+                } + if plan.has_file_delivery() || plan.has_environment_read() {
                     experimental::file_delivery_control_bytes()
+                } else {
+                    0
+                } + if plan.has_environment_read() {
+                    crate::program_environment::control_bytes()
+                } else {
+                    0
+                } + if plan.has_regular_file_open() {
+                    byte_buffer::file_regular_control_bytes()
                 } else {
                     0
                 } + if plan.has_file_seek() {
@@ -5143,6 +5158,12 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
         machine.header_bytes = plan::add(
             machine.header_bytes,
             crate::program_termination::wait_bytes(),
+        )?;
+    }
+    if plan.has_stdin_wait() {
+        machine.header_bytes = plan::add(
+            machine.header_bytes,
+            crate::program_termination::stdin_wait_bytes(),
         )?;
     }
     let mut termination_scope = None;

@@ -59,7 +59,7 @@
         "Multi-version dependencies, registry publishing, lockfiles, offline/frozen/vendor builds, integrity and supply-chain verification."
       ],
       "remaining": [
-        "Typed project/workspace commands, local and pinned Git dependencies, input locks, portable source bundles, self-contained offline checkouts, native object reuse, relocatable dev/release builds and exact-version private file registries are experimental. Version ranges, authenticated remote registries, per-module frontend incrementality and broader native artifact qualification remain incomplete."
+        "Typed projects have input locks, offline source bundles, native object reuse and private file registries with exact versions, compatible ranges and yanks. Private registries can list available packages by name prefix. Authenticated remote registries, per-module frontend incrementality and broader native artifact qualification remain incomplete."
       ]
     },
     {
@@ -70,7 +70,7 @@
         "LSP, formatter, test runner, debugger integration, versioned documentation and profiling support the same ordinary project workflow."
       ],
       "remaining": [
-        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and monomorphic record-field completion use unsaved editor buffers. GDB inspection includes flat numeric Copy records. General receiver completion, type/member navigation, general aggregate debugging, versioned documentation delivery and profiling remain incomplete."
+        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and monomorphic record-field completion use unsaved editor buffers. GDB inspection includes flat numeric Copy records. Definitions for typed record reads and assignments link to the original field declarations. General receiver completion, navigation for other member uses, general aggregate debugging, publication of versioned language documentation and profiling remain incomplete. Projects can generate separate API pages for each package version."
       ]
     },
     {
@@ -88,13 +88,13 @@
     {
       "id": "G8",
       "title": "Compiler self-hosting",
-      "status": "unmet",
+      "status": "in-progress",
       "required": [
         "A published Oxid seed rebuilds the specified compiler and standard library without Rust/Cargo or hidden Rust frontend fallback.",
         "Reproducible same-target C1/C2/C3 compiler rebuilds demonstrate a C2/C3 fixed point and compile other supported programs."
       ],
       "remaining": [
-        "Rust still owns parser, semantic, ownership, OIR and backend authority; component demos and AST serialization round-trips are not compiler rebuilds."
+        "The Oxid-authored native compiler reproducibly rebuilds its own Linux compiler source and can rebuild from an offline seed package. Rebuilding the complete Oxid toolchain and standard library and publishing and qualifying their seeds remain incomplete."
       ]
     },
     {

@@ -9,7 +9,10 @@ use super::{
     source::SourceMap,
 };
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 pub(crate) enum PackageCommand<'a> {
     Check,
@@ -324,7 +327,7 @@ pub(super) fn editor_definition(
         }
     };
     let sources = prepared.project().sources();
-    let location = super::editor::navigation::definition(owner, sources, path, offset)
+    let location = super::editor::navigation::definition(owner, prepared.project(), path, offset)
         .map_err(|errors| super::editor::diagnostics(sources, &errors))?;
     Ok(super::editor::EditorDefinition {
         location,
@@ -718,6 +721,33 @@ impl PreparedPackageProject<'_> {
                         .and_then(Path::to_str)
                         .ok_or("retained source must remain inside its package root")?;
                     visit(0, path, source.text().as_bytes())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn visit_format_changes(
+        &self,
+        root: &Path,
+        checked: &mut BTreeSet<PathBuf>,
+        visit: &mut impl FnMut(&Path, &str, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let project = self.project();
+        for module in project.modules() {
+            let source = project.sources().get(module.file);
+            let path = module
+                .canonical_path
+                .as_deref()
+                .unwrap_or_else(|| Path::new(source.path()));
+            if !path.starts_with(root) {
+                return Err("formatting sources must remain inside their package".into());
+            }
+            if checked.insert(path.to_path_buf()) {
+                let formatted = super::format::format_source(source)
+                    .map_err(|errors| preparation_message(project.sources(), &errors))?;
+                if formatted != source.text() {
+                    visit(path, source.text(), &formatted)?;
                 }
             }
         }

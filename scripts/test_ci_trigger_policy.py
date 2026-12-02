@@ -110,7 +110,7 @@ GENERIC_OWNED_VECTOR_REPLAY = 'scripts/verify_generic_owned_vector_compatibility
 GENERIC_OWNED_VECTOR_PARENT = '698043182916dda7276c363e20a98dfbb5b22ed3'
 WINDOWS_LOCAL_PACKAGE_REPLAY = 'scripts/verify_windows_local_package_compatibility.py'
 CURRENT_TYPED_POLICY = ('scripts/verify_current_typed_compatibility.py',
-    (11766, '11997c7ff5f92ce21f19bffa41e8eefdd3987c88f9d3db2bd65ef2f201329ba7'))
+    (12040, 'a52bb7ad8181945f1c99428130145783d7246fcc190aa829724b093b8ae7372f'))
 WINDOWS_LOCAL_PACKAGE_PARENT = '1ed9a4b9c373b62d115f31ef9abf1b84debd2e3e'
 WINDOWS_LOCAL_PACKAGE_REVIEWED_HEAD = '4ec7cbdee35774e6112421736c7c921f398e5d3b'
 GENERIC_OWNED_VECTOR_POLICY = (GENERIC_OWNED_VECTOR_REPLAY,
@@ -925,13 +925,13 @@ class CiTriggerPolicyTests(unittest.TestCase):
     def test_current_native_hosts_install_a_release_archive(self):
         name = 'Install and run a release archive on this host'
         posix_run = '        run: python3 -B scripts/verify_release_install.py --binary target/release/oxid'
-        posix_upgrade = posix_run + ' --published-previous 0.8.0'
+        posix_upgrade = posix_run + ' --published-previous auto'
         windows_run = ('        run: |\n'
-                       '          python -B scripts/verify_release_install.py --binary target/release/oxid.exe --published-previous 0.8.0\n'
+                       '          python -B scripts/verify_release_install.py --binary target/release/oxid.exe --published-previous auto\n'
                        '          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }')
         for job, build, run in (
             ('native-projects', 'Run public native tests in both compiler profiles', posix_upgrade),
-            ('linux-arm64-native', 'Verify native ARM64 builds and source-free execution', posix_run),
+            ('linux-arm64-native', 'Verify native ARM64 builds and source-free execution', posix_upgrade),
             ('macos-native', 'Build both current compiler profiles', posix_upgrade),
             ('current-windows-native', 'Build both compiler profiles', windows_run),
         ):
@@ -955,12 +955,18 @@ class CiTriggerPolicyTests(unittest.TestCase):
             'oxid-macos-x86_64.tar.gz': '9da4e0c07bedc485149ab9a5643562ce57ebe9760e14f40e51ee39ef5d5bfdb3',
             'oxid-windows-x86_64.zip': '4772e3524d10ffeec62df841074149b3b844ae60c410204e5cfabf0ce88e2cf9',
         })
+        self.assertEqual(pins['0.9.0'], {
+            'oxid-linux-x86_64.tar.gz': '73359497b72e367353ad80a913880c582701c88a18e4a52fd188427f7c940aed',
+            'oxid-macos-aarch64.tar.gz': '3cdc70ee46d458e8a4691277e4edfdd2bec34c3b0e56a4b87bf93173b69b3097',
+            'oxid-macos-x86_64.tar.gz': '3708d3931903aadc97590cde4fa2ceaf0323440bffaacef957a7e16d35c1839a',
+            'oxid-windows-x86_64.zip': '86d1354c02e79f56dcf8eb03ad2123789472098483fb6da46cbf96fd35bbb1ed',
+        })
 
     def test_release_checks_the_installed_archive_before_upload(self):
         package = block(self.release, 'package', 2)
         step = (
-            '      - name: Install the archive and run an Oxid project\n'
-            '        run: python -B scripts/verify_release_install.py "dist/${{ matrix.asset }}"\n\n'
+            '      - name: Verify installation and offline upgrades of the release archive\n'
+            '        run: python -B scripts/verify_release_install.py "dist/${{ matrix.asset }}" --published-previous auto\n\n'
         )
         self.assertEqual(package.count(step), 1)
         self.assertLess(package.index('      - name: Package runtime and checksum'), package.index(step))
@@ -1514,7 +1520,7 @@ exit 0
             '          python3 -B compiler/native/tests/verify.py \\\n'
             '            --compiler compiler/native/.oxid/bin/oxid-scalar-compiler \\\n'
             '            --clang "$OXID_LLVM_BIN/clang" --reference target/release/oxid \\\n'
-            '            --output "$RUNNER_TEMP/current-scalar-compiler"\n'))
+            '            --verify-rebuild --output "$RUNNER_TEMP/current-scalar-compiler"\n'))
         upload = re.findall(r'^      - name: Retain current native evidence\n'
                             r'(.*?)(?=^      - |\Z)', native, re.M | re.S)
         self.assertEqual(len(upload), 1)
@@ -1539,7 +1545,7 @@ NATIVE_EVIDENCE_DIRECTORIES = (
     'current-copy-record-native', 'current-copy-record-vector-native',
     'current-owned-record-vector-native', 'current-owned-text-native',
     'current-utf8-characters-native', 'current-utf8-text-application',
-    'current-native-files', 'current-cpu-training', 'current-optimizer-math',
+    'current-native-files', 'current-file-worker', 'current-cpu-training', 'current-optimizer-math',
     'current-optimizer-checkpoints', 'current-optimizer-training',
     'current-data-pipeline', 'current-minibatch-training',
     'current-streaming-training', 'current-seekable-streaming',
@@ -1601,10 +1607,14 @@ class NativeProjectEvidenceTests(unittest.TestCase):
 
     def test_native_checkout_and_complete_explicit_container_evidence_roster(self):
         _, paths = require_native_project_evidence(self.native)
-        self.assertEqual(len(paths), 34)
-        self.assertEqual(len(set(paths)), 34)
-        self.assertIn("${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-scalar-compiler", paths)
-        self.assertEqual(len(set(paths) - {"${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-scalar-compiler"}), 33)
+        self.assertEqual(len(paths), 35)
+        self.assertEqual(len(set(paths)), 35)
+        added = {
+            "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-scalar-compiler",
+            "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker",
+        }
+        self.assertTrue(added <= set(paths))
+        self.assertEqual(len(set(paths) - added), 33)
         self.assertNotIn('${{ runner.temp }}', '\n'.join(paths))
         self.assertFalse(any('*' in path or '..' in path for path in paths))
 
