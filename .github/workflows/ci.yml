@@ -1180,6 +1180,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --test native_doctor --test typed_windows_native -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify projects on a local ReFS volume
+        working-directory: ${{ steps.windows_paths.outputs.source }}
+        shell: pwsh
+        run: |
+          $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
+          if ($drive.DriveType -eq [IO.DriveType]::Fixed -and $drive.DriveFormat -ceq 'ReFS') {
+            Write-Host "Running Windows project tests on ReFS ($($drive.Name))."
+            $env:TEMP = $env:RUNNER_TEMP
+            $env:TMP = $env:RUNNER_TEMP
+            cargo test --locked --bin oxid frontend::project::filesystem::windows::tests:: -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked --test typed_windows_native -- --include-ignored --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'ReFS project tests require a runner with a local ReFS volume.'
+          }
       - name: Verify Windows libraries from C, Rust and Python
         working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |

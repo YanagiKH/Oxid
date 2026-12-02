@@ -1012,13 +1012,13 @@ native compile require an original zero-argument scalar `main` declared in root;
 an imported or child `main` never supplies the entry. Check requires no main.
 
 Declared-child filesystem loading is implemented on Linux and macOS, and on
-Windows x86_64 with 64-bit little-endian pointers and a local NTFS volume. The
+Windows x86_64 with 64-bit little-endian pointers and a local NTFS or ReFS volume. The
 Windows compiler can run and build bounded projects using the types and operations
 listed in [Windows native programs](../docs/windows-native.md). Module paths
 require exact case and regular files under the
 canonical root. Child symbolic links, junctions, other reparse points, network
-paths and non-NTFS volumes are rejected. The inspected Windows handles are retained
-through source reads. Actual Windows execution qualification is separate from
+paths and other filesystem types are rejected. The inspected Windows handles are
+retained through source reads and compared using 128-bit file IDs. Actual Windows execution qualification is separate from
 cross-target compilation checks. Other unsupported hosts report E0005/source.
 A module-free root has no discovery host gate, including root-only
 visibility/import/absolute-path syntax. Native supports Linux and macOS on

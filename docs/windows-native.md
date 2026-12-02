@@ -23,7 +23,7 @@ New Windows projects select result entry. For an existing project, use:
 entry-mode = "result"
 ```
 
-Use a single project without package dependencies on a local NTFS drive. The executable runs without Oxid, LLVM or project sources installed. A failed build preserves the previous executable.
+Use a single project without package dependencies on a local NTFS or ReFS drive. The executable runs without Oxid, LLVM or project sources installed. A failed build preserves the previous executable.
 
 This preview supports bounded programs using `bool`, `i32`, `()`, functions,
 conditions and `while` loops. Set `entry-mode = "process"` to return a status
