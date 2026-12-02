@@ -173,8 +173,29 @@ def checkpoint_cases(check, label, command, directory, native):
         require(selected_digest == struct.unpack_from('<I', raw, 36)[0],
                 label+': saved checksum does not cover the selected rows')
 
+    evaluation_path = directory/'validation.oxds'
+    evaluation_path.write_bytes(oracle.encode(oracle.SAMPLE))
+    evaluation_start = 3
+    evaluation_rows = oracle.SAMPLE[evaluation_start:]
+
+    def evaluate(name, path=evaluation_path, status=0):
+        return check.command(label+'-'+name, [*command, '--evaluate', directory/'split', path,
+                             '4', str(evaluation_start)], directory, status, native=native)
+
+    validation = evaluate('evaluate-latest')
+    validation_loss = oracle.check_evaluation(validation.stdout, rows, 3, batch_size, seed, evaluation_rows)
+    require(slots('split') == expected, label+': evaluation changed the checkpoint')
+
+    wrong_shape = directory/'wrong-shape.oxds'
+    wrong_shape.write_bytes(oracle.grid(5, 3, 1))
+    evaluate('refuse-evaluation-shape', wrong_shape, 1)
+    require(slots('split') == expected, label+': failed evaluation changed the checkpoint')
+
     second = directory/'split.b'
     second.write_bytes(expected[1][:37])
+    previous = evaluate('evaluate-previous-after-damage')
+    oracle.check_evaluation(previous.stdout, rows, 2, batch_size, seed, evaluation_rows)
+    require(slots('split') == (expected[0], expected[1][:37]), label+': evaluation rewrote the damaged slot')
     run('recover-truncated-latest', 1, '--resume', 'split')
     require(slots('split') == expected, label+': recovery overwrote or diverged from the last good model')
     run('refuse-existing-prefix', 1, '--checkpoint', 'split', 1)
@@ -185,6 +206,7 @@ def checkpoint_cases(check, label, command, directory, native):
     run('refuse-changed-dataset', 1, '--resume', 'split', 1)
     require(slots('split') == expected, label+': failed restore changed a checkpoint')
     check.report['cases'].append({'name': label, 'epochs': 3, 'native': native,
+                                  'validation_rows': len(evaluation_rows), 'validation_loss': validation_loss,
                                   'checkpoint_sha256': [hashlib.sha256(raw).hexdigest() for raw in expected]})
     check.save()
 

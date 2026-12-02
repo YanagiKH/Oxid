@@ -18,8 +18,19 @@ pub struct Options {
     pub shuffle: bool,
     pub seed: u32,
     pub checkpoint_mode: i32,
+    pub checkpoints: CheckpointPaths,
+}
+
+pub struct CheckpointPaths {
     pub first: ByteBuf,
     pub second: ByteBuf,
+}
+
+pub struct Evaluation {
+    pub path: ByteBuf,
+    pub size: i32,
+    pub start_row: i32,
+    pub checkpoints: CheckpointPaths,
 }
 fn argument(index: i32) -> TensorResult<ByteBuf>{
     let mut bytes = new(); let grown = try_resize(&mut bytes, 4095, 0u8);
@@ -83,26 +94,64 @@ fn extend(path: &mut ByteBuf, text: &[u8]) -> TensorResult<()> {
     }
 }
 
-fn checkpoint_paths(options: Options, index: i32) -> TensorResult<Options> {
+fn checkpoint_paths(index: i32) -> TensorResult<CheckpointPaths> {
     let prefix_arg = argument(index);
     match prefix_arg {
         TensorResult::Ok(prefix) => {
             let size = len(&prefix);
-            if size == 0 || size > 4093 { return TensorResult::<Options>::Err(Error::Bounds); }
-            let mut configured = options;
+            if size == 0 || size > 4093 { return TensorResult::<CheckpointPaths>::Err(Error::Bounds); }
+            let mut paths = CheckpointPaths { first: new(), second: new() };
             let first_suffix = b".a";
             let second_suffix = b".b";
-            let first = extend(&mut configured.first, &prefix);
-            match first { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); }, }
-            let first_end = extend(&mut configured.first, &first_suffix);
-            match first_end { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); }, }
-            let second = extend(&mut configured.second, &prefix);
-            match second { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); }, }
-            let second_end = extend(&mut configured.second, &second_suffix);
-            match second_end { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); }, }
-            return TensorResult::Ok(configured);
+            let first = extend(&mut paths.first, &prefix);
+            match first { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<CheckpointPaths>::Err(error); }, }
+            let first_end = extend(&mut paths.first, &first_suffix);
+            match first_end { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<CheckpointPaths>::Err(error); }, }
+            let second = extend(&mut paths.second, &prefix);
+            match second { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<CheckpointPaths>::Err(error); }, }
+            let second_end = extend(&mut paths.second, &second_suffix);
+            match second_end { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<CheckpointPaths>::Err(error); }, }
+            return TensorResult::Ok(paths);
         },
-        TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); },
+        TensorResult::Err(error) => { return TensorResult::<CheckpointPaths>::Err(error); },
+    }
+}
+
+pub fn evaluation_requested() -> bool {
+    let expected = b"--evaluate";
+    let mut flag = b"          ";
+    let copied = arg_bytes(1, &mut flag);
+    match copied {
+        ArgStatus::Copied(count) => { return same(&flag[0..count], &expected); },
+        ArgStatus::Missing => { return false; },
+        ArgStatus::TooSmall(required) => { return false; },
+        ArgStatus::TooLong => { return false; },
+    }
+}
+
+pub fn parse_evaluation() -> TensorResult<Evaluation> {
+    let argc = arg_count();
+    if argc < 5 || argc > 6 { return TensorResult::<Evaluation>::Err(Error::Bounds); }
+    let size = number(4, 2147483647i64);
+    let mut start = 0i64;
+    if argc == 6 { start = number(5, 2147483647i64); }
+    if size < 1i64 || start < 0i64 { return TensorResult::<Evaluation>::Err(Error::Bounds); }
+    let dataset = argument(3);
+    match dataset {
+        TensorResult::Ok(path) => {
+            if len(&path) == 0 { return TensorResult::<Evaluation>::Err(Error::Bounds); }
+            let checkpoints = checkpoint_paths(2);
+            match checkpoints {
+                TensorResult::Ok(paths) => {
+                    return TensorResult::Ok(Evaluation {
+                        path: path, size: size.to_i32_checked(), start_row: start.to_i32_checked(),
+                        checkpoints: paths,
+                    });
+                },
+                TensorResult::Err(error) => { return TensorResult::<Evaluation>::Err(error); },
+            }
+        },
+        TensorResult::Err(error) => { return TensorResult::<Evaluation>::Err(error); },
     }
 }
 
@@ -136,13 +185,19 @@ pub fn parse() -> TensorResult<Options>{
     let copied = argument(1);
     match copied {
         TensorResult::Ok(path) => {
-            let options = Options {
+            let mut paths = CheckpointPaths { first: new(), second: new() };
+            if mode != 0 {
+                let checkpoints = checkpoint_paths(argc - 1);
+                match checkpoints {
+                    TensorResult::Ok(configured) => { paths = configured; },
+                    TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); },
+                }
+            }
+            return TensorResult::Ok(Options {
                 path: path, epochs: epochs.to_i32_checked(), size: size.to_i32_checked(),
                 start_row: start_row.to_i32_checked(), shuffle: shuffle, seed: seed,
-                checkpoint_mode: mode, first: new(), second: new(),
-            };
-            if mode != 0 { return checkpoint_paths(options, argc - 1); }
-            return TensorResult::Ok(options);
+                checkpoint_mode: mode, checkpoints: paths,
+            });
         },
         TensorResult::Err(error) => { return TensorResult::<Options>:: Err(error); },
     }

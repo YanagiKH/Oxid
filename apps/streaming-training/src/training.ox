@@ -4,6 +4,7 @@ use crate::tensor::model::Model;
 use crate::tensor::model::Random;
 use crate::tensor::data::Batch;
 use crate::options::Options;
+use crate::options::Evaluation;
 use crate::reader::Result as StreamResult;
 use crate::reader::Error as StreamError;
 use crate::reader::open_at;
@@ -15,19 +16,26 @@ use crate::checkpoint::Progress;
 use crate::checkpoint::Saved;
 use std::process::termination_requested;
 pub struct Summary { pub epochs: i32, pub rows: i32, pub batches: u64, pub initial_loss: f64, pub final_loss: f64 }
-struct Measurement { loss: f64, digest: u32 }
+pub struct EvaluationSummary { pub rows: i32, pub loss: f64 }
+struct Measurement { loss: f64, digest: u32, rows: i32 }
 fn converted(problem: StreamError) -> Error { match problem { StreamError::Tensor(cause) => { return cause; }, StreamError::Io(code) => { return Error::IoError(code); }, StreamError::InvalidHeader => { return Error::InvalidStorage; }, StreamError::Truncated => { return Error::InvalidStorage; }, StreamError::TrailingData => { return Error::InvalidStorage; }, StreamError::InvalidBatchSize => { return Error::NegativeShape; }, StreamError::Poisoned => { return Error::InvalidStorage; }, StreamError::End => { return Error::InvalidStorage; }, StreamError::InvalidStartRow => { return Error::Bounds; }, } }
 fn create_model(path: &[u8], size: i32, start_row: i32) -> TensorResult<Model>{ let opened = open_at(&*path, size, start_row); match opened { StreamResult::Ok(reader) => { return crate::tensor::model::initialize(feature_count(&reader), 8, target_count(&reader), 42u32); }, StreamResult::Err(problem) => { return TensorResult::<Model>:: Err(converted(problem)); }, } }
 fn count_rows(path: &[u8], size: i32, start_row: i32) -> TensorResult<i32>{ let opened = open_at(&*path, size, start_row); match opened { StreamResult::Ok(reader) => { return TensorResult::Ok(remaining(&reader)); }, StreamResult::Err(problem) => { return TensorResult::<i32>:: Err(converted(problem)); }, } }
 fn interrupted() -> Error { return Error::IoError(4); }
 
 fn evaluate(options: &Options, expected_rows: i32, model: &Model) -> TensorResult<Measurement>{
-    let opened = open_at(&*options.path, options.size, options.start_row);
+    return measure(&*options.path, options.size, options.start_row, expected_rows,
+        &*model, options.checkpoint_mode != 0);
+}
+
+fn measure(path: &[u8], size: i32, start: i32, expected_rows: i32, model: &Model, checksum: bool) -> TensorResult<Measurement> {
+    let opened = open_at(&*path, size, start);
     match opened {
         StreamResult::Ok(value) => {
             let mut reader = value;
-            if remaining(&reader) != expected_rows { return TensorResult::<Measurement>::Err(Error::ShapeMismatch); }
-            if options.checkpoint_mode != 0 { crate::reader::begin_checksum(&mut reader); }
+            let rows = remaining(&reader);
+            if expected_rows != 0 && rows != expected_rows { return TensorResult::<Measurement>::Err(Error::ShapeMismatch); }
+            if checksum { crate::reader::begin_checksum(&mut reader); }
             let mut weighted = 0.0;
             while remaining(&reader) > 0 {
                 if termination_requested() { return TensorResult::<Measurement>::Err(interrupted()); }
@@ -46,9 +54,25 @@ fn evaluate(options: &Options, expected_rows: i32, model: &Model) -> TensorResul
                     StreamResult::Err(problem) => { return TensorResult::<Measurement>::Err(converted(problem)); },
                 }
             }
-            return TensorResult::Ok(Measurement { loss: weighted / expected_rows.to_f64(), digest: crate::reader::checksum(&reader) });
+            return TensorResult::Ok(Measurement { loss: weighted / rows.to_f64(), digest: crate::reader::checksum(&reader), rows: rows });
         },
         StreamResult::Err(problem) => { return TensorResult::<Measurement>::Err(converted(problem)); },
+    }
+}
+
+pub fn evaluate_saved(options: &Evaluation) -> TensorResult<EvaluationSummary> {
+    let loaded = crate::checkpoint::latest(&*options.checkpoints);
+    match loaded {
+        TensorResult::Ok(saved) => {
+            let measured = measure(&*options.path, options.size, options.start_row, 0, &saved.model, false);
+            match measured {
+                TensorResult::Ok(value) => {
+                    return TensorResult::Ok(EvaluationSummary { rows: value.rows, loss: value.loss });
+                },
+                TensorResult::Err(error) => { return TensorResult::<EvaluationSummary>::Err(error); },
+            }
+        },
+        TensorResult::Err(error) => { return TensorResult::<EvaluationSummary>::Err(error); },
     }
 }
 fn train_batch(model: &mut Model, batch: &Batch) -> TensorResult<()>{
@@ -138,8 +162,8 @@ fn epoch(options: &Options, progress: Progress, model: &mut Model, random: &mut 
 
 fn save_slot(options: &Options, slot: i32, model: &Model, progress: Progress) -> TensorResult<()> {
     if termination_requested() { return TensorResult::<()>::Err(interrupted()); }
-    if slot == 0 { return crate::checkpoint::save(&*options.first, &*model, progress); }
-    return crate::checkpoint::save(&*options.second, &*model, progress);
+    if slot == 0 { return crate::checkpoint::save(&*options.checkpoints.first, &*model, progress); }
+    return crate::checkpoint::save(&*options.checkpoints.second, &*model, progress);
 }
 
 fn fit(options: &Options, model: &mut Model, saved: Progress, first_slot: i32, initial: f64) -> TensorResult<Summary>{
@@ -199,7 +223,7 @@ fn fresh(options: &Options, rows: i32, initial: Model) -> TensorResult<Summary> 
 }
 
 fn resume(options: &Options, rows: i32) -> TensorResult<Summary> {
-    let loaded = crate::checkpoint::latest(&*options);
+    let loaded = crate::checkpoint::latest(&*options.checkpoints);
     match loaded {
         TensorResult::Ok(saved) => {
             let Saved { model: previous, progress: progress, slot: slot } = saved;
@@ -223,7 +247,7 @@ fn resume(options: &Options, rows: i32) -> TensorResult<Summary> {
 
 pub fn run(options: &Options) -> TensorResult<Summary>{
     if options.checkpoint_mode == 1 {
-        let ready = crate::checkpoint::empty(&*options);
+        let ready = crate::checkpoint::empty(&*options.checkpoints);
         match ready { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Summary>::Err(error); }, }
     }
     let counted = count_rows(&*options.path, options.size, options.start_row);

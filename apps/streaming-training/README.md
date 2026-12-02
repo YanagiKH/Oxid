@@ -86,6 +86,14 @@ The program exits with status 130. To continue, run the same
 `--resume` command with the number of additional epochs you want. Resume starts
 from the most recent valid checkpoint.
 
+## Evaluate a saved model
+
+```sh
+.oxid/bin/streaming-training --evaluate run validation.oxds 4
+```
+
+This reads the latest valid checkpoint and reports the row count and mean squared error without updating the model. The evaluation dataset may have different rows and use a different batch size. Match the input and target column counts used for training. Add a zero-based starting row after the batch size to evaluate a suffix of the dataset.
+
 ## Build on another machine
 
 Create a source archive from the project directory.
