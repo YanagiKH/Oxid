@@ -218,6 +218,7 @@ impl Client {
             response["result"]["capabilities"]["textDocumentSync"]["change"],
             2
         );
+        assert_eq!(response["result"]["capabilities"]["hoverProvider"], true);
     }
     fn open(&mut self, uri: &str, text: &str) {
         self.notify(
@@ -655,6 +656,56 @@ fn malformed_frame_rejects_before_source_access() {
 fn position_at(text: &str, needle: &str) -> Value {
     let prefix = &text[..text.find(needle).unwrap()];
     json!({"line":prefix.bytes().filter(|byte|*byte==b'\n').count(),"character":prefix.rsplit('\n').next().unwrap().encode_utf16().count()})
+}
+
+#[test]
+fn hover_shows_declarations_from_unsaved_sources() {
+    let p = Project::new();
+    let source = "mod math;\nuse crate::math::twice as compute;\nstruct Counter{value:i32}\nfn main()->i32{let note='🦀';let total:i32=compute(21);let count=Counter{value:total};return count.value;}";
+    let saved_module = "pub fn twice(amount:i32)->i32{return amount+amount;}";
+    let edited_module = "pub fn twice(input:i32) -> i32 {return input+input;}";
+    p.write("main.ox", source);
+    p.write("math.ox", saved_module);
+    let main = p.uri("main.ox");
+    let math = p.uri("math.ox");
+    let mut client = Client::spawn(&p, true);
+    client.initialize(&p);
+    client.open(&main, source);
+    client.open(&math, edited_module);
+    for (uri, text, needle, expected) in [
+        (
+            &main,
+            source,
+            "compute(21)",
+            "pub fn twice(input:i32) -> i32",
+        ),
+        (&main, source, "total};", "let total:i32"),
+        (&main, source, "value;", "value:i32"),
+        (&main, source, "Counter{value:total", "struct Counter"),
+        (&math, edited_module, "input:i32", "input:i32"),
+        (&math, edited_module, "input+input", "input:i32"),
+    ] {
+        let response = client.request(
+            "textDocument/hover",
+            json!({"textDocument":{"uri":uri},"position":position_at(text,needle)}),
+        );
+        assert_eq!(
+            response["result"],
+            json!({"contents":{"kind":"plaintext","value":expected}}),
+            "{needle}: {response}"
+        );
+    }
+    let response = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":main},"position":position_at(source,"21)")}),
+    );
+    assert_eq!(response.get("result"), Some(&Value::Null), "{response}");
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(p.0.join("math.ox")).unwrap(),
+        saved_module
+    );
+    p.unchanged();
 }
 
 #[test]
