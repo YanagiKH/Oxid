@@ -896,8 +896,8 @@ impl ProjectReader for RegularProjectReader {
 
     fn dependency(&mut self, root: &Path, source: &str) -> Result<PathBuf, String> {
         if source.starts_with("git+") || source.starts_with("https://") {
-            if !cfg!(target_os = "linux") {
-                return Err("typed Git dependencies are currently available only on Linux".into());
+            if !cfg!(any(target_os = "linux", target_os = "macos")) {
+                return Err("typed Git dependencies require Linux or macOS".into());
             }
             let target =
                 runtime::materialize_typed_git(&self.root, source, self.locked, self.offline)?;
