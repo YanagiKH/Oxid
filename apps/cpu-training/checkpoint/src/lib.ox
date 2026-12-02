@@ -5,12 +5,23 @@ use crate::tensor::model::Model;
 pub mod training;
 pub mod pipeline;
 
-pub fn save(path: &[u8], model: &Model) -> TensorResult<()>{
+fn save_model(path: &[u8], model: &Model, first: bool) -> TensorResult<()>{
     let encoded = crate::tensor::model::checkpoint::encode(&*model);
     match encoded {
-        TensorResult::Ok(bytes) => { return crate::storage::save_bytes(&*path, &bytes); },
+        TensorResult::Ok(bytes) => {
+            if first { return crate::storage::save_new_bytes(&*path, &bytes); }
+            return crate::storage::save_bytes(&*path, &bytes);
+        },
         TensorResult::Err(error) => { return TensorResult::<()>:: Err(error); }
     }
+}
+
+pub fn save(path: &[u8], model: &Model) -> TensorResult<()>{
+    return save_model(&*path, &*model, false);
+}
+
+pub fn save_new(path: &[u8], model: &Model) -> TensorResult<()>{
+    return save_model(&*path, &*model, true);
 }
 
 pub fn load(path: &[u8]) -> TensorResult<Model>{

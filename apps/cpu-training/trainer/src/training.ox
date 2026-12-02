@@ -58,10 +58,18 @@ fn configuration(algorithm: i32) -> TensorResult<Config>{
     if algorithm == 2 { return crate::tensor::optimizer::adamw(0.01, 0.9, 0.999, 1e-8, 0.01); }
     return crate::tensor::optimizer::sgd(0.05);
 }
+fn save_initial(path: &[u8], model: &Model, state: &State, legacy: bool) -> bool {
+    if legacy { return saved_ok(crate::checkpoint::save_new(&*path, &*model)); }
+    return saved_ok(crate::checkpoint::training::save_new(&*path, &*model, &*state));
+}
 fn prepared(model: Model, config: Config, options: &Options) -> i32 {
     let initialized = crate::tensor::optimizer::initialize(1, crate::tensor::model::parameter_elements(&model), config);
     match initialized {
-        TensorResult::Ok(state) => { let legacy = options.algorithm == 0; if !save_to(&model, &state, &*options, 0, legacy) { return crate::report::failure(); } return run(model, state, 0, legacy, &*options); },
+        TensorResult::Ok(state) => {
+            let legacy = options.algorithm == 0;
+            if !save_initial(&*options.first, &model, &state, legacy) { return crate::report::failure(); }
+            return run(model, state, 0, legacy, &*options);
+        },
         TensorResult::Err(error) => { return crate::report::failure(); }
     }
 }

@@ -6,12 +6,23 @@ use crate::tensor::model::session::Decoded;
 
 pub struct Recovery { pub model: Model, pub optimizer: State, pub slot: i32, pub legacy: bool }
 
-pub fn save(path: &[u8], model: &Model, state: &State) -> TensorResult<()>{
+fn save_model(path: &[u8], model: &Model, state: &State, first: bool) -> TensorResult<()>{
     let encoded = crate::tensor::model::session::encode(&*model, &*state);
     match encoded {
-        TensorResult::Ok(bytes) => { return crate::storage::save_bytes(&*path, &bytes); },
+        TensorResult::Ok(bytes) => {
+            if first { return crate::storage::save_new_bytes(&*path, &bytes); }
+            return crate::storage::save_bytes(&*path, &bytes);
+        },
         TensorResult::Err(error) => { return TensorResult::<()>:: Err(error); }
     }
+}
+
+pub fn save(path: &[u8], model: &Model, state: &State) -> TensorResult<()>{
+    return save_model(&*path, &*model, &*state, false);
+}
+
+pub fn save_new(path: &[u8], model: &Model, state: &State) -> TensorResult<()>{
+    return save_model(&*path, &*model, &*state, true);
 }
 
 pub fn load(path: &[u8]) -> TensorResult<Decoded>{

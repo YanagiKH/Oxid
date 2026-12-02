@@ -16,6 +16,7 @@ import zlib
 
 import cpu_training_oracles as oracle
 import linux_native_target as native_target
+from data_pipeline_verification import competing_runs
 
 ROOT = Path(__file__).resolve().parents[1]
 APPLICATION = ROOT / 'apps/cpu-training'
@@ -50,6 +51,7 @@ def main():
     compilers = [p.resolve(strict=True) for p in args.compilers]
     compiler_pins = [{'path': str(p), 'sha256': digest(p)} for p in compilers]
     record = {'status': 'running', 'controller_sha256': digest(__file__),
+              'shared_controller_sha256': digest(Path(__file__).with_name('data_pipeline_verification.py')),
               'oracle_sha256': digest(oracle.__file__), 'sources': pins,
               'compilers': compiler_pins, 'target': host.triple,
               'commands': [], 'gradients': [], 'training': [], 'deployments': []}
@@ -101,6 +103,14 @@ def main():
                          key=lambda pair: pair[1]['updates'])
         if resumed[0] != continuous[0] or resumed[1]['updates'] != 50:
             raise ValueError('resumed training differs from continuous training')
+        contenders = competing_runs([binary, 'train', 'contested', '50'], directory, {}, True)
+        statuses = sorted(result.returncode for result in contenders)
+        if statuses not in ([0, 1], [0, 2]) or any(result.stderr for result in contenders):
+            raise ValueError('exactly one trainer should acquire a new checkpoint prefix')
+        completed = max((checkpoint(directory / ('contested.' + suffix)) for suffix in ('a', 'b')),
+                        key=lambda pair: pair[1]['updates'])
+        if completed[0] != continuous[0]:
+            raise ValueError('the competing trainer changed the completed checkpoint')
         before = {p.name: p.read_bytes() for p in (first, second)}
         invoke(name + '-existing', [binary, 'train', 'resume', '1'], directory, status=2, native=True)
         if before != {p.name: p.read_bytes() for p in (first, second)}:
@@ -166,6 +176,7 @@ def main():
                                    'updates': 2000, 'independent_loss': loss,
                                    'recovery_cases': len(mutations), 'fatal_io_preserved': True,
                                    'checkpoint_pipe_refused': True,
+                                   'contested_new_prefix_statuses': statuses,
                                    'read_memory_failure_preserved': True, 'stress_updates': 20000,
                                    'address_space_limit': 32 * 1024 * 1024, 'open_file_limit': 32})
         save()
