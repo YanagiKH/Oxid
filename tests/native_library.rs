@@ -76,20 +76,351 @@ fn failure(output: Output, code: &str) -> String {
 
 #[test]
 #[cfg(not(all(
-    target_os = "linux",
     target_pointer_width = "64",
     target_endian = "little",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+    )
 )))]
 fn library_command_rejects_unsupported_hosts_before_tools_and_publication() {
     let fixture = Fixture::new(PRICING);
     let text = failure(fixture.without_tools("crate::line_total", &[]), "E0700");
     assert!(
-        text.contains("scalar native libraries currently require Linux x86_64 or ARM64"),
+        text.contains(
+            "scalar native libraries require Linux or macOS on x86_64 or ARM64, or Windows MSVC x64"
+        ),
         "{text}"
     );
     assert!(!text.contains("E0701"), "{text}");
     assert_eq!(fixture.entries(), [std::ffi::OsString::from("input.ox")]);
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+))]
+const C_CLIENT: &str = r#"
+#include "oxid_library.h"
+#include <string.h>
+int main(int argc, char **argv) {
+    int fuel_only = argc == 2 && !strcmp(argv[1], "fuel");
+    int32_t result = -100;
+    if (oxid_library_abi_version() != 1) return 1;
+    if (oxid_library_call_v1(1250, 3, 2, &result) != (fuel_only ? 3 : 0)) return 2;
+    if (result != (fuel_only ? -100 : 1875)) return 3;
+    if (oxid_library_call_v1(1, 1, 0, &result) != (fuel_only ? 3 : 2)) return 4;
+    if (result != (fuel_only ? -100 : 1875)) return 5;
+    return oxid_library_call_v1(1, 1, 1, 0) == 4 ? 0 : 6;
+}
+"#;
+
+#[cfg(all(
+    target_os = "macos",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+#[ignore = "requires the macOS SDK, LLVM 19.1.7, rustc and Python"]
+fn actual_macos_library_is_called_by_c_rust_and_python() {
+    use sha2::{Digest, Sha256};
+
+    const LIBRARY: &str = "liboxid_library.dylib";
+    const RPATH: &str = "-Wl,-rpath,@loader_path/published-v1";
+    let llvm = PathBuf::from(std::env::var_os("OXID_LLVM_BIN").unwrap());
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python3".into());
+    let successful = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{command:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for profile in ["dev", "release"] {
+        for (fuel, mode) in [("1000000", "pricing"), ("0", "fuel")] {
+            let fixture = Fixture::new(PRICING);
+            let directory = fixture.0.join("published-v1");
+            let summary = successful(fixture.command("crate::line_total", "published-v1").args([
+                "--profile",
+                profile,
+                "--fuel",
+                fuel,
+            ]));
+            assert!(summary.contains("\"success\":true"));
+            let expected_files = [LIBRARY, "metadata.json", "oxid_library.h"];
+            let mut files: Vec<_> = fs::read_dir(&directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            files.sort();
+            assert_eq!(files, expected_files.map(std::ffi::OsString::from));
+            let library_path = directory.join(LIBRARY);
+            let library = fs::read(&library_path).unwrap();
+            let metadata: serde_json::Value =
+                serde_json::from_slice(&fs::read(directory.join("metadata.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                metadata["library_sha256"],
+                format!("{:x}", Sha256::digest(&library))
+            );
+            assert_eq!(metadata["profile"], profile);
+            assert_eq!(metadata["fuel"], fuel.parse::<u64>().unwrap());
+            let symbols = successful(
+                Command::new("/usr/bin/nm")
+                    .args(["-gUj"])
+                    .arg(&library_path),
+            );
+            let mut names: Vec<_> = symbols.lines().collect();
+            names.sort_unstable();
+            assert_eq!(
+                names,
+                ["_oxid_library_abi_version", "_oxid_library_call_v1"]
+            );
+            let imports = successful(Command::new("/usr/bin/nm").arg("-u").arg(&library_path));
+            assert!(imports.trim().is_empty(), "{imports}");
+            let dependencies = successful(Command::new("otool").arg("-L").arg(&library_path));
+            let names: Vec<_> = dependencies.lines().skip(1).map(str::trim).collect();
+            assert_eq!(names.len(), 1, "{dependencies}");
+            assert!(names[0].starts_with("@rpath/liboxid_library.dylib ("));
+
+            let repeated = fixture.without_tools("crate::line_total", &[]);
+            assert!(failure(repeated, "E0701").contains("already exists"));
+            assert_eq!(fs::read(&library_path).unwrap(), library);
+
+            fs::write(fixture.0.join("client.c"), C_CLIENT).unwrap();
+            fs::write(
+                fixture.0.join("client.rs"),
+                include_bytes!("fixtures/native_library/client.rs"),
+            )
+            .unwrap();
+            fs::write(
+                fixture.0.join("client.py"),
+                include_bytes!("native_library_python.py"),
+            )
+            .unwrap();
+            successful(
+                Command::new(llvm.join("clang"))
+                    .current_dir(&fixture.0)
+                    .args([
+                        "--no-default-config",
+                        "-std=c11",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        "-I",
+                        "published-v1",
+                        "client.c",
+                        "-L",
+                        "published-v1",
+                        "-loxid_library",
+                        RPATH,
+                        "-o",
+                        "c-client",
+                    ]),
+            );
+            successful(Command::new(&rustc).current_dir(&fixture.0).args([
+                "--edition=2021",
+                "client.rs",
+                "-L",
+                "native=published-v1",
+                "-C",
+                &format!("link-arg={RPATH}"),
+                "-o",
+                "rust-client",
+            ]));
+            let deployed = fixture.0.join("deployed");
+            fs::create_dir(&deployed).unwrap();
+            for entry in ["published-v1", "c-client", "rust-client", "client.py"] {
+                fs::rename(fixture.0.join(entry), deployed.join(entry)).unwrap();
+            }
+            fs::remove_file(fixture.0.join("input.ox")).unwrap();
+            successful(
+                Command::new(deployed.join("c-client"))
+                    .current_dir(&deployed)
+                    .arg(mode),
+            );
+            assert_eq!(
+                successful(
+                    Command::new(deployed.join("rust-client"))
+                        .current_dir(&deployed)
+                        .arg(mode)
+                ),
+                "native Rust calls passed\n"
+            );
+            assert_eq!(
+                successful(
+                    Command::new(&python)
+                        .current_dir(&deployed)
+                        .args(["client.py", "published-v1/liboxid_library.dylib", mode])
+                        .env_remove("PYTHONOPTIMIZE")
+                ),
+                "native Python calls passed\n"
+            );
+            assert_eq!(
+                fs::read(deployed.join("published-v1").join(LIBRARY)).unwrap(),
+                library
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "windows", target_env = "msvc", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires MSVC x64 with LLVM 19.1.7, rustc and Python"]
+fn actual_windows_library_is_called_by_c_rust_and_python() {
+    use sha2::{Digest, Sha256};
+
+    let llvm = PathBuf::from(std::env::var_os("OXID_LLVM_BIN").unwrap());
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python".into());
+    let successful = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{command:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for profile in ["dev", "release"] {
+        for (fuel, mode) in [("1000000", "pricing"), ("0", "fuel")] {
+            let fixture = Fixture::new(PRICING);
+            let directory = fixture.0.join("published-v1");
+            assert!(
+                successful(fixture.command("crate::line_total", "published-v1").args([
+                    "--profile",
+                    profile,
+                    "--fuel",
+                    fuel,
+                ]))
+                .contains("\"success\":true")
+            );
+            let mut files: Vec<_> = fs::read_dir(&directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            files.sort();
+            assert_eq!(
+                files,
+                [
+                    "metadata.json",
+                    "oxid_library.dll",
+                    "oxid_library.h",
+                    "oxid_library.lib"
+                ]
+                .map(std::ffi::OsString::from)
+            );
+            let metadata: serde_json::Value =
+                serde_json::from_slice(&fs::read(directory.join("metadata.json")).unwrap())
+                    .unwrap();
+            assert_eq!(metadata["target"], "x86_64-pc-windows-msvc");
+            assert_eq!(metadata["profile"], profile);
+            assert_eq!(metadata["fuel"], fuel.parse::<u64>().unwrap());
+            for (field, name) in [
+                ("library_sha256", "oxid_library.dll"),
+                ("import_library_sha256", "oxid_library.lib"),
+                ("header_sha256", "oxid_library.h"),
+            ] {
+                assert_eq!(
+                    metadata[field],
+                    format!(
+                        "{:x}",
+                        Sha256::digest(fs::read(directory.join(name)).unwrap())
+                    )
+                );
+            }
+            let library = fs::read(directory.join("oxid_library.dll")).unwrap();
+            let symbols = successful(
+                Command::new(llvm.join("llvm-readobj.exe"))
+                    .arg("--coff-exports")
+                    .arg(directory.join("oxid_library.dll")),
+            );
+            let mut names: Vec<_> = symbols
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("Name: "))
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, ["oxid_library_abi_version", "oxid_library_call_v1"]);
+            assert!(
+                failure(fixture.without_tools("crate::line_total", &[]), "E0701")
+                    .contains("already exists")
+            );
+            assert_eq!(
+                fs::read(directory.join("oxid_library.dll")).unwrap(),
+                library
+            );
+
+            fs::write(fixture.0.join("client.c"), C_CLIENT).unwrap();
+            fs::write(
+                fixture.0.join("client.rs"),
+                include_bytes!("fixtures/native_library/client.rs"),
+            )
+            .unwrap();
+            fs::write(
+                fixture.0.join("client.py"),
+                include_bytes!("native_library_python.py"),
+            )
+            .unwrap();
+            successful(
+                Command::new(llvm.join("clang.exe"))
+                    .current_dir(&fixture.0)
+                    .args([
+                        "--no-default-config",
+                        "--target=x86_64-pc-windows-msvc",
+                        "-fuse-ld=lld",
+                        "-std=c11",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        "-I",
+                        "published-v1",
+                        "client.c",
+                        "published-v1/oxid_library.lib",
+                        "-o",
+                        "published-v1/c-client.exe",
+                    ]),
+            );
+            successful(Command::new(&rustc).current_dir(&fixture.0).args([
+                "--edition=2021",
+                "client.rs",
+                "-L",
+                "native=published-v1",
+                "-o",
+                "published-v1/rust-client.exe",
+            ]));
+            let deployed = fixture.0.join("deployed");
+            fs::rename(directory, &deployed).unwrap();
+            fs::rename(fixture.0.join("client.py"), deployed.join("client.py")).unwrap();
+            for source in ["input.ox", "client.c", "client.rs"] {
+                fs::remove_file(fixture.0.join(source)).unwrap();
+            }
+            successful(
+                Command::new(deployed.join("c-client.exe"))
+                    .current_dir(&deployed)
+                    .arg(mode),
+            );
+            assert_eq!(
+                successful(
+                    Command::new(deployed.join("rust-client.exe"))
+                        .current_dir(&deployed)
+                        .arg(mode)
+                )
+                .trim_end(),
+                "native Rust calls passed"
+            );
+            assert_eq!(
+                successful(
+                    Command::new(&python)
+                        .current_dir(&deployed)
+                        .args(["client.py", "oxid_library.dll", mode])
+                        .env_remove("PYTHONOPTIMIZE")
+                )
+                .trim_end(),
+                "native Python calls passed"
+            );
+            assert_eq!(
+                fs::read(deployed.join("oxid_library.dll")).unwrap(),
+                library
+            );
+        }
+    }
 }
 
 #[cfg(all(
@@ -134,6 +465,50 @@ mod linux {
             assert!(!text.contains("E0701"), "{text}");
             assert_eq!(fixture.entries(), before);
         }
+    }
+
+    #[test]
+    fn library_exports_follow_public_module_paths() {
+        let fixture =
+            Fixture::new("pub mod api; mod internal; use crate::api::totals::price as alias;");
+        fs::write(
+            fixture.0.join("api.ox"),
+            "pub mod totals; mod implementation;",
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("internal.ox"),
+            "pub fn price()->i32{return 5;}",
+        )
+        .unwrap();
+        fs::create_dir(fixture.0.join("api")).unwrap();
+        fs::write(
+            fixture.0.join("api/totals.ox"),
+            "pub fn price()->i32{return hidden();} fn hidden()->i32{return 42;}",
+        )
+        .unwrap();
+        fs::write(
+            fixture.0.join("api/implementation.ox"),
+            "pub fn price()->i32{return 7;}",
+        )
+        .unwrap();
+        let original = fixture.entries();
+
+        failure(
+            fixture.without_tools("crate::api::totals::price", &[]),
+            "E0701",
+        );
+        for export in [
+            "crate::internal::price",
+            "crate::api::implementation::price",
+            "crate::api::totals::hidden",
+            "crate::api::missing::price",
+            "crate::alias",
+        ] {
+            failure(fixture.without_tools(export, &[]), "E0700");
+        }
+        failure(fixture.without_tools("crate::api::::price", &[]), "E0001");
+        assert_eq!(fixture.entries(), original);
     }
 
     #[test]
@@ -752,20 +1127,29 @@ for _ in range(32):
 print("native exact fuel calls passed")
 "#;
         for (fuel, expected_status, expected_value) in [(4_u64, 0_i32, 42_i32), (3, 3, 123456789)] {
-            let fixture = Fixture::new(ANSWER);
+            let nested = fuel == 4;
+            let (fixture, export) = if nested {
+                let fixture = Fixture::new("pub mod math;");
+                fs::write(fixture.0.join("math.ox"), "pub mod constants;").unwrap();
+                fs::create_dir(fixture.0.join("math")).unwrap();
+                fs::write(fixture.0.join("math/constants.ox"), ANSWER).unwrap();
+                (fixture, "crate::math::constants::answer")
+            } else {
+                (Fixture::new(ANSWER), "crate::answer")
+            };
             let bundle = fixture.0.join("published-v1");
             let built = success(captured(
                 &fixture,
                 "exact-fuel-build",
                 fixture
-                    .command("crate::answer", "published-v1")
+                    .command(export, "published-v1")
                     .env("OXID_LLVM_BIN", &llvm)
                     .args(["--fuel", &fuel.to_string()]),
             ));
             assert!(built.stderr.is_empty(), "{built:?}");
             let metadata: Value =
                 serde_json::from_slice(&fs::read(bundle.join("metadata.json")).unwrap()).unwrap();
-            assert_eq!(metadata["export"], "crate::answer");
+            assert_eq!(metadata["export"], export);
             assert_eq!(metadata["parameters"], json!([]));
             assert_eq!(metadata["profile"], "dev");
             assert_eq!(metadata["fuel"], fuel);
@@ -773,6 +1157,10 @@ print("native exact fuel calls passed")
             assert_eq!(metadata["library_sha256"], hash(&library));
             fs::write(fixture.0.join("exact_fuel.py"), ANSWER_CLIENT).unwrap();
             fs::remove_file(fixture.0.join("input.ox")).unwrap();
+            if nested {
+                fs::remove_file(fixture.0.join("math.ox")).unwrap();
+                fs::remove_file(fixture.0.join("math/constants.ox")).unwrap();
+            }
             client(
                 &fixture,
                 "exact-fuel-calls",
