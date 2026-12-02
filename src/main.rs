@@ -3185,6 +3185,7 @@ fn help() {
     println!("  oxid build --timings            Show build times by stage");
     println!("  oxid lsp --stdio                 Start editor diagnostics and formatting");
     println!("  oxid doctor --native              Check native build tools");
+    println!("  oxid migrate rust [path]          Inspect a Cargo project before porting it");
     println!("  oxid check --workspace            Check all workspace members");
     println!("  oxid run --package <name-or-path>  Run one workspace member");
     println!("  oxid lock                        Record dependency inputs");

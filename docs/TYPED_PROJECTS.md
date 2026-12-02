@@ -155,6 +155,15 @@ Hover over a function call to see its signature, or over a parameter, local
 binding or record field to see its declaration. Hover reads unsaved changes in
 open project files.
 
+## Inspect a Rust project before porting it
+
+With the project's Cargo toolchain installed, run `oxid migrate rust`. You can also
+pass a project directory or its `Cargo.toml`. The report lists workspace members,
+targets and direct dependencies, and flags build scripts, procedural macros and
+native library interfaces for review. Add `--message-format=json` to save the
+details for another tool. The command reads Cargo metadata offline. It leaves
+the project files unchanged and does not build Rust code.
+
 ## Generate API documentation
 
 ```sh
