@@ -16,6 +16,10 @@ Create a graph with `graph::create`, copy tensors into it with `graph::input`, a
 
 `backward` accepts a scalar loss. It resets previous gradients, visits only nodes that contribute to the loss, and accumulates contributions when an operand is shared. ReLU uses a derivative of zero at zero. `gradient` copies a variable's gradient into a tensor; `gradient_at` reads one gradient value; `values` copies forward values.
 
+Use `backward_with(&mut graph, &output, &seed)` to differentiate an output of any shape. The seed must have the same rows and columns as the output. Each seed value weights the gradient contribution from that output position. A rejected seed leaves previous gradients intact.
+
+Use `detach(&mut graph, &variable)` to copy the forward values into a new leaf. The leaf can receive gradients from later operations. Those gradients stop at the leaf.
+
 `sgd_update` checks the learning rate, shape and every candidate value before changing a tensor. Non-finite candidates leave the tensor unchanged. The model API validates all four parameter tensors before committing any update.
 
 ## Model

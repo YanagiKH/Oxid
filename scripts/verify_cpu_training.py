@@ -261,6 +261,21 @@ def main():
                 binary = output / 'deployed' / (label + '-report-' + profile)
                 shutil.copy2(query / '.oxid/bin/report-check', binary)
                 binaries.append((label + '-report-' + profile, binary))
+
+            query = output / 'oracles' / label / 'tensor-contract'
+            (query / 'src').mkdir(parents=True)
+            shutil.copy2(project / 'trainer/tests/tensor.ox', query / 'src/main.ox')
+            (query / 'oxid.toml').write_text(
+                '[project]\nname="tensor-contract"\nedition="typed-preview"\nentry="src/main.ox"\n'
+                '[build]\nentry-mode="process"\n[execution]\npolicy="hosted"\n'
+                '[dependencies]\ntensor=' + json.dumps(str(project / 'tensor')) + '\n'
+            )
+            for profile in ('dev', 'release'):
+                name = f'{label}-tensor-contract-{profile}'
+                invoke(name + '-build', [compiler, 'build', '--profile', profile], query)
+                binary = output / 'deployed' / name
+                shutil.copy2(query / '.oxid/bin/tensor-contract', binary)
+                binaries.append((name, binary))
             # Detach every build source before running native deployments.
             project.rename(project.with_name(label + '-retained'))
             (output / 'oracles' / label).rename(output / 'oracles' / (label + '-retained'))
@@ -277,6 +292,8 @@ def main():
                     invoke(name + '-source-free', [binary], directory, b'0\n', native=True)
                     if (directory / 'after.bin').read_bytes() != oracle.atomic_checkpoint():
                         raise ValueError('failed native model update changed an earlier parameter tensor')
+                elif '-tensor-contract-' in name:
+                    invoke(name + '-source-free', [binary], output, b'', native=True)
                 else:
                     expected_output = b'101\n' if '-mutated-gradient-' in name else b'0\n'
                     invoke(name + '-source-free', [binary], output, expected_output, native=True)

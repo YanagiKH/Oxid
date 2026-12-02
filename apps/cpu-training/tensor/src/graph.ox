@@ -115,6 +115,25 @@ pub fn input(graph: &mut Graph, tensor: &Tensor) -> TensorResult<Variable>{
     }
 }
 
+pub fn detach(graph: &mut Graph, source: &Variable) -> TensorResult<Variable> {
+    if !live(&*graph, &*source) { return TensorResult::<Variable>::Err(Error::InvalidNode); }
+    let rows = meta(&*graph, source.index, 3);
+    let columns = meta(&*graph, source.index, 4);
+    let source_start = meta(&*graph, source.index, 5);
+    let added = append(&mut *graph, 0, 0, 0, rows, columns);
+    match added {
+        TensorResult::Ok(variable) => {
+            let target_start = meta(&*graph, variable.index, 5);
+            for element in 0..rows * columns {
+                let value = crate::codec::load(&*graph.arena, source_start + element);
+                crate::codec::store(&mut *graph.arena, target_start + element, value);
+            }
+            return TensorResult::Ok(variable);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+    }
+}
+
 pub fn values(graph: &Graph, variable: &Variable) -> TensorResult<Tensor>{
     return extract(&*graph, &*variable, 5);
 }
@@ -324,30 +343,64 @@ fn accumulate(arena: &mut [u8], index: i32, delta: f64) -> () {
     return;
 }
 
-pub fn backward(graph: &mut Graph, root: &Variable) -> TensorResult<()>{
+pub fn backward(graph: &mut Graph, root: &Variable) -> TensorResult<()> {
     if !live(&*graph, &*root) { return TensorResult::<()>:: Err(Error::InvalidNode); }
     if meta(&*graph, root.index, 7) != 1 { return TensorResult::<()>:: Err(Error::ShapeMismatch); }
+    let prepared = prepare_backward(&mut *graph, root.index);
+    match prepared {
+        TensorResult::Ok(flags) => {
+            let start = meta(&*graph, root.index, 6);
+            crate::codec::store(&mut *graph.arena, start, 1.0);
+            differentiate(&mut *graph, &flags);
+            return TensorResult::Ok(());
+        },
+        TensorResult::Err(error) => { return TensorResult::<()>::Err(error); },
+    }
+}
+
+pub fn backward_with(graph: &mut Graph, root: &Variable, seed: &Tensor) -> TensorResult<()> {
+    if !live(&*graph, &*root) { return TensorResult::<()>::Err(Error::InvalidNode); }
+    if !crate::valid(&*seed) { return TensorResult::<()>::Err(Error::InvalidStorage); }
+    if seed.rows != meta(&*graph, root.index, 3) || seed.columns != meta(&*graph, root.index, 4) {
+        return TensorResult::<()>::Err(Error::ShapeMismatch);
+    }
+    let prepared = prepare_backward(&mut *graph, root.index);
+    match prepared {
+        TensorResult::Ok(flags) => {
+            let start = meta(&*graph, root.index, 6);
+            copy_region(&*seed.data, &mut *graph.arena, 0, start, seed.rows * seed.columns);
+            differentiate(&mut *graph, &flags);
+            return TensorResult::Ok(());
+        },
+        TensorResult::Err(error) => { return TensorResult::<()>::Err(error); },
+    }
+}
+
+fn prepare_backward(graph: &mut Graph, root: i32) -> TensorResult<ByteBuf> {
     let total = count(&*graph);
     let mut flags = new();
     let allocated = try_resize(&mut flags, total, 0u8);
     match allocated {
         GrowStatus::Ok => {},
-        GrowStatus::CapacityOverflow => { return TensorResult::<()>:: Err(Error::GraphCapacity); },
-        GrowStatus::AllocationFailed => { return TensorResult::<()>:: Err(Error::AllocationFailed); },
-        GrowStatus::MemoryLimit => { return TensorResult::<()>:: Err(Error::MemoryLimit); }
+        GrowStatus::CapacityOverflow => { return TensorResult::<ByteBuf>::Err(Error::GraphCapacity); },
+        GrowStatus::AllocationFailed => { return TensorResult::<ByteBuf>::Err(Error::AllocationFailed); },
+        GrowStatus::MemoryLimit => { return TensorResult::<ByteBuf>::Err(Error::MemoryLimit); },
     }
-    reachable(&*graph.nodes, &mut flags, root.index);
+    reachable(&*graph.nodes, &mut flags, root);
     for offset in 0..total {
         let index = offset + 1;
         let base = meta(&*graph, index, 6);
         let elements = meta(&*graph, index, 7);
         zero_region(&mut *graph.arena, base, elements);
     }
-    let seed = meta(&*graph, root.index, 6);
-    crate::codec::store(&mut *graph.arena, seed, 1.0);
+    return TensorResult::Ok(flags);
+}
+
+fn differentiate(graph: &mut Graph, flags: &[u8]) -> () {
+    let total = flags.len();
     for offset in 0..total {
         let index = total - offset;
-        if !flag(&flags, index) { continue; }
+        if !flag(&*flags, index) { continue; }
         let operation = meta(&*graph, index, 0);
         if operation == 0 { continue; }
         let left = meta(&*graph, index, 1);
@@ -378,7 +431,7 @@ pub fn backward(graph: &mut Graph, root: &Variable) -> TensorResult<()>{
             }
         }
     }
-    return TensorResult::Ok(());
+    return;
 }
 
 fn rectifier_backward(arena: &mut [u8], a: i32, da: i32, output_gradient: i32, elements: i32) -> () {
