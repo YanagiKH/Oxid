@@ -241,13 +241,13 @@ fn projection_use(syntax: &ast::Program, offset: usize) -> Option<Span> {
     })
 }
 
-pub(in crate::frontend) fn definition(
+pub(in crate::frontend) fn declaration_target(
     owner: SourceOwner<'_>,
     project: &crate::frontend::project::ProjectSources,
     path: &Path,
     offset: usize,
-) -> Result<Option<EditorLocation>, Vec<Diagnostic>> {
-    let sources = project.sources();
+    include_preview: bool,
+) -> Result<Option<Span>, Vec<Diagnostic>> {
     let found = (0..owner.count()).find_map(|ordinal| {
         let module = ModuleId(ordinal);
         let source = owner.file(module).ok()?;
@@ -260,19 +260,24 @@ pub(in crate::frontend) fn definition(
         return Ok(None);
     }
     let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+    if include_preview {
+        if let Some(span) = declared_name_at(syntax, offset) {
+            return Ok(Some(span));
+        }
+    }
     for function in &syntax.functions {
         if contains(function.name, offset) {
-            return Ok(location(sources, function.name));
+            return Ok(Some(function.name));
         }
         if let Some(span) = local_definition(source, syntax, function, offset) {
-            return Ok(location(sources, span));
+            return Ok(Some(span));
         }
     }
     if let Some(path) = projection_use(syntax, offset) {
         return match crate::frontend::oir::record_projection_definition(
             project, owner, path, offset,
         ) {
-            Ok(target) => Ok(target.and_then(|span| location(sources, span))),
+            Ok(target) => Ok(target),
             Err(errors)
                 if errors
                     .iter()
@@ -290,7 +295,7 @@ pub(in crate::frontend) fn definition(
             .iter()
             .find(|parameter| source.text_at(parameter.name) == source.text_at(name))
         {
-            return Ok(location(sources, parameter.name));
+            return Ok(Some(parameter.name));
         }
     }
     let selected_value = value_use(syntax, offset);
@@ -331,10 +336,110 @@ pub(in crate::frontend) fn definition(
         (None, None) => return Ok(None),
     };
     match target {
-        Ok(target) => Ok(target.and_then(|span| location(sources, span))),
+        Ok(target) => Ok(target),
         Err(error) if matches!(error.code, "E0400" | "E0500") => Err(vec![*error]),
         Err(_) => Ok(None),
     }
+}
+
+fn declared_name_at(syntax: &ast::Program, offset: usize) -> Option<Span> {
+    let fields = syntax.records.iter().flat_map(|record| {
+        std::iter::once(record.name).chain(record.fields.iter().map(|field| field.name))
+    });
+    let variants = syntax.enums.iter().flat_map(|enumeration| {
+        std::iter::once(enumeration.name)
+            .chain(enumeration.variants.iter().map(|variant| variant.name))
+    });
+    let bindings = syntax.functions.iter().flat_map(|function| {
+        function
+            .params
+            .iter()
+            .map(|parameter| parameter.name)
+            .chain(function.blocks.iter().flat_map(|block| {
+                block
+                    .body
+                    .iter()
+                    .filter_map(|statement| match statement.kind {
+                        ast::StmtKind::Let { name, .. } | ast::StmtKind::ForRange { name, .. } => {
+                            Some(name)
+                        }
+                        _ => None,
+                    })
+            }))
+    });
+    fields
+        .chain(variants)
+        .chain(bindings)
+        .find(|span| contains(*span, offset))
+}
+
+pub(in crate::frontend) fn declaration_text(owner: SourceOwner<'_>, name: Span) -> Option<String> {
+    let module = owner.module_for_file(name.file).ok()?;
+    let syntax = owner.ast(module).ok()?;
+    let source = owner.file(module).ok()?;
+    let preview = |start, end| clipped(source.text_at(source.span(start, end)), 2048);
+    let visibility = |public: Option<Span>| if public.is_some() { "pub " } else { "" };
+    for function in &syntax.functions {
+        if function.name == name {
+            return Some(format!(
+                "{}fn {}",
+                visibility(function.public),
+                preview(name.start, function.result.span.end)
+            ));
+        }
+        for parameter in &function.params {
+            if parameter.name == name {
+                return Some(preview(name.start, parameter.ty.span.end).into());
+            }
+        }
+        for statement in function.blocks.iter().flat_map(|block| &block.body) {
+            if let ast::StmtKind::Let {
+                name: binding,
+                annotation,
+                ..
+            } = statement.kind
+            {
+                if binding == name {
+                    let end = annotation.map_or(name.end, |ty| ty.span.end);
+                    return Some(preview(statement.span.start, end).into());
+                }
+            }
+            if let ast::StmtKind::ForRange { name: binding, .. } = statement.kind {
+                if binding == name {
+                    return Some(format!("for {}", preview(name.start, name.end)));
+                }
+            }
+        }
+    }
+    for record in &syntax.records {
+        if record.name == name {
+            return Some(format!(
+                "{}struct {}",
+                visibility(record.public),
+                preview(name.start, name.end)
+            ));
+        }
+        for field in &record.fields {
+            if field.name == name {
+                return Some(preview(field.span.start, field.ty.span.end).into());
+            }
+        }
+    }
+    for enumeration in &syntax.enums {
+        if enumeration.name == name {
+            return Some(format!(
+                "{}enum {}",
+                visibility(enumeration.public),
+                preview(name.start, name.end)
+            ));
+        }
+        for variant in &enumeration.variants {
+            if variant.name == name {
+                return Some(preview(variant.span.start, variant.span.end).into());
+            }
+        }
+    }
+    None
 }
 
 fn local_definition(

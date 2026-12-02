@@ -41,8 +41,9 @@ pub(crate) struct EditorSymbols {
     pub bytes: usize,
 }
 
-pub(crate) struct EditorDefinition {
+pub(crate) struct EditorDeclaration {
     pub location: Option<EditorLocation>,
+    pub preview: Option<String>,
     pub files: usize,
     pub bytes: usize,
 }
@@ -170,14 +171,15 @@ pub(crate) fn complete(
     super::driver::editor_complete(packages, entry, overlay, path, offset)
 }
 
-pub(crate) fn definition(
+pub(crate) fn declaration(
     packages: &[super::PackageSpec],
     entry: Option<&Path>,
     overlay: &SourceOverlay<'_>,
     path: &Path,
     offset: usize,
-) -> Result<EditorDefinition, Vec<EditorDiagnostic>> {
-    super::driver::editor_definition(packages, entry, overlay, path, offset)
+    include_preview: bool,
+) -> Result<EditorDeclaration, Vec<EditorDiagnostic>> {
+    super::driver::editor_declaration(packages, entry, overlay, path, offset, include_preview)
 }
 
 pub(crate) fn symbols(

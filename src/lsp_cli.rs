@@ -220,7 +220,7 @@ impl Server {
                         Ok(()) => response(
                             writer,
                             id,
-                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
+                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"hoverProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
                         )?,
                         Err(message) => error(writer, id, -32602, &message)?,
                     }
@@ -268,9 +268,9 @@ impl Server {
             }
             return Ok(None);
         }
-        if method == "textDocument/definition" {
+        if matches!(method, "textDocument/definition" | "textDocument/hover") {
             if let Some(id) = id {
-                match self.definition(params) {
+                match self.navigation(params, method == "textDocument/hover") {
                     Ok(value) => response(writer, id, value)?,
                     Err(message) => error(writer, id, -32803, &message)?,
                 }
@@ -517,7 +517,7 @@ impl Server {
         }
         Ok(json!({"isIncomplete":incomplete,"items":items}))
     }
-    fn definition(&self, params: &Value) -> Result<Value, String> {
+    fn navigation(&self, params: &Value, hover: bool) -> Result<Value, String> {
         let document = self
             .documents
             .find(string(&params["textDocument"], "uri")?)
@@ -542,6 +542,7 @@ impl Server {
         let overlay = frontend::editor::SourceOverlay::new(&entries)?;
         let graphs = project_cli::editor_project_graphs(&document.path, self.explicit_typed)?;
         let mut locations = Vec::new();
+        let mut previews = Vec::new();
         let (mut files, mut bytes) = (0, 0);
         for graph in graphs {
             if !graph
@@ -551,12 +552,13 @@ impl Server {
             {
                 continue;
             }
-            let found = frontend::editor::definition(
+            let found = frontend::editor::declaration(
                 &graph.packages,
                 graph.entry.as_deref(),
                 &overlay,
                 &document.path,
                 offset,
+                hover,
             )
             .map_err(|errors| {
                 errors.first().map_or_else(
@@ -567,17 +569,30 @@ impl Server {
             files += found.files;
             bytes += found.bytes;
             if files > 1024 || bytes > 8 * 1024 * 1024 {
-                return Err("definition lookup exceeds the source limit".into());
+                return Err("navigation exceeds the source limit".into());
             }
-            if let Some(found) = found.location {
+            if hover {
+                if let Some(preview) = found.preview {
+                    if !previews.contains(&preview) {
+                        previews.push(preview);
+                    }
+                }
+            } else if let Some(found) = found.location {
                 let value = json!({"uri":self.uri_for_path(Path::new(&found.path))?,"range":range(found.start,found.end)});
                 if !locations.contains(&value) {
                     locations.push(value);
                 }
-                if locations.len() > 32 {
-                    return Err("navigation exceeds the definition result limit".into());
-                }
             }
+            if locations.len() > 32 || previews.len() > 32 {
+                return Err("navigation exceeds the result limit".into());
+            }
+        }
+        if hover {
+            return Ok(if previews.is_empty() {
+                Value::Null
+            } else {
+                json!({"contents":{"kind":"plaintext","value":previews.join("\n\n")}})
+            });
         }
         Ok(if locations.is_empty() {
             Value::Null
