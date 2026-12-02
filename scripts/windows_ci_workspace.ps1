@@ -11,11 +11,11 @@ if ($volume.DriveType -ne [IO.DriveType]::Fixed -or $volume.DriveFormat -cne 'NT
     throw 'Windows compiler verification requires a local NTFS volume'
 }
 
-$staging = Join-Path $local ('oxid-ci-' + [Guid]::NewGuid().ToString('N'))
+$staging = Join-Path $local ('oxid-ci-' + [IO.Path]::GetRandomFileName())
 $source = Join-Path $staging 'source'
 $temp = Join-Path $staging 'temp'
 [void][IO.Directory]::CreateDirectory($temp)
-git -C $checkout worktree add --detach $source $head
+git -C $checkout -c core.longpaths=true worktree add --detach $source $head
 if ($LASTEXITCODE -ne 0) { throw 'Cannot stage the checked-out source on NTFS' }
 $stagedHead = git -C $source rev-parse --verify HEAD
 if ($LASTEXITCODE -ne 0 -or $stagedHead -cne $head) { throw 'The staged checkout has a different commit' }
