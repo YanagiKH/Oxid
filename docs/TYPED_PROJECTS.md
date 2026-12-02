@@ -344,7 +344,7 @@ The library needs its own typed project manifest and a `src/lib.ox` entry.
 Import public items with `use crate::math::answer;`. Each package keeps its own
 module root and visibility.
 
-On Linux, dependencies can also use a Git URL pinned to a complete commit hash:
+On Linux and macOS, dependencies can use a Git URL pinned to a complete commit hash:
 
 ```toml
 [dependencies]
