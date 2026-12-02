@@ -17,7 +17,7 @@ use crate::model::source_byte_limit;
 use std::env::arg_count;
 use std::env::arg_bytes;
 use std::env::ArgStatus;
-use std::fs::open_read;
+use std::fs::open_regular_read;
 use std::fs::read_some;
 use std::fs::OpenResult;
 use std::io::ReadSomeStatus;
@@ -87,7 +87,7 @@ pub fn load() -> Input {
 }
 
 fn load_file(path: &[u8], remaining: i32) -> FileInput {
-    let opened = open_read(&*path);
+    let opened = open_regular_read(&*path);
     match opened {
         OpenResult::Opened(file) => {
             let mut handle = file;

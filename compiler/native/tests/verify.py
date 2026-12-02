@@ -1589,12 +1589,15 @@ def verify_file_reads(compiler: Path, clang: Path, runtime: Path, reference: Pat
     payload = evidence / "input.bin"
     content = b"\xff\x00\r"
     payload.write_bytes(content)
+    pipe = evidence / "named-pipe"
+    (evidence / "directory").mkdir()
     source = evidence / "main.ox"
     source.write_text(r'''
 use std::fs::File;
 use std::fs::OpenResult;
 use std::fs::FileStatus;
 use std::fs::open_read;
+use std::fs::open_regular_read as open_file;
 use std::fs::read_some as file_read;
 use std::fs::close;
 use std::io::ReadSomeStatus;
@@ -1617,8 +1620,12 @@ fn inspect(file:&mut File)->i32{
     if count(&mut *file,&mut buffer)!=-9{return 6;}
     return 42;
 }
-fn errno_for(path:&[u8])->i32{
-    let opened=open_read(&*path);
+fn open_path(path:&[u8],regular:bool)->OpenResult{
+    if regular{return open_file(&*path);}
+    return open_read(&*path);
+}
+fn errno_for(path:&[u8],regular:bool)->i32{
+    let opened=open_path(&*path,regular);
     match opened{
         OpenResult::Opened(file)=>{return 0;},OpenResult::Error(e)=>{return e;},
         OpenResult::MemoryLimit=>{return -1;},OpenResult::AllocationFailed=>{return -2;},
@@ -1628,9 +1635,12 @@ fn main()->i32{
     let path=b"input.bin";
     let missing=b"missing.bin";
     let invalid=b"bad\x00path";
-    if errno_for(&missing)!=2||errno_for(&invalid)!=22{return 7;}
+    let pipe=b"named-pipe";
+    let directory=b"directory";
+    if errno_for(&missing,false)!=2||errno_for(&invalid,false)!=22{return 7;}
+    if errno_for(&missing,true)!=2||errno_for(&directory,true)!=21||errno_for(&pipe,true)!=22{return 11;}
     for attempt in 0..16{open_read(&path);}
-    let opened=open_read(&path);
+    let opened=open_file(&path);
     match opened{
         OpenResult::Opened(file)=>{let mut handle=file;return inspect(&mut handle);},
         OpenResult::Error(e)=>{return 8;},
@@ -1649,19 +1659,29 @@ fn main()->i32{
                 name + ": file behavior did not match")
         require(payload.read_bytes() == content, name + ": reading modified the file")
 
-    for mode in ("result", "process"):
-        command = [str(reference), "run", str(source), "--edition=typed-preview", f"--entry-mode={mode}"]
-        observe(f"{mode}-reference", command, mode, False)
-        for profile in ("dev", "release"):
-            name = f"{mode}-{profile}"
-            driver.build(compiler, source, clang, runtime, evidence / name, profile,
-                         timeout, evidence / (name + "-build"), entry_mode=mode)
-            builds.append((mode, name))
-    source.unlink()
-    for mode, name in builds:
-        moved = evidence / ("moved-" + name)
-        (evidence / name).rename(moved)
-        observe(name, [str(moved)], mode, True)
+    os.mkfifo(pipe)
+    try:
+        command = driver.compiler_command(compiler, pipe, driver.host_target())
+        refused = run(command, evidence, min(timeout, 5))
+        require((refused.returncode, refused.stdout, refused.stderr) == (66, b"", INPUT_ERROR),
+                "compiler source input must refuse a named pipe without waiting for a writer")
+        rows.append(record(evidence, "reject-pipe-source", command, refused))
+
+        for mode in ("result", "process"):
+            command = [str(reference), "run", str(source), "--edition=typed-preview", f"--entry-mode={mode}"]
+            observe(f"{mode}-reference", command, mode, False)
+            for profile in ("dev", "release"):
+                name = f"{mode}-{profile}"
+                driver.build(compiler, source, clang, runtime, evidence / name, profile,
+                             timeout, evidence / (name + "-build"), entry_mode=mode)
+                builds.append((mode, name))
+        source.unlink()
+        for mode, name in builds:
+            moved = evidence / ("moved-" + name)
+            (evidence / name).rename(moved)
+            observe(name, [str(moved)], mode, True)
+    finally:
+        pipe.unlink()
     return rows
 
 
@@ -2145,14 +2165,14 @@ def verify(args) -> dict:
                 args.reference.resolve(strict=True), output, args.timeout)
             report["binary_io"] = verify_binary_io(compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
-            report["file_reads"] = verify_file_reads(compiler, clang, runtime,
+            rebuilt = output / "native-rebuild/deployed/c3" if args.verify_rebuild else compiler
+            report["file_reads"] = verify_file_reads(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             report["file_writes"] = verify_file_writes(compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
-            time_compiler = output / "native-rebuild/deployed/c3" if args.verify_rebuild else compiler
-            report["time"] = verify_time(time_compiler, clang, runtime,
+            report["time"] = verify_time(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
-            report["termination"] = verify_termination(time_compiler, clang, runtime,
+            report["termination"] = verify_termination(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
         report["reference_used_only_as_offline_oracle"] = args.reference is not None
         report["status"] = "passed"
