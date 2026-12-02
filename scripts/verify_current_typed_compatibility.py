@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = "67970a40d9cee60064167e0c13f3961d8f9df310"
-REVIEWED_PARENTS = ("c889eb2dd79c608754ad88adaec8ba0b44740288",)
-REVIEWED_TREE = "1e49a614da7d8cdf18d9ace4d9e77e3a1de61b0f"
+REVIEWED_SOURCE = "869d9d5845e411d356ebb0b843fd67782e68aeff"
+REVIEWED_PARENTS = ("b213dd240937881e991c6b882df4774cc16bd425",)
+REVIEWED_TREE = "2646c421b8e4eb937299bb391da4c88cfd59adbf"
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
@@ -80,11 +80,11 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 351, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 723, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 39 and len(modified) == 136 and not added & modified,
+    require(len(added) == 104 and len(modified) == 257 and not added & modified,
             "wrong reviewed compiler delta membership")
     updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
     require(PUBLIC_TESTS <= added and updates <= modified
@@ -197,7 +197,7 @@ def run(args):
             retained = json.loads(body)
             require(retained.get("status") == ("prepared" if args.prepare_only else "passed")
                     and retained.get("semantic_pass") is (not args.prepare_only)
-                    and retained.get("current_input_members") == 642
+                    and retained.get("current_input_members") == 707
                     and retained.get("historical_results_apply_to_current") is False
                     and context.get("output") == delegated.output, "incomplete retained compiler results")
             if not args.prepare_only:
