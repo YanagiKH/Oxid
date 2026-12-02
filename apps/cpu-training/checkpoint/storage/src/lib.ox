@@ -9,6 +9,7 @@ use std::fs::File;
 use std::fs::OpenResult;
 use std::fs::FileStatus;
 use std::fs::create;
+use std::fs::create_new;
 use std::fs::open_regular_read;
 use std::fs::read_some;
 use std::fs::write_some;
@@ -43,14 +44,23 @@ pub fn store(file: File, bytes: &[u8]) -> TensorResult<()>{
     return TensorResult::Ok(());
 }
 
-pub fn save_bytes(path: &[u8], bytes: &[u8]) -> TensorResult<()>{
-    let opened = create(&*path);
+fn save_opened(opened: OpenResult, bytes: &[u8]) -> TensorResult<()>{
     match opened {
         OpenResult::Opened(file) => { return store(file, &*bytes); },
         OpenResult::Error(code) => { return TensorResult::<()>:: Err(Error::IoError(code)); },
         OpenResult::AllocationFailed => { return TensorResult::<()>:: Err(Error::AllocationFailed); },
         OpenResult::MemoryLimit => { return TensorResult::<()>:: Err(Error::MemoryLimit); },
     }
+}
+
+pub fn save_bytes(path: &[u8], bytes: &[u8]) -> TensorResult<()>{
+    let opened = create(&*path);
+    return save_opened(opened, &*bytes);
+}
+
+pub fn save_new_bytes(path: &[u8], bytes: &[u8]) -> TensorResult<()>{
+    let opened = create_new(&*path);
+    return save_opened(opened, &*bytes);
 }
 
 fn append(bytes: &mut ByteBuf, chunk: &[u8]) -> TensorResult<()>{

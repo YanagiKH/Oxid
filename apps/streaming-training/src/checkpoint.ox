@@ -73,18 +73,29 @@ fn frame(model: &[u8], progress: Progress) -> TensorResult<ByteBuf> {
     }
 }
 
-pub fn save(path: &[u8], model: &Model, progress: Progress) -> TensorResult<()> {
+fn save_model(path: &[u8], model: &Model, progress: Progress, first: bool) -> TensorResult<()> {
     let encoded = crate::tensor::model::checkpoint::encode(&*model);
     match encoded {
         TensorResult::Ok(bytes) => {
             let packed = frame(&bytes, progress);
             match packed {
-                TensorResult::Ok(payload) => { return crate::checkpoint_files::save_bytes(&*path, &payload); },
+                TensorResult::Ok(payload) => {
+                    if first { return crate::checkpoint_files::save_new_bytes(&*path, &payload); }
+                    return crate::checkpoint_files::save_bytes(&*path, &payload);
+                },
                 TensorResult::Err(error) => { return TensorResult::<()>::Err(error); },
             }
         },
         TensorResult::Err(error) => { return TensorResult::<()>::Err(error); },
     }
+}
+
+pub fn save(path: &[u8], model: &Model, progress: Progress) -> TensorResult<()> {
+    return save_model(&*path, &*model, progress, false);
+}
+
+pub fn save_new(path: &[u8], model: &Model, progress: Progress) -> TensorResult<()> {
+    return save_model(&*path, &*model, progress, true);
 }
 
 fn unpack(bytes: &[u8], slot: i32) -> Loaded {

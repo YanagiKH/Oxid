@@ -449,6 +449,11 @@ in bounded Windows MSVC x64 result programs. Both operations return an
 owner leaves scope. On Windows, pass paths as UTF-8 bytes. File input and
 output preserve every byte.
 
+`std::fs::create_new(&path)` uses the same `OpenResult`. The operating system
+checks that the path is unused and creates it in one operation. An existing
+file returns `Error(17)` with its contents intact. A successful call returns
+an owned file for writing.
+
 `std::fs::read_some(&mut file, &mut bytes)` and
 `std::fs::write_some(&mut file, &bytes)` use the existing partial I/O status
 enums from `std::io`. They expose partial progress, EOF and immediate errors;

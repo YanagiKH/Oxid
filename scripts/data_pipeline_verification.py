@@ -1,4 +1,5 @@
 """Shared, source-preserving command capture for native data-pipeline checks."""
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -25,6 +26,31 @@ def sha(path):
 def native_limits():
     resource.setrlimit(resource.RLIMIT_AS, (33554432, 33554432))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+
+
+def competing_runs(argv, cwd, environment, native):
+    argv = [str(arg) for arg in argv]
+
+    def stop(child):
+        if child.poll() is None:
+            child.kill()
+        child.wait()
+
+    with ExitStack() as cleanup:
+        children = []
+        for _ in range(2):
+            child = cleanup.enter_context(subprocess.Popen(
+                argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                preexec_fn=native_limits if native else None,
+            ))
+            cleanup.callback(stop, child)
+            children.append(child)
+        results = []
+        for child in children:
+            stdout, stderr = child.communicate(timeout=60)
+            results.append(subprocess.CompletedProcess(argv, child.returncode, stdout, stderr))
+        return results
 
 
 class Verification:

@@ -15,7 +15,8 @@ import threading
 import time
 import zlib
 
-from data_pipeline_verification import ROOT, STREAMING_TRAINING_SOURCES, Verification, native_limits, sha
+from data_pipeline_verification import (ROOT, STREAMING_TRAINING_SOURCES, Verification,
+                                        competing_runs, native_limits, sha)
 import streaming_training_oracle as oracle
 
 DATA = Path('tests/data/reader.oxds')
@@ -165,6 +166,12 @@ def checkpoint_cases(check, label, command, directory, native):
 
     expected = slots('whole')
     require(slots('split') == expected, label+': resumed model or shuffle state differ')
+    contenders = competing_runs([*command, source, '3', str(batch_size), *flags, '--checkpoint',
+                                  directory/'contested'], directory, check.environment(native), native)
+    contest_statuses = sorted(result.returncode for result in contenders)
+    require(contest_statuses == [0, 1] and not any(result.stderr for result in contenders),
+            label+': exactly one trainer should acquire a new checkpoint prefix')
+    require(slots('contested') == expected, label+': the competing trainer changed the checkpoint')
     selected_start = 24 + start * 24
     selected_digest = zlib.crc32(payload[selected_start:])
     for epoch, raw in zip((2, 3), expected):
@@ -223,6 +230,7 @@ def checkpoint_cases(check, label, command, directory, native):
     check.report['cases'].append({'name': label, 'epochs': 3, 'native': native,
                                   'validation_rows': len(evaluation_rows), 'validation_loss': validation_loss,
                                   'unsupported_pipe_paths_refused': True,
+                                  'contested_new_prefix_statuses': contest_statuses,
                                   'checkpoint_sha256': [hashlib.sha256(raw).hexdigest() for raw in expected]})
     check.save()
 
