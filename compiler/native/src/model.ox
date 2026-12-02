@@ -409,15 +409,17 @@ pub fn file_write_binding() -> i32 { return -31; }
 pub fn file_sync_binding() -> i32 { return -32; }
 pub fn file_seek_binding() -> i32 { return -33; }
 pub fn file_open_regular_read_binding() -> i32 { return -51; }
+pub fn file_create_new_binding() -> i32 { return -53; }
 pub fn is_file_operation(binding: i32) -> bool {
     return (binding >= file_seek_binding() && binding <= file_open_read_binding())
-        || binding == file_open_regular_read_binding();
+        || binding == file_open_regular_read_binding() || binding == file_create_new_binding();
 }
 pub fn file_open_operation(binding: i32) -> i32 {
     if binding == file_open_read_binding() { return 0; }
     if binding == file_create_binding() { return 1; }
     if binding == file_append_binding() { return 6; }
     if binding == file_open_regular_read_binding() { return 7; }
+    if binding == file_create_new_binding() { return 8; }
     return -1;
 }
 pub fn file_transfer_operation(binding: i32) -> i32 {

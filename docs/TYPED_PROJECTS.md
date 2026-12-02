@@ -281,6 +281,10 @@ Use `open_read(&path)` when you want to read from a pipe.
 Use `open_append(&path)` from `std::fs` to add bytes at the end of a file.
 It creates the file when needed and preserves existing contents.
 
+Use `create_new(&path)` to acquire a new file without overwriting an existing
+one. The existence check and creation happen together. An existing file returns
+`OpenResult::Error(17)` on Linux, macOS and Windows.
+
 Add the [file I/O library](../packages/file_io/oxid.toml) as a local dependency
 and import `read_exact` and `write_all` through its dependency name. `read_exact`
 fills a mutable byte slice or reports how many bytes it read before EOF.
