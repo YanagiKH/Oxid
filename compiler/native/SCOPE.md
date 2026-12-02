@@ -1,6 +1,6 @@
 # Standalone scalar compiler
 
-This experimental compiler reads an Oxid source file and emits LLVM. Its lexer,
+This experimental compiler reads regular Oxid source files and emits LLVM. Its lexer,
 parser, name/type checks, control-flow lowering and emitter are written in Oxid.
 The native compiler can rebuild its Linux or macOS executable from source with Clang.
 
@@ -79,7 +79,9 @@ and `&values[start..end]` to borrow a slice. Use `values.len()` to get the
 current length. The same operations work on a vector stored in a struct.
 Vectors of `#[derive(Copy)]` structs support indexing and borrowing slices.
 Use `try_extend` to copy elements from a slice of the same type.
-Use `std::fs::open_read(&path)` with a byte path and match `OpenResult`.
+Use `std::fs::open_regular_read(&path)` to read regular files and refuse
+directories and named pipes. Use `std::fs::open_read(&path)` when the program
+needs to read a named pipe. Match `OpenResult` to handle open errors.
 Call `std::fs::read_some(&mut file, &mut bytes)` to read data into a slice.
 The file closes when its owner goes out of scope. Use `std::fs::close`
 to close it earlier and check the result.

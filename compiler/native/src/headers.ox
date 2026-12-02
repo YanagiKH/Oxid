@@ -40,6 +40,7 @@ use crate::model::file_owner_binding;
 use crate::model::file_open_result_binding;
 use crate::model::file_status_binding;
 use crate::model::file_open_read_binding;
+use crate::model::file_open_regular_read_binding;
 use crate::model::file_read_binding;
 use crate::model::file_close_binding;
 use crate::model::file_create_binding;
@@ -388,6 +389,7 @@ fn file_import(c: &mut Compiler, item: Token) -> i32 {
     let open_result = b"OpenResult";
     let file_status = b"FileStatus";
     let open_read = b"open_read";
+    let regular_read = b"open_regular_read";
     let read_some = b"read_some";
     let close = b"close";
     let create = b"create";
@@ -399,6 +401,7 @@ fn file_import(c: &mut Compiler, item: Token) -> i32 {
     if word(&*c.source, item.start, item.end, &open_result) { return file_open_result_binding(); }
     if word(&*c.source, item.start, item.end, &file_status) { return file_status_binding(); }
     if word(&*c.source, item.start, item.end, &open_read) { return file_open_read_binding(); }
+    if word(&*c.source, item.start, item.end, &regular_read) { return file_open_regular_read_binding(); }
     if word(&*c.source, item.start, item.end, &read_some) { return file_read_binding(); }
     if word(&*c.source, item.start, item.end, &close) { return file_close_binding(); }
     if word(&*c.source, item.start, item.end, &create) { return file_create_binding(); }
