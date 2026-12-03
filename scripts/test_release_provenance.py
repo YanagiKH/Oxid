@@ -159,6 +159,19 @@ class ReleaseProvenanceTests(unittest.TestCase):
         self.assertLess(publish.index("uses: actions/download-artifact@"), publish.index(check))
         self.assertLess(publish.index(check), publish.index("uses: softprops/action-gh-release@"))
 
+    def test_branch_dispatch_validates_the_same_distribution_without_publish_permissions(self):
+        workflow = Path(verifier.__file__).resolve().parents[1] / ".github/workflows/release.yml"
+        branch = workflow.read_text().split("\n  verify-dry-run-distribution:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'", branch)
+        self.assertIn("needs: package", branch)
+        self.assertIn("contents: read", branch)
+        self.assertIn("attestations: read", branch)
+        self.assertNotIn(": write", branch)
+        self.assertNotIn("action-gh-release", branch)
+        download = branch.index("uses: actions/download-artifact@")
+        verification = branch.index("python -B scripts/verify_release_provenance.py --distribution dist")
+        self.assertLess(download, verification)
+
 
 if __name__ == "__main__":
     unittest.main()
