@@ -452,6 +452,18 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::ReadVariable => {
                 return Err(bad("binary operation requires prepared delivery", span));
             }
+            Function::AllocationId => {
+                let ResultPlace::Scalar(local) = result else {
+                    return Err(bad("allocation identity result", span));
+                };
+                let (_, value) = self.buffer_parameter(frame, Access::Read, span)?;
+                let id = self
+                    .heap
+                    .allocation_id(&value)
+                    .map_err(|failure| heap_failure(failure, span))?;
+                self.frames[frame].slots[local.0] = Some(values::checked_wide(id, span)?);
+                return Ok(());
+            }
             Function::Len | Function::Capacity => {
                 let (_, value) = self.buffer_parameter(frame, Access::Read, span)?;
                 let value = if operation == Function::Len {

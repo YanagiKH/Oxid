@@ -22,7 +22,7 @@ use crate::model::enable_termination_binding;
 use crate::model::wait_for_termination_binding;
 use crate::model::wait_for_stdin_binding;
 use crate::model::is_termination_operation;
-use crate::model::byte_operation_binding;
+use crate::model::byte_operation_code;
 use crate::model::is_byte_operation;
 use crate::model::is_byte_buffer;
 use crate::model::needs_drop;
@@ -337,7 +337,7 @@ fn byte_buffer_call(c: &mut Compiler, operation: i32, depth: i32) -> Value {
         return Value { ty: ty, id: -1 };
     }
     let outer_loans = len(&*c.loans);
-    let borrow_type = record_reference(ty, operation >= 3);
+    let borrow_type = record_reference(ty, operation >= 3 && operation != 12);
     let buffer = record_argument(&mut *c, borrow_type);
     let mut size = invalid();
     let mut fill = invalid();
@@ -429,7 +429,7 @@ fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
         return file_call(&mut *c, target, depth);
     }
     if is_byte_operation(target) {
-        return byte_buffer_call(&mut *c, byte_operation_binding(0) - target, depth);
+        return byte_buffer_call(&mut *c, byte_operation_code(target), depth);
     }
     if is_time_operation(target) { return time_call(&mut *c, target, depth); }
     if is_termination_operation(target) { return termination_call(&mut *c, target, depth); }

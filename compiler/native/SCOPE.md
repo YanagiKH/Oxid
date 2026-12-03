@@ -76,6 +76,9 @@ whether the operation succeeded. Borrow the buffer as `&[u8]` or
 move between functions and free their storage when their owner goes out of scope.
 Store a buffer in a struct field or enum variant to give that value ownership
 of the bytes. Use `take(&mut field)` to move a buffer out and leave it empty.
+Use `allocation_id(&buffer)` to compare buffer allocations within a running
+program. It returns zero before storage is allocated. In-place changes and
+moves keep the ID. Growing the capacity gives the buffer a fresh ID.
 Create a vector with `alloc::vec::new::<i32>()`. Vectors accept
 `i32`, `u8`, `i64`, `u32`, `bool` and `char` elements.
 Use `try_push` to add an element, `values[index]` to read or replace one,

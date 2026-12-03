@@ -424,6 +424,12 @@ the source empty and reusable. It does not copy bytes or allocate, even when
 the live-memory limit is reached. It requires an exclusive borrow and retains
 the existing rules for overlapping borrows and whole-value moves.
 
+`alloc::bytes::allocation_id(&ByteBuf) -> i64` returns an allocation ID for
+equality comparisons within one execution, or zero if the buffer has no
+allocation. A move, including `take`, retains the ID. In-place updates retain
+it as well. A successful reallocation receives a fresh ID. Released IDs are
+never reused during the execution.
+
 Call-only byte views admit `&buffer[start..end]` and
 `&mut buffer[start..end]`, including byte arrays, named record fields and
 explicitly dereferenced parameters. Endpoints evaluate once in source order

@@ -2,16 +2,17 @@ use alloc::bytes::ByteBuf;
 use alloc::bytes::GrowStatus;
 use alloc::bytes::new;
 use alloc::bytes::len;
+use alloc::bytes::allocation_id;
 use alloc::bytes::try_resize;
 use alloc::bytes::truncate;
 use crate::Tensor;
 use crate::TensorResult;
 use crate::Error;
 
-pub struct Graph { nodes: ByteBuf, arena: ByteBuf }
-pub struct Variable { index: i32 }
+pub struct Graph { nodes: ByteBuf, arena: ByteBuf, identity: i64 }
+pub struct Variable { index: i32, graph_identity: i64 }
 
-pub fn create() -> Graph { return Graph { nodes: new(), arena: new() }; }
+pub fn create() -> Graph { return Graph { nodes: new(), arena: new(), identity: 0i64 }; }
 pub fn count(graph: &Graph) -> i32 { return len(&*graph.nodes) / 32; }
 
 fn word(bytes: &[u8], index: i32) -> i32 {
@@ -37,7 +38,7 @@ fn meta(graph: &Graph, index: i32, field: i32) -> i32 {
 }
 
 fn live(graph: &Graph, variable: &Variable) -> bool {
-    return variable.index > 0 && variable.index <= count(&*graph);
+    return variable.graph_identity == graph.identity && variable.index > 0 && variable.index <= count(&*graph);
 }
 
 fn write_node(bytes: &mut [u8], index: i32, operation: i32, left: i32, right: i32, rows: i32, columns: i32, value_start: i32, gradient_start: i32) -> () {
@@ -89,7 +90,8 @@ fn append(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, c
     }
     let index = node_bytes / 32 + 1;
     write_node(&mut *graph.nodes, index, operation, left, right, rows, columns, arena_elements, arena_elements + elements);
-    return TensorResult::Ok(Variable { index: index });
+    if graph.identity == 0i64 { graph.identity = allocation_id(&*graph.nodes); }
+    return TensorResult::Ok(Variable { index: index, graph_identity: graph.identity });
 }
 
 fn copy_region(source: &[u8], target: &mut [u8], source_start: i32, target_start: i32, elements: i32) -> () {

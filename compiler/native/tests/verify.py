@@ -899,6 +899,8 @@ def verify_modules(compiler: Path, clang: Path, runtime: Path, reference: Path,
 mod buffers;
 use alloc::bytes::ByteBuf;
 use alloc::bytes::len;
+use alloc::bytes::allocation_id as identify;
+use alloc::bytes::try_reserve;
 use alloc::bytes::truncate;
 use alloc::bytes::take;
 fn view(bytes:&[u8])->i32{
@@ -914,13 +916,20 @@ fn set_first(bytes:&mut [u8])->i32{
 fn choose(value:ByteBuf)->ByteBuf{return value;}
 fn main()->i32{
     let mut bytes=crate::buffers::make();
+    let original=identify(&bytes);
     let mut moved=choose(take(&mut bytes));
     if len(&bytes)!=0||len(&moved)!=5{return 1;}
+    if original==0i64||identify(&bytes)!=0i64||identify(&moved)!=original{return 3;}
     truncate(&mut moved,4);
     let score=set_first(&mut moved)+view(&moved[2..4]);
+    if identify(&moved)!=original{return 4;}
+    if !crate::buffers::grew(try_reserve(&mut moved,128)){return 5;}
+    let grown=identify(&moved);
+    if grown==original||grown==0i64{return 6;}
     moved=crate::buffers::make();
     crate::buffers::make();
     if len(&moved)!=5{return 2;}
+    if identify(&moved)==grown||identify(&moved)==original{return 7;}
     return score;
 }
 ''',
@@ -933,7 +942,7 @@ use alloc::bytes::try_reserve;
 use alloc::bytes::try_resize;
 use alloc::bytes::try_push;
 use alloc::bytes::try_extend;
-fn grew(status:GrowStatus)->bool{
+pub fn grew(status:GrowStatus)->bool{
     match status{GrowStatus::Ok=>{return true;},
     GrowStatus::CapacityOverflow=>{return false;},GrowStatus::AllocationFailed=>{return false;},
     GrowStatus::MemoryLimit=>{return false;},}

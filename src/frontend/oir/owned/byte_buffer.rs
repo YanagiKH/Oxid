@@ -232,6 +232,10 @@ impl Heap {
         self.locate(value)?;
         Ok(value.capacity)
     }
+    pub(super) fn allocation_id(&self, value: &Descriptor) -> Result<i64> {
+        self.locate(value)?;
+        Ok(value.identity as i64)
+    }
     pub(super) fn bytes<'a>(&'a self, value: &Descriptor) -> Result<&'a [u8]> {
         let node = self.locate(value)?;
         let Some(node) = node else {

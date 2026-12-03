@@ -389,10 +389,17 @@ pub fn argument_bytes_binding() -> i32 { return -8; }
 pub fn argument_status_binding() -> i32 { return -9; }
 pub fn byte_buffer_binding() -> i32 { return -10; }
 pub fn growth_status_binding() -> i32 { return -11; }
-pub fn byte_operation_binding(operation: i32) -> i32 { return -12 - operation; }
+pub fn byte_operation_binding(operation: i32) -> i32 {
+    if operation == 12 { return -54; }
+    return -12 - operation;
+}
+pub fn byte_operation_code(binding: i32) -> i32 {
+    if binding == byte_operation_binding(12) { return 12; }
+    return byte_operation_binding(0) - binding;
+}
 pub fn is_byte_operation(binding: i32) -> bool {
     return (binding <= byte_operation_binding(0) && binding >= byte_operation_binding(7))
-        || binding == byte_operation_binding(10);
+        || binding == byte_operation_binding(10) || binding == byte_operation_binding(12);
 }
 pub fn is_byte_buffer(c: &Compiler, ty: i32) -> bool {
     return c.byte_buffer >= 0 && ty == record_type(c.byte_buffer);
