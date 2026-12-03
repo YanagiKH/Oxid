@@ -65,7 +65,7 @@ undeclared neighboring `.ox` files are rejected. No source is guessed or read
 from outside that manifest. The compiler must report exactly the same source
 identities and hashes.
 
-The function takes zero through 64 `i32` arguments and returns `i32`. Helpers
+The function takes zero through 64 `i32` arguments and returns `i32` or `bool`. Helpers
 may use the scalar operations supported by
 [native libraries](NATIVE_LIBRARIES.md). Python objects, references, callbacks,
 owned values, arrays and I/O do not cross this interface. `profile` is `dev`
@@ -81,7 +81,7 @@ assert line_total(1250, 3, 2) == 1875
 
 Each call requires the exact positional argument count. Arguments must be
 Python integers in the `i32` range; booleans are rejected. Keyword arguments
-are not supported. Results are ordinary Python integers.
+are not supported. Results are Python `int` or `bool` values, matching the Oxid return type.
 
 | Condition | Python exception |
 |---|---|

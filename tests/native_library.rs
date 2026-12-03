@@ -250,6 +250,169 @@ fn verify_static_clients(llvm: &std::path::Path, rustc: &std::ffi::OsStr) {
 }
 
 #[cfg(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+    )
+))]
+fn verify_bool_clients(llvm: &std::path::Path, rustc: &std::ffi::OsStr, python: &std::ffi::OsStr) {
+    let fixture = Fixture::new(
+        "fn positive(value:i32)->bool{return value>0;}\npub fn eligible(a:i32,b:i32)->bool{return positive((a+1)/b);}",
+    );
+    let successful = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{command:?}: {output:?}");
+    };
+    for (directory, kind, profile, fuel) in [
+        ("shared-dev", "shared", "dev", "1000000"),
+        ("shared-release", "shared", "release", "1000000"),
+        ("shared-exhausted", "shared", "release", "0"),
+        ("static-release", "static", "release", "1000000"),
+    ] {
+        successful(
+            fixture
+                .command("crate::eligible", directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args(["--kind", kind, "--profile", profile, "--fuel", fuel]),
+        );
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["abi_version"], 1);
+        assert_eq!(metadata["parameters"], serde_json::json!(["i32", "i32"]));
+        assert_eq!(metadata["result"], "bool");
+        assert_eq!(metadata["symbol"], "oxid_library_call_bool_v1");
+        let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
+        assert!(header.contains(
+            "int32_t oxid_library_call_bool_v1(int32_t arg0, int32_t arg1, uint8_t *out);"
+        ));
+        assert!(!header.contains("oxid_library_call_v1"));
+    }
+    fs::remove_file(fixture.0.join("input.ox")).unwrap();
+    let archive = if cfg!(windows) {
+        "oxid_library.lib"
+    } else {
+        "liboxid_library.a"
+    };
+    let clang = if cfg!(windows) { "clang.exe" } else { "clang" };
+    let c_exe = if cfg!(windows) {
+        "bool-c.exe"
+    } else {
+        "bool-c"
+    };
+    let rust_exe = if cfg!(windows) {
+        "bool-rust.exe"
+    } else {
+        "bool-rust"
+    };
+    fs::write(
+        fixture.0.join("bool.c"),
+        r#"
+#include "oxid_library.h"
+#include <assert.h>
+int main(void) {
+    _Alignas(4) uint8_t bytes[4] = {61, 87, 43, 22};
+    assert(oxid_library_abi_version() == 1);
+    assert(oxid_library_call_bool_v1(3, 2, &bytes[1]) == OXID_LIBRARY_OK && bytes[1] == 1);
+    assert(oxid_library_call_bool_v1(-5, 1, &bytes[1]) == OXID_LIBRARY_OK && bytes[1] == 0);
+    assert(oxid_library_call_bool_v1(INT32_MAX, 1, &bytes[1]) == OXID_LIBRARY_OVERFLOW);
+    assert(oxid_library_call_bool_v1(0, 0, &bytes[1]) == OXID_LIBRARY_DIVISION_BY_ZERO);
+    assert(oxid_library_call_bool_v1(0, 0, 0) == OXID_LIBRARY_INVALID_OUTPUT);
+    assert(bytes[0] == 61 && bytes[1] == 0 && bytes[2] == 43 && bytes[3] == 22);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let mut cc = Command::new(llvm.join(clang));
+    cc.current_dir(&fixture.0).arg("--no-default-config");
+    if cfg!(windows) {
+        cc.args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld"]);
+    }
+    successful(
+        cc.args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            "static-release",
+            "bool.c",
+        ])
+        .arg(fixture.0.join("static-release").join(archive))
+        .args(["-o", c_exe]),
+    );
+    fs::write(
+        fixture.0.join("bool.rs"),
+        r#"
+#[link(name = "oxid_library", kind = "static")]
+unsafe extern "C" {
+    fn oxid_library_call_bool_v1(a: i32, b: i32, out: *mut u8) -> i32;
+}
+fn main() {
+    let mut output = 99;
+    assert_eq!(unsafe { oxid_library_call_bool_v1(-5, 0, &mut output) }, 2);
+    assert_eq!(output, 99);
+    assert_eq!(unsafe { oxid_library_call_bool_v1(3, 2, &mut output) }, 0);
+    assert_eq!(output, 1);
+    assert_eq!(unsafe { oxid_library_call_bool_v1(3, -2, &mut output) }, 0);
+    assert_eq!(output, 0);
+}
+"#,
+    )
+    .unwrap();
+    successful(Command::new(rustc).current_dir(&fixture.0).args([
+        "--edition=2021",
+        "bool.rs",
+        "-L",
+        "native=static-release",
+        "-o",
+        rust_exe,
+    ]));
+    for binary in [c_exe, rust_exe] {
+        successful(Command::new(fixture.0.join(binary)).current_dir(&fixture.0));
+    }
+    let shared = if cfg!(windows) {
+        "oxid_library.dll"
+    } else if cfg!(target_os = "macos") {
+        "liboxid_library.dylib"
+    } else {
+        "liboxid_library.so"
+    };
+    successful(Command::new(python).current_dir(&fixture.0).args([
+        "-I",
+        "-B",
+        "-c",
+        r#"
+import ctypes as c
+from pathlib import Path
+import sys
+for bundle in ('shared-dev', 'shared-release', 'shared-exhausted'):
+    library = c.CDLL(str((Path(bundle) / sys.argv[1]).resolve()))
+    assert not hasattr(library, 'oxid_library_call_v1')
+    call = library.oxid_library_call_bool_v1
+    call.argtypes = [c.c_int32, c.c_int32, c.POINTER(c.c_uint8)]
+    call.restype = c.c_int32
+    value = c.c_uint8(73)
+    assert call(3, 2, None) == 4
+    if bundle == 'shared-exhausted':
+        assert call(3, 2, c.byref(value)) == 3 and value.value == 73
+    else:
+        assert call(2**31 - 1, 2, c.byref(value)) == 1 and value.value == 73
+        assert call(3, 0, c.byref(value)) == 2 and value.value == 73
+        assert call(3, 2, c.byref(value)) == 0 and value.value == 1
+        assert call(3, -2, c.byref(value)) == 0 and value.value == 0
+"#,
+        shared,
+    ]));
+}
+
+#[cfg(all(
     target_os = "macos",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
@@ -264,6 +427,7 @@ fn actual_macos_library_is_called_by_c_rust_and_python() {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python3".into());
     verify_static_clients(&llvm, &rustc);
+    verify_bool_clients(&llvm, &rustc, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -407,6 +571,7 @@ fn actual_windows_library_is_called_by_c_rust_and_python() {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python".into());
     verify_static_clients(&llvm, &rustc);
+    verify_bool_clients(&llvm, &rustc, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -573,7 +738,7 @@ mod linux {
     }
 
     #[test]
-    fn public_export_identity_and_exact_i32_signature_are_required_before_tools() {
+    fn public_export_identity_and_supported_signature_are_required_before_tools() {
         for (source, export) in [
             (
                 "fn line_total(value:i32)->i32{return value;}",
@@ -588,7 +753,7 @@ mod linux {
                 "crate::line_total",
             ),
             (
-                "pub fn line_total(value:i32)->bool{return value==0;}",
+                "pub fn line_total(value:i32)->(){return ();}",
                 "crate::line_total",
             ),
         ] {
@@ -1097,6 +1262,7 @@ mod linux {
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python3".into());
         verify_static_clients(&llvm, &rustc);
+        verify_bool_clients(&llvm, &rustc, &python);
         for profile in ["dev", "release"] {
             for fuel_only in [false, true] {
                 let fixture = Fixture::new(PRICING);

@@ -3,7 +3,7 @@
 Oxid can build a shared library that runs inside another program. This
 command supports x86_64 and ARM64 on Linux and macOS 11 or newer, and Windows
 MSVC x64, with LLVM 19.1.7. Exported functions take `i32` arguments and return
-`i32`. They report errors without terminating the caller.
+`i32` or `bool`. They report errors without terminating the caller.
 
 Save this as `pricing.ox`:
 
@@ -139,6 +139,14 @@ print(total.value)
 
 All three clients print `1875` and call the same shared-library bytes.
 
+## Boolean results
+
+An export such as `pub fn is_positive(value: i32) -> bool` produces
+`oxid_library_call_bool_v1(int32_t value, uint8_t *out)`. Use `uint8_t` in C,
+`u8` in Rust, or `ctypes.c_uint8` in Python. On success, the output byte is
+`0` for `false` or `1` for `true`. A CPython package built with the Oxid
+backend returns `False` or `True` directly.
+
 ## Errors and limits
 
 The generated header matches the selected function's exact argument list.
@@ -153,9 +161,10 @@ when loading a library with a different source signature.
 | `3` | Execution allowance exhausted. |
 | `4` | Null or misaligned output pointer. |
 
-Errors leave the output unchanged. The caller supplies live, writable, aligned
-`int32_t` storage. Each invocation has its own allowance, shared with its helper
-calls; `--fuel` selects `0` through `1000000`, with `1000000` as the default.
+Errors leave the output unchanged. The caller supplies live, writable storage
+of the type and alignment specified in the generated header. Each invocation
+has its own allowance, shared with its helper calls. `--fuel` selects `0` through `1000000`, with `1000000`
+as the default.
 `dev` uses O0 and `release` uses O2; both retain these checks.
 
 Helpers can use `bool`, `i32`, `()`, conditions, loops and direct calls, including

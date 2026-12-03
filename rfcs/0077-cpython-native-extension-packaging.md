@@ -39,7 +39,8 @@ inferred by Python; the actual Oxid compiler is the semantic authority.
 
 ## Loader and lifetime
 
-Every library exports the same two ABI names and has the same SONAME. The
+Every library exports the ABI version function and the call symbol for its
+result type. The SONAME is shared across these libraries. The
 extension does not link those symbols through `DT_NEEDED`. It packages the
 original unchanged `.so` under a content-digest filename. A PEP 489 multiphase
 module obtains its actual installed filename, opens its adjacent private file
@@ -52,9 +53,11 @@ A positive-sized per-module state owns the handle and typed call pointer.
 Partial initialization closes any acquired handle; reexecution does not reopen
 an initialized handle. Module finalization nulls state and closes that handle
 once. Calls validate the exact positional arity and each integer before
-releasing the GIL. Booleans are excluded and i32 bounds are checked. A strong
+releasing the GIL. Boolean arguments are excluded and i32 bounds are checked.
+A strong
 module reference spans the complete GIL-free native call, and no Python API or
-module-state access occurs without the GIL. A result is read only on status0.
+module-state access occurs without the GIL. A result is read only on status 0.
+The extension returns a Python `int` for `i32` and a Python `bool` for `bool`.
 
 Statuses map to Python `OverflowError`, `ZeroDivisionError`, `RuntimeError` or
 `SystemError`; loader failures are `ImportError`. Every invocation retains the

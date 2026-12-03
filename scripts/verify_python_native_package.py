@@ -335,6 +335,7 @@ def inspect_wheel(path, config, expected_tag, prepared=None):
             'members': {name: {'bytes': len(body), 'sha256': sha(body)} for name, body in files.items()},
             'source_manifest': provenance['source_manifest'], 'build_commands': provenance['commands'],
             'native_sources': native['sources'], 'profile': native['profile'],
+            'native_result': native['result'], 'native_symbol': native['symbol'],
             'c_compiler': provenance['c_compiler']}
 
 
@@ -399,7 +400,7 @@ for row in spec['packages']:
     function = getattr(package, row['export'])
     check(function is getattr(native, row['export']) and isinstance(function, types.BuiltinFunctionType), 'Python fallback instead of native function')
     functions[row['module']] = function
-main, peer, exhausted, zero, zerolow, wide, modules = [functions[row['module']] for row in spec['packages']]
+main, peer, exhausted, zero, zerolow, wide, modules, predicate = [functions[row['module']] for row in spec['packages']]
 check(invoke(main, 1250, 3, 2) == 1875, 'pricing result')
 check(invoke(peer, 1250, 3, 2) == 1255, 'independent symbol binding')
 check(invoke(modules, 1250, 3, 2) == 1875, 'declared helper module source closure')
@@ -416,6 +417,13 @@ check(invoke(zero) == 73, 'zero-arity native binding')
 rejects(RuntimeError, zerolow)
 check(invoke(wide, *range(1, 65)) == 652, '64-arity weighted register/stack native binding')
 rejects(TypeError, wide, *range(1, 64))
+check(invoke(predicate, 3, 2) is True, 'native boolean true')
+check(invoke(predicate, 3, -2) is False, 'native boolean false')
+check(invoke(predicate, -1, 1) is False, 'zero quotient is false')
+rejects(TypeError, predicate, True, 1)
+rejects(TypeError, predicate, 1)
+rejects(OverflowError, predicate, 2**31-1, 1)
+rejects(ZeroDivisionError, predicate, 1, 0)
 ready = threading.Barrier(5)
 resume = threading.Event()
 active_gc_checks = 0
@@ -852,9 +860,11 @@ def main():
                           f'pub fn {export}(a:i32,b:i32,c:i32)->i32{{return subtotal(a,b)/c;}}\n')
         modules = variant(source, output / 'source-modules', 'modules', modules_source,
                           helpers={'src/math.ox': modules_helper}, export=f'crate::math::{export}')
+        predicate = variant(source, output / 'source-bool', 'predicate',
+                            f'pub fn {export}(a:i32,b:i32)->bool{{return (a+1)/b>0;}}\n')
         packages.extend((output / ('source-' + suffix), row) for suffix, row in
                         (('peer', peer), ('fuel', exhausted), ('zero', zero), ('zerolow', zerolow),
-                         ('wide', wide), ('modules', modules)))
+                         ('wide', wide), ('modules', modules), ('bool', predicate)))
         wheel_rows, wheels = [], []
         for index, (project, row) in enumerate(packages):
             wheelhouse = output / 'wheels' / str(index)
@@ -874,6 +884,9 @@ def main():
                                 for item in wheel['native_sources'])
                         and {item['path']: item['sha256'] for item in wheel['native_sources']} == expected_sources,
                         'multi-file compiler closure does not match both declared source identities and hashes')
+            expected_abi = ('bool', 'oxid_library_call_bool_v1') if row['module'] == predicate['module'] else ('i32', 'oxid_library_call_v1')
+            require((wheel['native_result'], wheel['native_symbol']) == expected_abi,
+                    'wheel selected the wrong native result type or symbol')
             wheel['expected'] = 1255 if index == 1 else 1875
             wheel_rows.append(wheel)
             wheels.append(produced[0])

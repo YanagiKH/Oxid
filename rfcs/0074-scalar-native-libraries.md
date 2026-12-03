@@ -33,7 +33,7 @@ other hosts receive an unsupported diagnostic before native tools are invoked.
 
 Select one function by its `crate::` path. Each path component is an ASCII
 identifier up to 64 bytes. Each module on the path and the function itself must
-be explicitly public. The function takes `i32` parameters and returns `i32`.
+be explicitly public. The function takes `i32` parameters and returns `i32` or `bool`.
 Use the declaration's path when the file also imports it under an alias.
 Modules and ordinary imports can supply scalar helpers. Generic declarations
 are unsupported.
@@ -42,12 +42,17 @@ Helper bodies admit only bool, i32 and unit scalars, bounded while loops, direct
 calls and existing scalar control flow. Resources, references, arrays, wider
 scalars, floats, characters, I/O, recursion and hosted execution are unsupported.
 
-The generated header declares fixed-width types and exactly two public symbols:
+The generated header declares fixed-width types, a version function and one
+call symbol. For an `i32` result:
 
 ```c
 uint32_t oxid_library_abi_version(void); /* 1 */
 int32_t oxid_library_call_v1(/* source i32 parameters in order, */ int32_t *out);
 ```
+
+For a `bool` result, the call symbol is `oxid_library_call_bool_v1` and the
+output is `uint8_t *out`. A successful call writes `0` for `false` or `1` for
+`true`. The distinct symbol lets a loader reject a mismatched output type.
 
 The concrete header contains the exact selected parameter list. Header and
 metadata must accompany the matching library; the ABI version alone is not a
@@ -62,8 +67,9 @@ substitute for checking its signature. Status values are:
 | 4 | null or detectably misaligned output pointer |
 
 `out` remains caller-owned and must otherwise identify live, writable, naturally
-aligned `int32_t` storage. Its memory validity cannot be established from an
-arbitrary C address. Every nonzero status leaves that storage unchanged. Valid
+aligned `int32_t` or `uint8_t` storage as declared in the header. Its memory
+validity cannot be established from an arbitrary C address. Every nonzero status
+leaves that storage unchanged. Valid
 negative i32 results remain successful values. Output validation precedes fuel
 debit and source invocation. Errors return to the host without a process exit,
 diagnostic write, signal-policy change or stored pointer.

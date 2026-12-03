@@ -251,6 +251,8 @@ class PythonNativePackageContracts(unittest.TestCase):
         self.assertIn(b'int32_t arg0, ', header)
         self.assertIn(b'int32_t arg63, int32_t *out);', header)
         self.assertNotIn(b'arg64', header)
+        self.assertIn(b'oxid_library_call_bool_v1(uint8_t *out);', backend.native_header(0, 'bool'))
+        self.assertIn(b'int32_t arg63, uint8_t *out);', backend.native_header(64, 'bool'))
         for arity in (-1, 65, True, 1.0):
             with self.subTest(arity=arity), self.assertRaises(backend.BuildError):
                 backend.native_header(arity)
@@ -277,7 +279,8 @@ class PythonNativePackageContracts(unittest.TestCase):
             ('schema', 'unrecognized'), ('abi_version', True), ('export', 'crate::other'),
             ('symbol', 'other_symbol'), ('parameters', ['i64']), ('parameters', ['i32'] * 65),
             ('parameters', None), ('unreviewed', True),
-            ('result', 'i64'), ('statuses', {'success': 0}), ('target', 'wrong-target'),
+            ('result', 'i64'), ('result', 'bool'), ('result', True), ('result', []),
+            ('statuses', {'success': 0}), ('target', 'wrong-target'),
             ('statuses', {'success': False, 'overflow': 1, 'division_by_zero': 2, 'fuel': 3, 'invalid_output': 4}),
             ('statuses', {'success': 0, 'overflow': True, 'division_by_zero': 2, 'fuel': 3, 'invalid_output': 4}),
             ('profile', 'dev'), ('execution_policy', 'hosted'), ('fuel', True),
@@ -293,6 +296,19 @@ class PythonNativePackageContracts(unittest.TestCase):
             (folder / 'metadata.json').write_text(json.dumps(data))
             with self.subTest(field=key, value=value), self.assertRaises(backend.BuildError):
                 backend.validate_bundle(folder, config, compiler, sources)
+
+    def test_native_bool_requires_its_own_symbol_and_exact_header(self):
+        folder, config, compiler, sources, data = self.denial_bundle()
+        data.update(result='bool', symbol='oxid_library_call_bool_v1')
+        metadata = folder / 'metadata.json'
+        metadata.write_text(json.dumps(data))
+        with self.assertRaisesRegex(backend.BuildError, 'header does not match'):
+            backend.validate_bundle(folder, config, compiler, sources)
+        header = backend.native_header(3, 'bool')
+        (folder / 'oxid_library.h').write_bytes(header)
+        data['header_sha256'] = hashlib.sha256(header).hexdigest()
+        metadata.write_text(json.dumps(data))
+        self.assertEqual(backend.validate_bundle(folder, config, compiler, sources)['data'], data)
 
     def test_native_tuple_refuses_extra_links_duplicate_keys_and_metadata_limits(self):
         for mutation in ('extra', 'link', 'duplicate', 'metadata-size', 'header', 'elf'):

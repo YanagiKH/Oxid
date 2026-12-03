@@ -58,7 +58,7 @@ static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
         return NULL;
     }
     oxid_call call = state->call;
-    int32_t output = 0;
+    @RESULT_TYPE@ output = 0;
     int32_t status;
     /* The handle belongs to module state. Keep it alive until the GIL returns,
        even if another thread removes this module and invokes garbage collection. */
@@ -69,7 +69,15 @@ static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
     PyObject *result = NULL;
     switch (status) {
         case 0:
+#if @RESULT_IS_BOOL@
+            if (output > 1) {
+                PyErr_SetString(PyExc_SystemError, "Oxid returned an invalid boolean value");
+            } else {
+                result = PyBool_FromLong(output);
+            }
+#else
             result = PyLong_FromLong((long)output);
+#endif
             break;
         case 1:
             PyErr_SetString(PyExc_OverflowError, "Oxid integer overflow");
@@ -157,7 +165,7 @@ static int oxid_exec(PyObject *module) {
         return -1;
     }
     dlerror();
-    void *raw_call = dlsym(handle, "oxid_library_call_v1");
+    void *raw_call = dlsym(handle, "@SYMBOL@");
     error = dlerror();
     if (error != NULL || raw_call == NULL) {
         PyErr_SetString(PyExc_ImportError, "private Oxid library has no scalar call symbol");

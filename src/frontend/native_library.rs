@@ -26,6 +26,56 @@ pub enum Linkage {
     Static,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Signature {
+    pub(super) parameters: usize,
+    pub(super) result: ScalarResult,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ScalarResult {
+    I32,
+    Bool,
+}
+
+impl ScalarResult {
+    pub(super) fn from_type(ty: super::hir::Ty) -> Option<Self> {
+        match ty {
+            super::hir::Ty::I32 => Some(Self::I32),
+            super::hir::Ty::Bool => Some(Self::Bool),
+            _ => None,
+        }
+    }
+
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::I32 => "i32",
+            Self::Bool => "bool",
+        }
+    }
+
+    pub(super) const fn symbol(self) -> &'static str {
+        match self {
+            Self::I32 => "oxid_library_call_v1",
+            Self::Bool => "oxid_library_call_bool_v1",
+        }
+    }
+
+    const fn c_type(self) -> &'static str {
+        match self {
+            Self::I32 => "int32_t",
+            Self::Bool => "uint8_t",
+        }
+    }
+
+    const fn header_contract(self) -> &'static str {
+        match self {
+            Self::I32 => " storage.",
+            Self::Bool => " storage. Success writes 0 (false) or 1 (true).",
+        }
+    }
+}
+
 #[allow(dead_code)]
 struct DriverBank {
     options_owner: Box<[Options; 1]>,
@@ -45,12 +95,13 @@ struct DriverBank {
 struct HeaderBank {
     outputs: [String; 2],
     returns: [Result<String, Box<Diagnostic>>; 2],
-    input: [(usize, &'static mut Allocator); 2],
+    input: [(Signature, &'static mut Allocator); 2],
     formatting: [std::fmt::Arguments<'static>; 3],
     // One decimal argument: two-pointer formatter return/backing and the four
     // borrowed call/constructor transports of the existing scalar model.
     formatter_arguments: [[*const (); 2]; 2],
     borrows: [*const (); 4],
+    text: [&'static str; 6],
     numbers: [usize; 5],
     writes: [std::fmt::Result; 2],
 }
@@ -68,7 +119,7 @@ pub(super) fn limits(
         .and_then(|n| n.checked_add(options.output.capacity())) // returned compile summary
         .and_then(|n| n.checked_add(options.export.capacity()))
         .and_then(|n| n.checked_add(size_of::<HeaderBank>()))
-        .and_then(|n| n.checked_add(header_bytes(super::oir::native_library_max_params())?))
+        .and_then(|n| n.checked_add(maximum_header_bytes()?))
         .and_then(|n| n.checked_add(super::native::library::carrier_bytes()))
         .ok_or_else(|| {
             Diagnostic::new(
@@ -287,22 +338,38 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     }
 }
 
-fn header_bytes(parameters: usize) -> Option<usize> {
-    let mut capacity = HEADER_PREFIX.len() + HEADER_SUFFIX.len();
-    for i in 0..parameters {
+fn header_bytes(signature: Signature) -> Option<usize> {
+    let result = signature.result;
+    let mut capacity = HEADER_PREFIX.len()
+        + result.header_contract().len()
+        + HEADER_DECLARATION.len()
+        + result.symbol().len()
+        + "(".len()
+        + 2 * result.c_type().len()
+        + HEADER_SUFFIX.len();
+    for i in 0..signature.parameters {
         let digits = if i == 0 { 1 } else { i.ilog10() as usize + 1 };
         capacity = capacity.checked_add("int32_t arg, ".len() + digits)?;
     }
     Some(capacity)
 }
 
+fn maximum_header_bytes() -> Option<usize> {
+    // The boolean contract has the longer comment and symbol, and the same width C type name.
+    header_bytes(Signature {
+        parameters: super::oir::native_library_max_params(),
+        result: ScalarResult::Bool,
+    })
+}
+
 pub(super) fn header(
-    parameters: usize,
+    signature: Signature,
     allocator: &mut Allocator,
 ) -> Result<String, Box<Diagnostic>> {
-    let maximum =
-        header_bytes(super::oir::native_library_max_params()).expect("bounded header size");
-    let capacity = header_bytes(parameters)
+    let maximum = maximum_header_bytes().expect("bounded header size");
+    let capacity = (signature.parameters <= super::oir::native_library_max_params())
+        .then(|| header_bytes(signature))
+        .flatten()
         .filter(|&n| n <= maximum)
         .ok_or_else(|| {
             Diagnostic::new(
@@ -331,10 +398,18 @@ pub(super) fn header(
             None,
         ));
     }
+    let result = signature.result;
+    let c_type = result.c_type();
     output.push_str(HEADER_PREFIX);
-    for i in 0..parameters {
+    output.push_str(c_type);
+    output.push_str(result.header_contract());
+    output.push_str(HEADER_DECLARATION);
+    output.push_str(result.symbol());
+    output.push('(');
+    for i in 0..signature.parameters {
         write!(output, "int32_t arg{i}, ").expect("admitted header format");
     }
+    output.push_str(c_type);
     output.push_str(HEADER_SUFFIX);
     if output.len() != capacity {
         return Err(Diagnostic::new(
@@ -347,8 +422,9 @@ pub(super) fn header(
     Ok(output)
 }
 
-const HEADER_PREFIX: &str = "#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n/* out must point to caller-owned, writable, naturally aligned int32_t storage.\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t oxid_library_call_v1(";
-const HEADER_SUFFIX: &str = "int32_t *out);\n#ifdef __cplusplus\n}\n#endif\n#endif\n";
+const HEADER_PREFIX: &str = "#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n/* out must point to caller-owned, writable, naturally aligned ";
+const HEADER_DECLARATION: &str = "\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t ";
+const HEADER_SUFFIX: &str = " *out);\n#ifdef __cplusplus\n}\n#endif\n#endif\n";
 
 #[cfg(test)]
 mod tests {
@@ -436,10 +512,22 @@ mod tests {
         let parameters = super::super::oir::native_library_max_params();
         assert_eq!(parameters, 64);
         // 0..9: ten one-digit indices; 10..63: fifty-four two-digit indices.
-        let bytes =
-            HEADER_PREFIX.len() + HEADER_SUFFIX.len() + 64 * "int32_t arg, ".len() + 10 + 54 * 2;
+        let bytes = HEADER_PREFIX.len()
+            + HEADER_DECLARATION.len()
+            + HEADER_SUFFIX.len()
+            + "int32_t storage.oxid_library_call_v1(int32_t".len()
+            + 64 * "int32_t arg, ".len()
+            + 10
+            + 54 * 2;
         let mut allocator = Allocator::default();
-        let output = header(64, &mut allocator).unwrap();
+        let output = header(
+            Signature {
+                parameters,
+                result: ScalarResult::I32,
+            },
+            &mut allocator,
+        )
+        .unwrap();
         assert_eq!(output.len(), bytes);
         assert_eq!(allocator.attempts, 1);
         assert!(output.contains("int32_t arg0, int32_t arg1, "));
