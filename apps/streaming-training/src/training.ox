@@ -166,19 +166,41 @@ fn save_slot(options: &Options, slot: i32, model: &Model, progress: Progress) ->
     return crate::checkpoint::save(&*options.checkpoints.second, &*model, progress);
 }
 
+fn checked_loss(options: &Options, progress: Progress, model: &Model) -> TensorResult<f64> {
+    let measured = evaluate(&*options, progress.rows, &*model);
+    match measured {
+        TensorResult::Ok(value) => {
+            if options.checkpoint_mode != 0 && value.digest != progress.dataset_checksum {
+                return TensorResult::<f64>::Err(Error::InvalidStorage);
+            }
+            return TensorResult::Ok(value.loss);
+        },
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+    }
+}
+
 fn fit(options: &Options, model: &mut Model, saved: Progress, first_slot: i32, initial: f64) -> TensorResult<Summary>{
     if saved.epochs > 2147483647 - options.epochs { return TensorResult::<Summary>::Err(Error::StepOverflow); }
     let mut progress = saved;
     let mut slot = first_slot;
     let mut random = crate::tensor::model::random(progress.random_state);
+    let mut loss = initial;
     for index in 0..options.epochs {
         if termination_requested() { return TensorResult::<Summary>::Err(interrupted()); }
+        if options.target_loss >= 0.0 && loss <= options.target_loss { break; }
         let trained = epoch(&*options, progress, &mut *model, &mut random);
         match trained {
             TensorResult::Ok(done) => {},
             TensorResult::Err(error) => { return TensorResult::<Summary>:: Err(error); },
         }
         progress.epochs = progress.epochs + 1;
+        if options.target_loss >= 0.0 {
+            let measured = checked_loss(&*options, progress, &*model);
+            match measured {
+                TensorResult::Ok(value) => { loss = value; },
+                TensorResult::Err(error) => { return TensorResult::<Summary>::Err(error); },
+            }
+        }
         if options.checkpoint_mode != 0 {
             progress.random_state = crate::tensor::model::random_state(&random);
             let written = save_slot(&*options, slot, &*model, progress);
@@ -188,19 +210,17 @@ fn fit(options: &Options, model: &mut Model, saved: Progress, first_slot: i32, i
             }
         }
     }
-    let final_value = evaluate(&*options, progress.rows, &*model);
-    match final_value {
-        TensorResult::Ok(measurement) => {
-            if options.checkpoint_mode != 0 && measurement.digest != progress.dataset_checksum {
-                return TensorResult::<Summary>::Err(Error::InvalidStorage);
-            }
-            return TensorResult::Ok(Summary {
-                epochs: progress.epochs, rows: progress.rows, batches: crate::tensor::model::update_count(&*model),
-                initial_loss: initial, final_loss: measurement.loss,
-            });
-        },
-        TensorResult::Err(error) => { return TensorResult::<Summary>:: Err(error); },
+    if options.target_loss < 0.0 {
+        let measured = checked_loss(&*options, progress, &*model);
+        match measured {
+            TensorResult::Ok(value) => { loss = value; },
+            TensorResult::Err(error) => { return TensorResult::<Summary>::Err(error); },
+        }
     }
+    return TensorResult::Ok(Summary {
+        epochs: progress.epochs, rows: progress.rows, batches: crate::tensor::model::update_count(&*model),
+        initial_loss: initial, final_loss: loss,
+    });
 }
 
 fn fresh(options: &Options, rows: i32, initial: Model) -> TensorResult<Summary> {

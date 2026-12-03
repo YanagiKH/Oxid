@@ -17,6 +17,7 @@ pub struct Options {
     pub start_row: i32,
     pub shuffle: bool,
     pub seed: u32,
+    pub target_loss: f64,
     pub checkpoint_mode: i32,
     pub checkpoints: CheckpointPaths,
 }
@@ -68,6 +69,55 @@ fn shuffle_seed(index: i32) -> i64 {
         TensorResult::Err(error) => {},
     }
     return -1i64;
+}
+
+fn target_loss_flag(index: i32) -> bool {
+    let supplied = argument(index);
+    match supplied {
+        TensorResult::Ok(bytes) => {
+            let wanted = b"--target-loss";
+            return same(&bytes, &wanted);
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn parse_loss(bytes: &[u8]) -> f64 {
+    let mut value = 0.0;
+    let mut fraction = 0.0;
+    let mut after_point = false;
+    let mut digits = 0;
+    let mut nonzero = false;
+    for index in 0..bytes.len() {
+        let byte = bytes[index];
+        if byte == 46u8 && !after_point {
+            after_point = true;
+            fraction = 0.1;
+        } else {
+            if byte < 48u8 || byte > 57u8 { return -1.0; }
+            let raw_digit = byte - 48u8;
+            let digit = raw_digit.to_f64();
+            digits = digits + 1;
+            if digit != 0.0 { nonzero = true; }
+            if after_point {
+                value = value + digit * fraction;
+                fraction = fraction / 10.0;
+            } else {
+                value = value * 10.0 + digit;
+            }
+        }
+    }
+    if digits == 0 || (value == 0.0 && nonzero) { return -1.0; }
+    if ((value.to_bits() >> 52) & 2047u64) == 2047u64 { return -1.0; }
+    return value;
+}
+
+fn read_target_loss(index: i32) -> f64 {
+    let supplied = argument(index);
+    match supplied {
+        TensorResult::Ok(bytes) => { return parse_loss(&bytes); },
+        TensorResult::Err(error) => { return -1.0; },
+    }
 }
 
 fn checkpoint_flag(index: i32) -> i32 {
@@ -157,12 +207,18 @@ pub fn parse_evaluation() -> TensorResult<Evaluation> {
 
 pub fn parse() -> TensorResult<Options>{
     let argc = arg_count();
-    if argc < 4 || argc > 9 { return TensorResult::<Options>:: Err(Error::Bounds); }
+    if argc < 4 || argc > 11 { return TensorResult::<Options>:: Err(Error::Bounds); }
     let mut positional = argc;
     let mut mode = 0;
     if argc >= 6 {
         mode = checkpoint_flag(argc - 2);
         if mode != 0 { positional = positional - 2; }
+    }
+    let mut target_loss = -1.0;
+    if positional >= 6 && target_loss_flag(positional - 2) {
+        target_loss = read_target_loss(positional - 1);
+        if target_loss < 0.0 { return TensorResult::<Options>::Err(Error::Bounds); }
+        positional = positional - 2;
     }
     if positional > 7 { return TensorResult::<Options>::Err(Error::Bounds); }
     let shuffle = positional >= 6;
@@ -195,7 +251,7 @@ pub fn parse() -> TensorResult<Options>{
             }
             return TensorResult::Ok(Options {
                 path: path, epochs: epochs.to_i32_checked(), size: size.to_i32_checked(),
-                start_row: start_row.to_i32_checked(), shuffle: shuffle, seed: seed,
+                start_row: start_row.to_i32_checked(), shuffle: shuffle, seed: seed, target_loss: target_loss,
                 checkpoint_mode: mode, checkpoints: paths,
             });
         },
