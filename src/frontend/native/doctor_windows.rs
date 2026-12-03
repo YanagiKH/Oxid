@@ -1103,6 +1103,8 @@ mod tests {
         Ok(())
     }
 
+    const POWERSHELL_FIXTURE_TIMEOUT: Duration = Duration::from_secs(15);
+
     fn powershell(script: &str, timeout: Duration) -> Result<Output, String> {
         let system = std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable")?;
         capture(
@@ -1134,7 +1136,7 @@ mod tests {
             assert!(!background.is_finished());
             let result = powershell(
                 "[Console]::OpenStandardOutput().WriteByte(26)",
-                TOOL_TIMEOUT,
+                POWERSHELL_FIXTURE_TIMEOUT,
             );
             assert!(!background.is_finished());
             drop(release_sender);
@@ -1151,16 +1153,16 @@ mod tests {
         raw_pipe_limit(OUTPUT_LIMIT).unwrap();
         raw_pipe_limit(OUTPUT_LIMIT + 1).unwrap();
         let output = powershell(
-            "$b = New-Object byte[] 65536; [Console]::OpenStandardOutput().Write($b,0,$b.Length)",
-            TOOL_TIMEOUT,
+            "$b = [byte[]]::new(65536); [Console]::OpenStandardOutput().Write($b,0,$b.Length)",
+            POWERSHELL_FIXTURE_TIMEOUT,
         )
         .unwrap();
         assert_eq!(output.stdout, vec![0; OUTPUT_LIMIT]);
         assert!(output.stderr.is_empty());
         for stream in ["Output", "Error"] {
             let error = powershell(
-                &format!("$b = New-Object byte[] 65537; [Console]::OpenStandard{stream}().Write($b,0,$b.Length)"),
-                TOOL_TIMEOUT,
+                &format!("$b = [byte[]]::new(65537); [Console]::OpenStandard{stream}().Write($b,0,$b.Length)"),
+                POWERSHELL_FIXTURE_TIMEOUT,
             )
             .unwrap_err();
             assert!(error.contains("exceeded 65536"), "{error}");
