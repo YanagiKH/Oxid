@@ -706,7 +706,7 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
                         None,
                     ));
                 }
-                if !super::process::termination_supported(operation) {
+                if !super::process::entry_supported_host() {
                     return Err(reject(
                         super::process::termination_host_requirement(operation),
                         None,

@@ -249,7 +249,8 @@ static oxid_binary_result read_once(uint8_t *bytes, int32_t length) {
     if (count > (DWORD)length) return (oxid_binary_result){2, ERROR_GEN_FAILURE};
     if ((!error || error == ERROR_MORE_DATA) && count)
         return (oxid_binary_result){0, (int32_t)count};
-    if (!error || error == ERROR_HANDLE_EOF || error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA)
+    if (!error || error == ERROR_HANDLE_EOF || error == ERROR_BROKEN_PIPE
+        || error == ERROR_NO_DATA || error == ERROR_PIPE_NOT_CONNECTED)
         return (oxid_binary_result){1, 0};
     return (oxid_binary_result){2, (int32_t)error};
 #else

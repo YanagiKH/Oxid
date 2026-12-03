@@ -11,6 +11,7 @@ const END_OF_FILE: i32 = 38;
 const INVALID_PARAMETER: i32 = 87;
 const BROKEN_PIPE: i32 = 109;
 const PIPE_CLOSING: i32 = 232;
+const PIPE_NOT_CONNECTED: i32 = 233;
 const MORE_DATA: i32 = 234;
 
 #[link(name = "kernel32")]
@@ -93,7 +94,7 @@ pub(in crate::frontend::oir::owned) fn read(bytes: &mut [u8]) -> Result<usize, i
     match error {
         0 => Ok(count as usize),
         MORE_DATA if count != 0 => Ok(count as usize),
-        END_OF_FILE | BROKEN_PIPE | PIPE_CLOSING => Ok(0),
+        END_OF_FILE | BROKEN_PIPE | PIPE_CLOSING | PIPE_NOT_CONNECTED => Ok(0),
         error => Err(error),
     }
 }

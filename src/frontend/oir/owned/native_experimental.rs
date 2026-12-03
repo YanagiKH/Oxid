@@ -30,7 +30,15 @@ struct StdinWaitFrame {
     wait_ms: i32,
     ready: i32,
 }
-pub(super) const STDIN_WAIT_BYTES: usize = size_of::<StdinWaitFrame>();
+pub(super) const STDIN_WAIT_BYTES: usize = if cfg!(all(
+    target_os = "windows",
+    target_env = "msvc",
+    target_arch = "x86_64"
+)) {
+    crate::program_termination::stdin_wait_bytes()
+} else {
+    size_of::<StdinWaitFrame>()
+};
 
 // Conservative named C call roles for the one active synchronous file attempt.
 // The caller's result and resource payload storage are already paid separately.

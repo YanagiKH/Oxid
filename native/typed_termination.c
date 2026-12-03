@@ -202,7 +202,30 @@ int32_t __oxid_wait_for_termination(int32_t timeout_ms) {
     return __oxid_termination_requested();
 }
 
-int32_t __oxid_wait_for_stdin(int32_t timeout_ms) { (void)timeout_ms; return 0; }
+int32_t __oxid_wait_for_stdin(int32_t timeout_ms) {
+    if (timeout_ms < 0 || !(termination_load() & TERMINATION_ENABLED)) return 0;
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    if (!input || input == INVALID_HANDLE_VALUE) return 0;
+    const DWORD kind = GetFileType(input);
+    if (kind == FILE_TYPE_DISK) return !__oxid_termination_requested();
+    if (kind != FILE_TYPE_PIPE) return 0;
+
+    const ULONGLONG started = GetTickCount64();
+    while (!__oxid_termination_requested()) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) {
+            const DWORD error = GetLastError();
+            return !__oxid_termination_requested() && (error == ERROR_BROKEN_PIPE
+                || error == ERROR_PIPE_NOT_CONNECTED || error == ERROR_NO_DATA);
+        }
+        if (available != 0) return !__oxid_termination_requested();
+        const ULONGLONG elapsed = GetTickCount64() - started;
+        if (elapsed >= (ULONGLONG)timeout_ms) return 0;
+        const DWORD remaining = (DWORD)((ULONGLONG)timeout_ms - elapsed);
+        Sleep(remaining < 10 ? remaining : 10);
+    }
+    return 0;
+}
 
 void __oxid_termination_scope_end(void) {
     const LONG previous = InterlockedExchange(&termination_state, TERMINATION_ACTIVE);
