@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import gzip
 import hashlib
 import os
 import shutil
@@ -31,16 +32,35 @@ def required_package_files(root: Path) -> list[tuple[Path, str]]:
     return files
 
 
+def member_mode(name: str) -> int:
+    return 0o755 if name in ("oxid", "oxid.exe") else 0o644
+
+
 def write_zip(asset: Path, files: list[tuple[Path, str]]) -> None:
-    with zipfile.ZipFile(asset, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for source, archive_name in files:
-            archive.write(source, archive_name)
+    with zipfile.ZipFile(asset, "w") as archive:
+        for source, name in files:
+            member = zipfile.ZipInfo(name)
+            member.create_system = 3
+            member.external_attr = (stat.S_IFREG | member_mode(name)) << 16
+            member.compress_type = zipfile.ZIP_DEFLATED
+            with source.open("rb") as stream:
+                member.file_size = os.fstat(stream.fileno()).st_size
+                with archive.open(member, "w") as output:
+                    shutil.copyfileobj(stream, output)
 
 
 def write_tar_gz(asset: Path, files: list[tuple[Path, str]]) -> None:
-    with tarfile.open(asset, "w:gz") as archive:
-        for source, archive_name in files:
-            archive.add(source, arcname=archive_name)
+    with (
+        asset.open("wb") as output,
+        gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w") as archive,
+    ):
+        for source, name in files:
+            member = tarfile.TarInfo(name)
+            member.mode = member_mode(name)
+            with source.open("rb") as stream:
+                member.size = os.fstat(stream.fileno()).st_size
+                archive.addfile(member, stream)
 
 
 def ensure_replaceable_output(path: Path) -> None:
@@ -149,9 +169,10 @@ def main() -> int:
             with tempfile.TemporaryDirectory(prefix="oxid-package-") as temp_dir:
                 staged_name = "oxid.exe" if binary.suffix == ".exe" else "oxid"
                 staged = Path(temp_dir) / staged_name
-                shutil.copy2(binary, staged)
+                shutil.copyfile(binary, staged)
                 write_archive(new_asset, [(staged, staged_name), *release_files])
-            digest = hashlib.sha256(new_asset.read_bytes()).hexdigest()
+            with new_asset.open("rb") as archive:
+                digest = hashlib.file_digest(archive, "sha256").hexdigest()
             new_checksum.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")
         except OSError as error:
             raise SystemExit(f"failed to package {asset_name}: {error}") from error
