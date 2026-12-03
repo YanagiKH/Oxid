@@ -155,6 +155,9 @@ Hover over a function call to see its signature, or over a parameter, local
 binding or record field to see its declaration. Hover reads unsaved changes in
 open project files.
 
+When calling a function in your project, use your editor’s signature help to
+see its parameter names and types. The editor highlights the parameter at your cursor.
+
 Use Find References on a function or one of its calls to see calls and imports
 that resolve to the same declaration, including calls through import aliases.
 Use it on a parameter, local variable or pattern binding to see where that
