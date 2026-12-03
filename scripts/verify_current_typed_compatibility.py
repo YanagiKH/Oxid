@@ -34,7 +34,7 @@ PUBLIC_VECTOR_UPDATES = {
     "packages/owned_vec/src/lib.ox",
 }
 PUBLIC_TEXT_UPDATES = {"packages/utf8_text/src/lib.ox"}
-PUBLIC_BUILD_UPDATES = {"build.rs"}
+PUBLIC_BUILD_UPDATES = {"build.rs", "Cargo.toml", "Cargo.lock"}
 SOURCE_ROOTS = ("src", "native")
 RESOURCE_ADAPTER = "scripts/process_termination_resource_adapter.py"
 RESOURCE_ADAPTER_PIN = (3196, "d6b3bcd1bd0c958e4a2164d66425a231c086ba1f767657ea9c6ac360473aad0d")

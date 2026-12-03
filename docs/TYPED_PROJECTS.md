@@ -164,10 +164,13 @@ binding is used in its function.
 
 With the project's Cargo toolchain installed, run `oxid migrate rust`. You can also
 pass a project directory or its `Cargo.toml`. The report lists workspace members,
-targets and direct dependencies, and flags build scripts, procedural macros and
-native library interfaces for review. Add `--message-format=json` to save the
-details for another tool. The command reads Cargo metadata offline. It leaves
-the project files unchanged and does not build Rust code.
+targets and direct dependencies. It flags build scripts, procedural macros and
+native library interfaces, and gives file and line locations for constructs
+such as unsafe blocks, traits and async functions. It reads target source files
+and their local modules. Review generated code alongside the report. Add
+`--message-format=json` to save the details for another tool. The command reads
+Cargo metadata offline. It leaves the project files unchanged and does not
+build Rust code.
 
 ## Generate API documentation
 
