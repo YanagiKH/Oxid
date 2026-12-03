@@ -78,6 +78,60 @@ def failed_training(check, label, command, cwd, start, native):
             label+': selected invalid input reported success')
 
 
+def target_loss_cases(check, prefix, command, working, native):
+    rows = oracle.SAMPLE
+    size = 4
+    goal = 0.02
+
+    def first_epoch(target, maximum):
+        for epoch in range(maximum + 1):
+            if oracle.train(rows, epoch, size)[1] <= target:
+                return epoch
+        return maximum
+
+    def invoke(label, maximum, *args, status=0):
+        return check.command(f'{prefix}-target-{label}',
+                             [*command, 'input.oxds', str(maximum), str(size), *args],
+                             working, status=status, native=native).stdout
+
+    results = {}
+    for label, maximum, target in [('initial', 100, '4'), ('goal', 100, '0.02'), ('limit', 3, '0')]:
+        expected = first_epoch(float(target), maximum)
+        result = invoke(label, maximum, '--target-loss', target)
+        oracle.check_summary(result, rows, expected, size)
+        results[label] = result
+
+    for index, invalid in enumerate(['', '.', '-1', 'a', '0..1', '9' * 400]):
+        failure = invoke(f'invalid-{index}', 1, '--target-loss', invalid, status=2)
+        require(b'Final MSE:' not in failure, 'invalid target reported success')
+
+    checkpoint = ('--checkpoint', 'chosen')
+    resume = ('--resume', 'chosen')
+    first = invoke('checkpoint', 100, '--target-loss', '0.05', *checkpoint)
+    trained = first_epoch(0.05, 100)
+    oracle.check_summary(first, rows, trained, size)
+    wanted = first_epoch(goal, 100)
+    resumed = invoke('resume', 100, '--target-loss', '0.02', *resume)
+    fields = resumed.splitlines()
+    require(fields[:3] == [b'Rows: 8', f'Epochs: {wanted}'.encode(), f'Batches: {2*wanted}'.encode()],
+            'resumed target stopped at the wrong epoch')
+    require(fields[3].split(b': ', 1)[1] == first.splitlines()[4].split(b': ', 1)[1],
+            'resumed target did not use the saved initial loss')
+    require(fields[4] == results['goal'].splitlines()[4], 'resumed target changed final loss')
+    pinned = {path: sha(path) for path in working.glob('chosen.*')}
+    require(len(pinned) == 2, 'checkpoint target did not preserve both slots')
+    complete = invoke('resume-already-met', 100, '--target-loss', '0.02', *resume)
+    require(complete.splitlines()[:3] == fields[:3] and all(sha(path) == digest for path, digest in pinned.items()),
+            'resuming an achieved target changed the checkpoint or counters')
+    results['checkpoint'] = resumed
+
+    shuffled = invoke('ordered-options', 10, '3', '--shuffle', '42', '--target-loss', '10',
+                      '--checkpoint', 'shuffled')
+    oracle.check_summary(shuffled, rows[3:], 0, size, shuffle_seed=42)
+    results['shuffled'] = shuffled
+    return results
+
+
 def app_cases(check, prefix, command, native):
     results = {}
     base = oracle.encode(oracle.SAMPLE)
@@ -86,6 +140,7 @@ def app_cases(check, prefix, command, native):
     explicit = train(check, prefix+'-zero', command, working, 0, oracle.SAMPLE, native)
     require(default == explicit, 'explicit zero changed the default invocation')
     results['default'] = default
+    results['targets'] = target_loss_cases(check, prefix, command, working, native)
     for start in [1, 3, 7]:
         results[str(start)] = train(check, f'{prefix}-suffix-{start}', command, working,
                                    start, oracle.SAMPLE[start:], native)
@@ -200,6 +255,8 @@ def verify(args):
             for start in [0, 1, 3, 7]:
                 reference[str(start)] = train(check, f'{prefix}-reference-{start}',
                     [compiler, 'run', '--'], reference_project, start, oracle.SAMPLE[start:], False)
+            reference['targets'] = target_loss_cases(check, prefix+'-reference',
+                                                    [compiler, 'run', '--'], reference_project, False)
             check.command(prefix+'-lock', [compiler, 'lock', '--message-format=json'], project)
             check.report.setdefault('locks', []).append({'path': str(project/'oxid.lock'), 'sha256': sha(project/'oxid.lock')})
             probe = snapshot/'apps/seek-reader'
@@ -254,6 +311,7 @@ def verify(args):
                     for start in [1, 3, 7]:
                         require(current[str(start)] == reference[str(start)], 'native/reference selected summaries differ')
                     require(current['default'] == reference['0'], 'native/reference zero summaries differ')
+                    require(current['targets'] == reference['targets'], 'native/reference target summaries differ')
                     if native_results is not None:
                         require(current == native_results, 'O0/O2 changed observable application results')
                     native_results = current
