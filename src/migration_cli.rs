@@ -7,6 +7,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod source;
+
 const USAGE: &str =
     "Usage: oxid migrate rust [project-directory|Cargo.toml] [--message-format=text|json]";
 const METADATA_LIMIT: usize = 8 * 1024 * 1024;
@@ -141,6 +143,10 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
 }
 
 fn inventory(metadata: &Value) -> Result<Value, String> {
+    let workspace = text(metadata, "workspace_root")?;
+    let source_root = Path::new(workspace)
+        .canonicalize()
+        .map_err(|error| format!("cannot locate the Cargo workspace: {error}"))?;
     let mut packages = Vec::new();
     let mut members = list(metadata, "workspace_members")?
         .iter()
@@ -152,6 +158,7 @@ fn inventory(metadata: &Value) -> Result<Value, String> {
             continue;
         }
         let mut targets = Vec::new();
+        let mut source_paths = Vec::new();
         let mut dependencies = Vec::new();
         let mut review = Vec::new();
         for target in list(package, "targets")? {
@@ -172,8 +179,10 @@ fn inventory(metadata: &Value) -> Result<Value, String> {
             {
                 review.push(format!("Review the external ABI of library {name}."));
             }
+            let source = text(target, "src_path")?;
+            source_paths.push(Path::new(source));
             targets.push(json!({"name": name, "kinds": kinds, "crate_types": crate_types,
-                               "source": text(target, "src_path")?, "required_features": target["required-features"].as_array().cloned().unwrap_or_default()}));
+                               "source": source, "required_features": target["required-features"].as_array().cloned().unwrap_or_default()}));
         }
         for dependency in list(package, "dependencies")? {
             let source = if dependency["path"].is_string() {
@@ -213,10 +222,11 @@ fn inventory(metadata: &Value) -> Result<Value, String> {
         {
             review.push("Review feature flags and target-specific configuration.".to_owned());
         }
+        let source_review = source::inspect(&source_root, source_paths);
         packages.push(json!({"name": text(package, "name")?, "version": text(package, "version")?,
                             "edition": text(package, "edition")?, "rust_version": package["rust_version"],
                             "manifest": text(package, "manifest_path")?, "targets": targets,
-                            "dependencies": dependencies, "features": features, "links": links, "review": review}));
+                            "dependencies": dependencies, "features": features, "links": links, "review": review, "source_review": source_review}));
     }
     if !members.is_empty() {
         return Err("Cargo metadata is missing workspace members".into());
@@ -224,7 +234,7 @@ fn inventory(metadata: &Value) -> Result<Value, String> {
     packages.sort_by(|left, right| left["manifest"].as_str().cmp(&right["manifest"].as_str()));
     Ok(
         json!({"schema_version": 1, "kind": "rust-migration-inventory",
-              "workspace_root": text(metadata, "workspace_root")?, "packages": packages,
+              "workspace_root": workspace, "packages": packages,
               "source_review_required": true}),
     )
 }
@@ -270,6 +280,18 @@ fn print_inventory(output: &mut impl Write, report: &Value) -> io::Result<()> {
                 dependency["requirement"].as_str().unwrap_or_default(),
                 dependency["source"].as_str().unwrap_or_default()
             )?;
+        }
+        for finding in package["source_review"]
+            .as_array()
+            .expect("source review findings")
+        {
+            let path = finding["path"].as_str().expect("source path");
+            let kind = finding["kind"].as_str().expect("source finding");
+            if let Some(line) = finding["line"].as_u64() {
+                writeln!(output, "  {path}:{line}: {kind}")?;
+            } else {
+                writeln!(output, "  {path}: {kind}")?;
+            }
         }
         for item in package["review"]
             .as_array()
