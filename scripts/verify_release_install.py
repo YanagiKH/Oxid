@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -56,15 +57,46 @@ def check_version(oxid: str, version: str, work: Path, env: dict[str, str]) -> N
         raise ValueError(f"expected Oxid {version}, found {reported.stdout!r} {reported.stderr!r}")
 
 
-def check_typed_project(oxid: str, work: Path, env: dict[str, str]) -> None:
+def prepare_typed_project(oxid: str, work: Path, env: dict[str, str]) -> tuple[Path, dict[Path, str]]:
     run([oxid, "new", "hello", "--edition=typed-preview"], work, env)
     project = work / "hello"
-    (project / "src/main.ox").write_text("fn main() -> i32 { return 6 * 7; }\n", encoding="utf-8")
-    run([oxid, "check"], project, env)
-    run([oxid, "test"], project, env)
-    executed = run([oxid, "run", "--entry-mode=result"], project, env)
+    manifest = project / "oxid.toml"
+    with manifest.open("a", encoding="utf-8") as stream:
+        stream.write('\n[dependencies]\nhelper = "helper"\n')
+    entry = project / "src/main.ox"
+    entry.write_text("use crate::helper::answer;\nfn main() -> i32 { return answer(); }\n",
+                     encoding="utf-8")
+    helper = project / "helper"
+    (helper / "src").mkdir(parents=True)
+    helper_manifest = helper / "oxid.toml"
+    helper_manifest.write_text('[project]\nname = "helper"\nedition = "typed-preview"\n'
+                               'kind = "lib"\nentry = "src/main.ox"\n', encoding="utf-8")
+    helper_source = helper / "src/main.ox"
+    helper_source.write_text("pub fn answer() -> i32 { return 6 * 7; }\n", encoding="utf-8")
+    run([oxid, "lock", "--offline"], project, env)
+    protected = [manifest, entry, project / "tests/smoke.ox",
+                 helper_manifest, helper_source, project / "oxid.lock"]
+    return project, {path: digest(path) for path in protected}
+
+
+def check_files(expected: dict[Path, str]) -> None:
+    for path, value in expected.items():
+        if digest(path) != value:
+            raise ValueError(f"existing file changed: {path}")
+
+
+def check_typed_project(oxid: str, project: Path, expected: dict[Path, str],
+                        env: dict[str, str]) -> None:
+    run([oxid, "check", "--frozen"], project, env)
+    tests = run([oxid, "test", "--frozen", "--message-format=json"], project, env)
+    results = [json.loads(line) for line in tests.stdout.splitlines()]
+    if not any(row.get("kind") == "test-result" and row.get("name") == "smoke"
+               and row.get("success") is True for row in results) or tests.stderr:
+        raise ValueError(f"unexpected test output {tests.stdout!r} {tests.stderr!r}")
+    executed = run([oxid, "run", "--entry-mode=result", "--frozen"], project, env)
     if executed.stdout != b"42\n" or executed.stderr:
         raise ValueError(f"unexpected program output {executed.stdout!r} {executed.stderr!r}")
+    check_files(expected)
 
 
 def check_legacy_project(oxid: str, project: Path, artifact: Path,
@@ -83,9 +115,7 @@ def check_legacy_project(oxid: str, project: Path, artifact: Path,
         retained.rename(project)
     if execution.stdout != b"42\n" or execution.stderr:
         raise ValueError(f"compiled program output changed: {execution.stdout!r} {execution.stderr!r}")
-    for path, value in expected.items():
-        if digest(path) != value:
-            raise ValueError(f"existing file changed: {path.name}")
+    check_files(expected)
 
 
 def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
@@ -164,7 +194,8 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
 
         run(installer, work, install_environment(archive))
         check_version(oxid, version, work, env)
-        check_typed_project(oxid, work, env)
+        typed, typed_files = prepare_typed_project(oxid, work, env)
+        check_typed_project(oxid, typed, typed_files, env)
         if previous:
             check_legacy_project(oxid, project, artifact, expected, env)
             run(installer, work, install_environment(previous_archive))
@@ -172,11 +203,17 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
             if digest(executable) != old_binary:
                 raise ValueError("rollback did not restore the previous compiler")
             check_legacy_project(oxid, project, artifact, expected, env)
+            check_files(typed_files)
+
+            run(installer, work, install_environment(archive))
+            check_version(oxid, version, work, env)
+            check_legacy_project(oxid, project, artifact, expected, env)
+            check_typed_project(oxid, typed, typed_files, env)
 
     print(f"Installed and ran Oxid {version} from {archive.name}")
     if previous:
-        print(f"Verified {previous[1]} to {version}, rejected a corrupted upgrade, and rolled back "
-              "with the existing project, compiled program and saved data intact.")
+        print(f"Verified {previous[1]} to {version}, rejected a corrupted upgrade, rolled back "
+              "and reinstalled with the projects, lockfiles, program and saved data intact.")
 
 
 def host_asset() -> str:
