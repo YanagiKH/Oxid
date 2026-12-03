@@ -524,6 +524,7 @@ mod platform {
         fn __oxid_enable_termination_notifications() -> i32;
         fn __oxid_termination_requested() -> i32;
         fn __oxid_wait_for_termination(timeout_ms: i32) -> i32;
+        fn __oxid_wait_for_stdin(timeout_ms: i32) -> i32;
     }
 
     thread_local! {
@@ -566,12 +567,24 @@ mod platform {
         ACTIVE.get() && unsafe { __oxid_wait_for_termination(timeout_ms) != 0 }
     }
 
-    pub(crate) fn wait_for_stdin(_: i32) -> bool {
-        false
+    pub(crate) fn wait_for_stdin(timeout_ms: i32) -> bool {
+        // SAFETY: The adapter only inspects this process's standard input
+        // handle and bounded timeout. It does not take the handle's ownership.
+        ACTIVE.get() && unsafe { __oxid_wait_for_stdin(timeout_ms) != 0 }
+    }
+
+    #[allow(dead_code)]
+    struct StdinWaitControl {
+        handle: usize,
+        ticks: [u64; 2],
+        timeout: i32,
+        sample: [u32; 4],
+        state_and_result: [i32; 2],
+        active: bool,
     }
 
     pub(crate) const fn stdin_wait_bytes() -> usize {
-        0
+        std::mem::size_of::<StdinWaitControl>()
     }
 
     pub(crate) const fn wait_bytes() -> usize {
