@@ -102,13 +102,39 @@ pub fn validate_prefix(input: &[u8]) -> PrefixValidation {
     let mut offset = 0;
     let length = input.len();
     while offset < length {
-        if input[offset] < 128u8 {
+        let lead = input[offset];
+        if lead < 128u8 {
             offset = offset + 1;
-        } else {
+            continue;
+        }
+        if length - offset < 4 {
             let width = scalar_width(&*input, offset);
             if width == 0 { return PrefixValidation::Invalid(offset); }
             if width < 0 { return PrefixValidation::Incomplete(offset); }
             offset = offset + width;
+            continue;
+        }
+        if lead < 194u8 || lead > 244u8 { return PrefixValidation::Invalid(offset); }
+        let second = input[offset + 1];
+        if lead <= 223u8 {
+            if (second & 192u8) != 128u8 { return PrefixValidation::Invalid(offset); }
+            offset = offset + 2;
+            continue;
+        }
+        let third = input[offset + 2];
+        let difference = (second ^ 128u8) | (third ^ 128u8);
+        if lead <= 239u8 {
+            if (difference & 192u8) != 0u8 { return PrefixValidation::Invalid(offset); }
+            if lead == 224u8 && second < 160u8 { return PrefixValidation::Invalid(offset); }
+            if lead == 237u8 && second > 159u8 { return PrefixValidation::Invalid(offset); }
+            offset = offset + 3;
+        } else {
+            let fourth = input[offset + 3];
+            let invalid = difference | (fourth ^ 128u8);
+            if (invalid & 192u8) != 0u8 { return PrefixValidation::Invalid(offset); }
+            if lead == 240u8 && second < 144u8 { return PrefixValidation::Invalid(offset); }
+            if lead == 244u8 && second > 143u8 { return PrefixValidation::Invalid(offset); }
+            offset = offset + 4;
         }
     }
     return PrefixValidation::Complete;
