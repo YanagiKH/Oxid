@@ -53,6 +53,11 @@ int32_t __oxid_bytebuf_operation(int32_t operation, void *buffer, int32_t size,
         if (status) return status;
         *(uint64_t *)result = (uint32_t)(operation == 1 ? value->length : value->capacity);
         return 0;
+    case 12: /* allocation_id */
+        status = oxid_bytebuf_validate(&execution_heap, value);
+        if (status) return status;
+        *(uint64_t *)result = value->identity;
+        return 0;
     case 3: /* try_reserve */
         status = oxid_bytebuf_reserve(&execution_heap, value, size, fuel);
         break;
