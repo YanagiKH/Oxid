@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 REPOSITORY = "YanagiKH/Oxid"
@@ -33,21 +34,26 @@ def regular_file(path: Path) -> Path:
     return path.resolve()
 
 
+def source_identity(source_ref: str | None, commit: str | None) -> tuple[str, str]:
+    if source_ref is None or re.fullmatch(r"refs/(?:heads|tags)/[^\x00-\x20\x7f]+", source_ref) is None:
+        raise ValueError("supply --source-ref as a full tag or branch ref")
+    if commit is None or re.fullmatch(r"[0-9a-fA-F]{40}", commit) is None:
+        raise ValueError("supply --commit as the complete source commit SHA")
+    return source_ref, commit.lower()
+
+
 def verification_command(archive: Path, source_ref: str | None, commit: str | None,
                          bundle: Path | None, trusted_root: Path | None) -> list[str]:
     if archive.name not in ASSETS:
         raise ValueError("choose an Oxid compiler release archive")
     archive = regular_file(archive)
-    if source_ref is None or re.fullmatch(r"refs/(?:heads|tags)/[^\x00-\x20\x7f]+", source_ref) is None:
-        raise ValueError("supply --source-ref as a full tag or branch ref")
-    if commit is None or re.fullmatch(r"[0-9a-fA-F]{40}", commit) is None:
-        raise ValueError("supply --commit as the complete source commit SHA")
+    source_ref, commit = source_identity(source_ref, commit)
     bundle = regular_file(bundle if bundle is not None else archive.with_name(archive.name + ".sigstore.json"))
     command = [
         "gh", "attestation", "verify", str(archive),
         "--hostname", "github.com", "--repo", REPOSITORY,
         "--signer-workflow", WORKFLOW,
-        "--source-ref", source_ref, "--source-digest", commit.lower(),
+        "--source-ref", source_ref, "--source-digest", commit,
         "--cert-oidc-issuer", "https://token.actions.githubusercontent.com",
         "--predicate-type", "https://slsa.dev/provenance/v1",
         "--deny-self-hosted-runners", "--bundle", str(bundle), "--format", "json",
@@ -100,7 +106,8 @@ def verify_archive(archive: Path, source_ref: str | None, commit: str | None, bu
 
 
 def verify_distribution(directory: Path, source_ref: str | None, commit: str | None,
-                        trusted_root: Path | None) -> None:
+                        trusted_root: Path | None) -> dict:
+    source_ref, commit = source_identity(source_ref, commit)
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("release distribution must be an ordinary directory")
     expected = {name + suffix for name in ASSETS for suffix in ("", ".sha256", ".sigstore.json")}
@@ -133,12 +140,42 @@ def verify_distribution(directory: Path, source_ref: str | None, commit: str | N
         if path.is_symlink() or not path.is_file() or digest_for(path) != digest:
             raise ValueError(f"release file changed during verification: {name}")
 
+    return {
+        "schema_version": 1,
+        "repository": REPOSITORY,
+        "workflow": WORKFLOW,
+        "source_ref": source_ref,
+        "source_commit": commit,
+        "archives": [
+            {
+                "name": name,
+                "sha256": checksum,
+                "checksum_file_sha256": inputs[name + ".sha256"],
+                "attestation_bundle_sha256": inputs[name + ".sigstore.json"],
+            }
+            for name, checksum in checksums.items()
+        ],
+    }
+
+
+def write_report(path: Path, report: dict) -> None:
+    with tempfile.TemporaryDirectory(prefix=".oxid-release-report-", dir=path.parent) as stage:
+        receipt = Path(stage) / "verification.json"
+        with receipt.open("x", encoding="utf-8", newline="\n") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.link(receipt, path)
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, nargs="?")
     parser.add_argument("--distribution", type=Path,
                         help="check the full set of downloaded release archives and sidecars")
+    parser.add_argument("--report", type=Path,
+                        help="write a JSON receipt for a verified distribution to a new file")
     parser.add_argument("--source-ref", default=os.environ.get("GITHUB_REF"),
                         help="full tag/branch ref; defaults to GITHUB_REF in Actions")
     parser.add_argument("--commit", default=os.environ.get("GITHUB_SHA"),
@@ -152,9 +189,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("choose one archive or --distribution DIRECTORY")
     if args.distribution is not None and args.bundle is not None:
         parser.error("--bundle applies to a single archive")
+    if args.report is not None and args.distribution is None:
+        parser.error("--report requires --distribution")
     try:
         if args.distribution is not None:
-            verify_distribution(args.distribution, args.source_ref, args.commit, args.trusted_root)
+            if (args.report is not None
+                    and args.report.parent.resolve().is_relative_to(args.distribution.resolve())):
+                raise ValueError("write the report outside the distribution directory")
+            report = verify_distribution(args.distribution, args.source_ref, args.commit, args.trusted_root)
+            if args.report is not None:
+                write_report(args.report, report)
             print(f"Verified {len(ASSETS)} release archives.")
         else:
             receipt = verify_archive(args.archive, args.source_ref, args.commit, args.bundle, args.trusted_root)
