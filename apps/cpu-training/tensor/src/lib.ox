@@ -374,6 +374,23 @@ pub fn set(value: &mut Tensor, row: i32, column: i32, number: f64) -> TensorResu
     return TensorResult::Ok(());
 }
 
+pub fn set_row_from_le_bytes(value: &mut Tensor, row: i32, bytes: &[u8]) -> TensorResult<()> {
+    if !valid(&*value) { return TensorResult::<()>::Err(Error::InvalidStorage); }
+    if row < 0 || row >= value.rows { return TensorResult::<()>::Err(Error::Bounds); }
+    let width = value.columns * 8;
+    if bytes.len() != width { return TensorResult::<()>::Err(Error::ShapeMismatch); }
+    for column in 0..value.columns {
+        let start = column * 8;
+        // An all-ones exponent identifies NaN and infinity.
+        if (bytes[start + 6] & 240u8) == 240u8 && (bytes[start + 7] & 127u8) == 127u8 {
+            return TensorResult::<()>::Err(Error::NonFinite);
+        }
+    }
+    let offset = row * width;
+    copy_bytes(&*bytes, &mut *value.data[offset..offset + width]);
+    return TensorResult::Ok(());
+}
+
 pub fn add_rows(left: &Tensor, bias: &Tensor) -> TensorResult<Tensor>{
     if !valid(&*left) || !valid(&*bias) { return TensorResult::<Tensor>:: Err(Error::InvalidStorage); }
     if bias.rows != 1 || left.columns != bias.columns { return TensorResult::<Tensor>:: Err(Error::ShapeMismatch); }
