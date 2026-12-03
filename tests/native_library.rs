@@ -99,9 +99,16 @@ fn library_command_rejects_unsupported_hosts_before_tools_and_publication() {
     assert_eq!(fixture.entries(), [std::ffi::OsString::from("input.ox")]);
 }
 
-#[cfg(any(
-    target_os = "macos",
-    all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+#[cfg(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+    )
 ))]
 const C_CLIENT: &str = r#"
 #include "oxid_library.h"
@@ -119,6 +126,141 @@ int main(int argc, char **argv) {
 "#;
 
 #[cfg(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+    )
+))]
+fn verify_static_clients(llvm: &std::path::Path, rustc: &std::ffi::OsStr) {
+    use sha2::{Digest, Sha256};
+
+    let (archive, clang, c_exe, rust_exe) = if cfg!(windows) {
+        (
+            "oxid_library.lib",
+            "clang.exe",
+            "c-client.exe",
+            "rust-client.exe",
+        )
+    } else {
+        ("liboxid_library.a", "clang", "c-client", "rust-client")
+    };
+    let successful = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{command:?}: {output:?}");
+        output
+    };
+
+    for (profile, mode, fuel) in [
+        ("dev", "pricing", "1000000"),
+        ("release", "pricing", "1000000"),
+        ("release", "fuel", "0"),
+    ] {
+        let fixture = Fixture::new(PRICING);
+        for directory in ["static-v1", "static-repeat"] {
+            successful(
+                fixture
+                    .command("crate::line_total", directory)
+                    .env("OXID_LLVM_BIN", llvm)
+                    .args(["--kind", "static", "--profile", profile, "--fuel", fuel]),
+            );
+        }
+        let directory = fixture.0.join("static-v1");
+        let archive_path = directory.join(archive);
+        let library = fs::read(&archive_path).unwrap();
+        assert!(library.starts_with(b"!<arch>\n"));
+        assert_eq!(
+            library,
+            fs::read(fixture.0.join("static-repeat").join(archive)).unwrap()
+        );
+        let mut files: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort_unstable();
+        let mut expected = [archive, "metadata.json", "oxid_library.h"];
+        expected.sort_unstable();
+        assert_eq!(files, expected);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["linkage"], "static");
+        assert_eq!(metadata["profile"], profile);
+        assert_eq!(
+            metadata["library_sha256"],
+            format!("{:x}", Sha256::digest(&library))
+        );
+        assert!(metadata.get("import_library_sha256").is_none());
+        let refused = fixture
+            .command("crate::line_total", "static-v1")
+            .env("OXID_LLVM_BIN", fixture.0.join("absent-tools"))
+            .arg("--kind=static")
+            .output()
+            .unwrap();
+        assert!(failure(refused, "E0701").contains("already exists"));
+        assert_eq!(fs::read(&archive_path).unwrap(), library);
+
+        fs::write(fixture.0.join("client.c"), C_CLIENT).unwrap();
+        let rust_source = include_str!("fixtures/native_library/client.rs").replace(
+            r#"#[link(name = "oxid_library")]"#,
+            r#"#[link(name = "oxid_library", kind = "static")]"#,
+        );
+        fs::write(fixture.0.join("client.rs"), rust_source).unwrap();
+        let mut c = Command::new(llvm.join(clang));
+        c.current_dir(&fixture.0).args(["--no-default-config"]);
+        if cfg!(windows) {
+            c.args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld"]);
+        }
+        successful(
+            c.args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                "static-v1",
+                "client.c",
+            ])
+            .arg(&archive_path)
+            .args(["-o", c_exe]),
+        );
+        successful(Command::new(rustc).current_dir(&fixture.0).args([
+            "--edition=2021",
+            "client.rs",
+            "-L",
+            "native=static-v1",
+            "-o",
+            rust_exe,
+        ]));
+        let deployed = fixture.0.join("deployed");
+        fs::create_dir(&deployed).unwrap();
+        for binary in [c_exe, rust_exe] {
+            fs::rename(fixture.0.join(binary), deployed.join(binary)).unwrap();
+        }
+        for source in ["input.ox", "client.c", "client.rs"] {
+            fs::remove_file(fixture.0.join(source)).unwrap();
+        }
+        successful(
+            Command::new(deployed.join(c_exe))
+                .current_dir(&deployed)
+                .arg(mode),
+        );
+        let rust = successful(
+            Command::new(deployed.join(rust_exe))
+                .current_dir(&deployed)
+                .arg(mode),
+        );
+        assert_eq!(
+            String::from_utf8(rust.stdout).unwrap().trim_end(),
+            "native Rust calls passed"
+        );
+    }
+}
+
+#[cfg(all(
     target_os = "macos",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
@@ -132,6 +274,7 @@ fn actual_macos_library_is_called_by_c_rust_and_python() {
     let llvm = PathBuf::from(std::env::var_os("OXID_LLVM_BIN").unwrap());
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python3".into());
+    verify_static_clients(&llvm, &rustc);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -274,6 +417,7 @@ fn actual_windows_library_is_called_by_c_rust_and_python() {
     let llvm = PathBuf::from(std::env::var_os("OXID_LLVM_BIN").unwrap());
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python".into());
+    verify_static_clients(&llvm, &rustc);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -963,6 +1107,7 @@ mod linux {
         );
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python3".into());
+        verify_static_clients(&llvm, &rustc);
         for profile in ["dev", "release"] {
             for fuel_only in [false, true] {
                 let fixture = Fixture::new(PRICING);

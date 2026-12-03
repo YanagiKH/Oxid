@@ -31,6 +31,21 @@ To export a function from a module, declare the module with `pub mod` and the
 function with `pub fn`. Pass its full path, for example
 `--export crate::pricing::line_total`.
 
+## Static libraries
+
+Use `--kind static` to link Oxid code into a C or Rust executable.
+
+```sh
+oxid --edition typed-preview library --kind static --export crate::line_total \
+  --profile release --output dist/pricing-static pricing.ox
+```
+
+LLVM's `llvm-ar` creates `liboxid_library.a` on Linux and macOS and
+`oxid_library.lib` on Windows. The same header and calling convention apply.
+Pass the archive's path to the C linker. In Rust, use
+`#[link(name = "oxid_library", kind = "static")]` and add its directory with
+`-L native=dist/pricing-static`.
+
 ## C
 
 Save as `client.c`:
