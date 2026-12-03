@@ -496,6 +496,10 @@ oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0
 oxid run --frozen
 ```
 
+To restore every locked release from the same registry, use
+`oxid registry repair-cache file:///home/me/oxid-registry --all`. Each release
+is checked against `oxid.lock` before its replacement is installed.
+
 If the file registry has moved or is unavailable, pass its HTTPS mirror to
 `repair-cache`. Use the original file registry URI from `oxid.lock`.
 

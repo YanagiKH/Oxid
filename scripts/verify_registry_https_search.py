@@ -295,6 +295,37 @@ def verify_registry_mirror(compiler, root, base, releases, authorized, requests)
     require(invoke(compiler, app, authorized, ["run", "--frozen"]).stdout == b"42\n"
             and len(requests) == before + 2, "repaired project queried the registry during frozen execution")
 
+    bridge_record = releases["/packages/bridge/1.0.0/release.toml"]
+    bridge_entry, = (folder for folder in cache.iterdir()
+                     if (folder / "release.toml").read_bytes() == bridge_record)
+    saved_bridge = root / "saved-bridge-cache"
+    bridge_entry.rename(saved_bridge)
+    source.write_bytes(damaged)
+    restore_locked = ["registry", "repair-cache", registry.as_uri(), "--all", "--from", base,
+                      *credentials]
+    before = len(requests)
+    result = invoke(compiler, app, authorized, restore_locked)
+    require(result.stdout == b"restored 2 cached releases from oxid.lock\n"
+            and source.read_bytes() == original and (app / "oxid.lock").read_bytes() == lock,
+            "bulk HTTPS repair did not restore the complete locked graph")
+    require((bridge_entry / "artifact.tar").read_bytes() == (saved_bridge / "artifact.tar").read_bytes(),
+            "bulk HTTPS repair changed the locked dependency artifact")
+    expected = {f"/packages/{entry}/{item}" for entry in ("math/1.2.0", "bridge/1.0.0")
+                for item in ("release.toml", "artifact.tar")}
+    require(len(requests) == before + 4
+            and set(requests[before:]) == {(path, "Bearer " + TOKEN) for path in expected},
+            "bulk HTTPS repair requested unexpected releases")
+    offline = {name: value for name, value in authorized.items() if name != "OXID_REGISTRY_TOKEN"}
+    require(invoke(compiler, app, offline, ["run", "--frozen"]).stdout == b"42\n"
+            and len(requests) == before + 4 and (app / "oxid.lock").read_bytes() == lock,
+            "bulk-repaired project did not run offline with its original lock")
+    unpinned = (root / "unpinned-registry").as_uri()
+    result = invoke(compiler, app, authorized,
+                    ["registry", "repair-cache", unpinned, "--all", "--from", base, *credentials],
+                    status=1)
+    require(b"no releases from this registry appear in oxid.lock" in result.stderr
+            and len(requests) == before + 4, "bulk repair queried an unpinned registry")
+
 
 def verify(compiler, root):
     environment = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
