@@ -6,9 +6,18 @@ use crate::{project_lock, project_package as package};
 use std::{fs, io, path::Path};
 
 pub(super) fn command(args: &[String]) -> Result<String, String> {
-    let usage = "use oxid registry repair-cache FILE_URI PACKAGE VERSION [--from HTTPS_BASE [--token-env NAME]]";
-    let [_, _, source, library, release, flags @ ..] = args else {
+    let usage = "use oxid registry repair-cache FILE_URI PACKAGE VERSION or FILE_URI --all [--from HTTPS_BASE [--token-env NAME]]";
+    let [_, _, source, selection @ ..] = args else {
         return Err(usage.into());
+    };
+    let (release, flags) = match selection {
+        [flag, flags @ ..] if flag == "--all" => (None, flags),
+        [library, release, flags @ ..] => {
+            name(library)?;
+            version(release)?;
+            (Some((library.as_str(), release.as_str())), flags)
+        }
+        _ => return Err(usage.into()),
     };
     let remote = match flags {
         [] => None,
@@ -18,19 +27,45 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
         }
         _ => return Err(usage.into()),
     };
-    name(library)?;
-    version(release)?;
     let owner = crate::project_cli::registry_cache_owner()?;
     let mut budget = Budget::new()?;
     let source = budget.normalized_uri(source)?;
     let lock = project_lock::registry_trust(&owner, &mut budget)?
         .ok_or("repair-cache requires an existing oxid.lock")?;
-    let pin = lock
-        .registry_pin(&source, library, release)
-        .ok_or("the requested registry release is absent from oxid.lock")?;
+    if let Some((library, release)) = release {
+        let pin = lock
+            .registry_pin(&source, library, release)
+            .ok_or("the requested registry release is absent from oxid.lock")?;
+        restore(&owner, pin, remote, &mut budget)?;
+        return Ok(format!(
+            "restored cached {library} {release} from oxid.lock\n"
+        ));
+    }
 
-    let parent = budget.join(&owner, ".oxid/registry")?;
-    let identity = budget.identity(&source, library, release)?;
+    let mut count = 0;
+    for pin in lock.registry_pins().filter(|pin| pin.source == source) {
+        restore(&owner, pin, remote, &mut budget).map_err(|error| {
+            format!(
+                "cannot restore {} {}: {error} ({count} releases restored)",
+                pin.name, pin.version
+            )
+        })?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err("no releases from this registry appear in oxid.lock".into());
+    }
+    Ok(format!("restored {count} cached releases from oxid.lock\n"))
+}
+
+fn restore(
+    owner: &Path,
+    pin: &Pin,
+    remote: Option<(&str, Option<&str>)>,
+    budget: &mut Budget,
+) -> Result<(), String> {
+    let parent = budget.join(owner, ".oxid/registry")?;
+    let identity = budget.identity(&pin.source, &pin.name, &pin.version)?;
     let destination = budget.join(&parent, &identity)?;
     let previous = match fs::symlink_metadata(&destination) {
         Ok(metadata) => {
@@ -42,8 +77,8 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
     };
 
     let (raw, archive, info) = if let Some((base, token_env)) = remote {
-        ordinary(&owner, false)?;
-        let incoming = private_stage(&owner, &mut budget)?;
+        ordinary(owner, false)?;
+        let incoming = private_stage(owner, budget)?;
         RemoteRelease {
             base,
             token_env,
@@ -52,12 +87,12 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
             hash: &pin.artifact,
             bytes: Some(pin.bytes),
         }
-        .fetch(&incoming.path, &mut budget)?
+        .fetch(&incoming.path, budget)?
     } else {
-        local_release(pin, &mut budget)?
+        local_release(pin, budget)?
     };
-    prepare_cache(&owner, &parent, &mut budget)?;
-    let mut stage = stage_cache(&parent, &archive, &info, &raw, &mut budget)?;
+    prepare_cache(owner, &parent, budget)?;
+    let mut stage = stage_cache(&parent, &archive, &info, &raw, budget)?;
     if let Some(previous) = previous {
         exchange_cache(&stage.path, &destination, &previous)?;
     } else {
@@ -69,9 +104,7 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
         .map_err(|error| {
             format!("cache was repaired but its directory could not be synced: {error}")
         })?;
-    Ok(format!(
-        "restored cached {library} {release} from oxid.lock\n"
-    ))
+    Ok(())
 }
 
 fn local_release(
