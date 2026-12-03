@@ -30,6 +30,21 @@ WORKLOADS = {
 }
 
 
+# The two streaming implementations read 4 KiB windows. Output from a
+# completed window survives a later error, while an invalid window is not sent.
+UTF8_CONTROLS = {
+    "empty": (b"", 0, b""),
+    "split-scalar": (b"A" * 4095 + "🦀\r\n".encode(), 0, b"A" * 4095 + "🦀\n".encode()),
+    "split-crlf": (b"A" * 4095 + b"\r\nB", 0, b"A" * 4095 + b"\nB"),
+    "incomplete-scalar": (b"valid\r\n\xe2\x82", 65, b"valid\n"),
+    "overlong-scalar": (b"valid\r\n\xc0\x80", 65, b""),
+    "encoded-surrogate": (b"\xed\xa0\x80", 65, b""),
+    "above-unicode-range": (b"\xf4\x90\x80\x80", 65, b""),
+    "invalid-after-completed-window": (b"A" * 4095 + b"\r\nvalid\xff", 65, b"A" * 4095 + b"\n"),
+    "invalid-continuation-across-window": (b"A" * 4095 + b"\xe2x", 65, b"A" * 4095),
+}
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -127,6 +142,48 @@ def measure_rss(timer: Path, command: list, work: Path, source: Path) -> int:
     return rss_bytes(result.stderr, system)
 
 
+def require_outcome(name: str, implementation: str, result: subprocess.CompletedProcess,
+                    status: int, output: bytes) -> None:
+    if result.returncode != status or result.stdout != output or result.stderr:
+        raise RuntimeError(
+            f"{implementation} failed {name}: exit {result.returncode} (expected {status}), "
+            f"stdout SHA-256 {hashlib.sha256(result.stdout).hexdigest()} "
+            f"(expected {hashlib.sha256(output).hexdigest()}), stderr {result.stderr[:128]!r}"
+        )
+
+
+def verify_semantics(work: Path, commands: dict) -> dict:
+    results = {}
+    source = work / "stream-control.bin"
+    for name, (payload, status, output) in UTF8_CONTROLS.items():
+        source.write_bytes(payload)
+        for implementation, command in commands.items():
+            with source.open("rb") as stdin:
+                result = subprocess.run(command, cwd=work, env={}, stdin=stdin,
+                                        capture_output=True, timeout=10)
+            require_outcome(name, implementation, result, status, output)
+        results[name] = {
+            "input_sha256": hashlib.sha256(payload).hexdigest(),
+            "exit_status": status,
+            "output_sha256": hashlib.sha256(output).hexdigest(),
+        }
+
+    for implementation, command in commands.items():
+        with open(os.devnull, "wb") as unreadable:
+            result = subprocess.run(command, cwd=work, env={}, stdin=unreadable,
+                                    capture_output=True, timeout=10)
+        require_outcome("unreadable-input", implementation, result, 74, b"")
+        with open(os.devnull, "rb") as unwritable:
+            result = subprocess.run(command, cwd=work, env={}, input=b"valid\r\n",
+                                    stdout=unwritable, stderr=subprocess.PIPE, timeout=10)
+        if result.returncode != 74 or result.stderr:
+            raise RuntimeError(f"{implementation} failed unwritable-output: "
+                               f"exit {result.returncode}, stderr {result.stderr[:128]!r}")
+    results["unreadable-input"] = {"exit_status": 74}
+    results["unwritable-output"] = {"exit_status": 74}
+    return results
+
+
 def compare(work: Path, commands: dict, runs: int, timer: Path) -> dict:
     reports = {}
     source, capture = work / "input.bin", work / "output.bin"
@@ -200,6 +257,7 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="oxid-utf8-benchmark-") as directory:
             work = Path(directory)
             commands, report = prepare(work, args.oxid.resolve(strict=True), args.rustc.absolute(), env)
+            report["stream_conformance"] = verify_semantics(work, commands)
             report["workloads"] = compare(work, commands, args.runs, timer)
             report["rss_timer"] = {"path": str(timer), "sha256": digest(timer),
                                    "samples_per_workload": RSS_SAMPLES}

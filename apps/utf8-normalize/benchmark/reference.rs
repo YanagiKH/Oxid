@@ -1,4 +1,6 @@
+use std::fs::File;
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::process::ExitCode;
 
 fn normalize(input: &mut impl Read, output: &mut impl Write) -> u8 {
@@ -42,11 +44,13 @@ fn normalize(input: &mut impl Read, output: &mut impl Write) -> u8 {
 }
 
 fn main() -> ExitCode {
-    let mut stdin = io::stdin().lock();
-    let mut stdout = io::stdout().lock();
-    let mut status = normalize(&mut stdin, &mut stdout);
-    if stdout.flush().is_err() && status == 0 {
-        status = 74;
-    }
-    ExitCode::from(status)
+    // File preserves descriptor errors that Rust's standard streams treat as EOF
+    // or discarded output.
+    let (Ok(input), Ok(output)) = (
+        io::stdin().as_fd().try_clone_to_owned(),
+        io::stdout().as_fd().try_clone_to_owned(),
+    ) else {
+        return ExitCode::from(74);
+    };
+    ExitCode::from(normalize(&mut File::from(input), &mut File::from(output)))
 }
