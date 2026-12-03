@@ -136,6 +136,73 @@ fn broadcasts() -> i32 {
     }
 }
 
+fn axis_values(matrix: &Tensor, axis: i32, rows: i32, columns: i32, expected: &[f64]) -> bool {
+    let reduced = crate::tensor::sum_axis(&*matrix, axis);
+    match reduced {
+        TensorResult::Ok(value) => {
+            return crate::tensor::row_count(&value) == rows && crate::tensor::column_count(&value) == columns && same_values(&value, &*expected);
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn axis_gradient(graph: &mut Graph, input: &Variable, axis: i32, seed: &Tensor, values: &[f64], gradient: &[f64]) -> bool {
+    let reduced = crate::tensor::graph::sum_axis(&mut *graph, &*input, axis);
+    match reduced {
+        TensorResult::Ok(root) => {
+            let output = crate::tensor::graph::values(&*graph, &root);
+            match output { TensorResult::Ok(value) => { if !same_values(&value, &*values) { return false; } }, TensorResult::Err(error) => { return false; } }
+            let result = backward_with(&mut *graph, &root, &*seed);
+            match result { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return false; } }
+            let observed = crate::tensor::graph::gradient(&*graph, &*input);
+            match observed { TensorResult::Ok(value) => { return same_values(&value, &*gradient); }, TensorResult::Err(error) => { return false; } }
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn axis_gradients(matrix: &Tensor, first_seed: &Tensor, second_seed: &Tensor) -> bool {
+    let mut graph = crate::tensor::graph::create();
+    let made = crate::tensor::graph::input(&mut graph, &*matrix);
+    match made {
+        TensorResult::Ok(input) => {
+            let count = crate::tensor::graph::count(&graph);
+            let invalid = crate::tensor::graph::sum_axis(&mut graph, &input, 2);
+            match invalid { TensorResult::Ok(node) => { return false; }, TensorResult::Err(error) => {} }
+            if crate::tensor::graph::count(&graph) != count { return false; }
+            let first = [5.0, 7.0, 9.0]; let first_gradient = [2.0, -3.0, 4.0, 2.0, -3.0, 4.0];
+            let second = [6.0, 15.0]; let second_gradient = [1.0, 1.0, 1.0, -2.0, -2.0, -2.0];
+            if !axis_values(&*matrix, 0, 1, 3, &first) || !axis_values(&*matrix, 1, 2, 1, &second) { return false; }
+            if !axis_gradient(&mut graph, &input, 0, &*first_seed, &first, &first_gradient) { return false; }
+            return axis_gradient(&mut graph, &input, 1, &*second_seed, &second, &second_gradient);
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn axis_cases(matrix: &Tensor) -> i32 {
+    let first = [2.0, -3.0, 4.0]; let second = [1.0, -2.0];
+    let made = crate::tensor::from_slice(1, 3, &first);
+    match made {
+        TensorResult::Ok(first_seed) => {
+            let other = crate::tensor::from_slice(2, 1, &second);
+            match other { TensorResult::Ok(second_seed) => { if axis_gradients(&*matrix, &first_seed, &second_seed) { return 0; } return 52; }, TensorResult::Err(error) => { return 53; } }
+        },
+        TensorResult::Err(error) => { return 54; },
+    }
+}
+
+fn axis_sums() -> i32 {
+    let empty = crate::tensor::filled(0, 3, 0.0);
+    match empty {
+        TensorResult::Ok(matrix) => { let zeros = [0.0, 0.0, 0.0]; if !axis_values(&matrix, 0, 1, 3, &zeros) { return 56; } },
+        TensorResult::Err(error) => { return 57; },
+    }
+    let numbers = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let made = crate::tensor::from_slice(2, 3, &numbers);
+    match made { TensorResult::Ok(matrix) => { return axis_cases(&matrix); }, TensorResult::Err(error) => { return 55; } }
+}
+
 fn repeat_backward(tape: &mut crate::tensor::graph::Graph, variable: &crate::tensor::graph::Variable, root: &crate::tensor::graph::Variable) -> i32 {
     for iteration in 0..2 {
         let result = crate::tensor::graph::backward(&mut *tape, &*root);
@@ -300,6 +367,7 @@ fn main() -> i32 {
     let first = matrices(); if first != 0 { return first; }
     let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
     let expanded = broadcasts(); if expanded != 0 { return expanded; }
+    let reduced = axis_sums(); if reduced != 0 { return reduced; }
     let second = gradients(); if second != 0 { return second; }
     let seeded = vector_seed(); if seeded != 0 { return seeded; }
     return allocation_rollback();

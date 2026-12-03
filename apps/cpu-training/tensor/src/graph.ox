@@ -315,6 +315,42 @@ fn reduction_kernel(arena: &mut [u8], a: i32, output_start: i32, elements: i32) 
     return;
 }
 
+pub fn sum_axis(graph: &mut Graph, source: &Variable, axis: i32) -> TensorResult<Variable> {
+    if axis < 0 || axis > 1 { return TensorResult::<Variable>::Err(Error::Bounds); }
+    if !live(&*graph, &*source) { return TensorResult::<Variable>::Err(Error::InvalidNode); }
+    let source_index = source.index;
+    let rows = meta(&*graph, source_index, 3);
+    let columns = meta(&*graph, source_index, 4);
+    let mut output_rows = rows;
+    let mut output_columns = columns;
+    if axis == 0 { output_rows = 1; } else { output_columns = 1; }
+    let added = append(&mut *graph, 9 + axis, source_index, 0, output_rows, output_columns);
+    match added {
+        TensorResult::Ok(variable) => {
+            let input_start = meta(&*graph, source_index, 5);
+            let output_start = meta(&*graph, variable.index, 5);
+            axis_sum_kernel(&mut *graph.arena, input_start, output_start, rows, columns, axis);
+            return TensorResult::Ok(variable);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+    }
+}
+
+fn axis_sum_kernel(arena: &mut [u8], source_start: i32, output: i32, rows: i32, columns: i32, axis: i32) -> () {
+    if axis == 0 {
+        for column in 0..columns {
+            let total = crate::sum_strided(&*arena, source_start + column, columns, rows);
+            crate::codec::store(&mut *arena, output + column, total);
+        }
+    } else {
+        for row in 0..rows {
+            let total = crate::sum_strided(&*arena, source_start + row * columns, 1, columns);
+            crate::codec::store(&mut *arena, output + row, total);
+        }
+    }
+    return;
+}
+
 fn flag(flags: &[u8], index: i32) -> bool { return flags[index - 1] != 0u8; }
 
 fn reachable(nodes: &[u8], flags: &mut [u8], root: i32) -> () {
@@ -410,6 +446,10 @@ fn differentiate(graph: &mut Graph, flags: &[u8]) -> () {
         let output_gradient = meta(&*graph, index, 6);
         let rows = meta(&*graph, left, 3);
         let columns = meta(&*graph, left, 4);
+        if operation == 9 || operation == 10 {
+            axis_sum_backward(&mut *graph.arena, da, output_gradient, rows, columns, operation - 9);
+            continue;
+        }
         if operation == 3 {
             rectifier_backward(&mut *graph.arena, a, da, output_gradient, rows * columns);
         } else {
@@ -449,6 +489,19 @@ fn rectifier_backward(arena: &mut [u8], a: i32, da: i32, output_gradient: i32, e
 fn reduction_backward(arena: &mut [u8], da: i32, output_gradient: i32, elements: i32) -> () {
     let upstream = crate::codec::load(&*arena, output_gradient) / elements.to_f64();
     for element in 0..elements { accumulate(&mut *arena, da + element, upstream); }
+    return;
+}
+
+fn axis_sum_backward(arena: &mut [u8], gradient_start: i32, output: i32, rows: i32, columns: i32, axis: i32) -> () {
+    if rows == 0 || columns == 0 { return; }
+    for row in 0..rows {
+        for column in 0..columns {
+            let mut seed_index = row;
+            if axis == 0 { seed_index = column; }
+            let upstream = crate::codec::load(&*arena, output + seed_index);
+            accumulate(&mut *arena, gradient_start + row * columns + column, upstream);
+        }
+    }
     return;
 }
 
