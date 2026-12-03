@@ -110,20 +110,7 @@ fn library_command_rejects_unsupported_hosts_before_tools_and_publication() {
         all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
     )
 ))]
-const C_CLIENT: &str = r#"
-#include "oxid_library.h"
-#include <string.h>
-int main(int argc, char **argv) {
-    int fuel_only = argc == 2 && !strcmp(argv[1], "fuel");
-    int32_t result = -100;
-    if (oxid_library_abi_version() != 1) return 1;
-    if (oxid_library_call_v1(1250, 3, 2, &result) != (fuel_only ? 3 : 0)) return 2;
-    if (result != (fuel_only ? -100 : 1875)) return 3;
-    if (oxid_library_call_v1(1, 1, 0, &result) != (fuel_only ? 3 : 2)) return 4;
-    if (result != (fuel_only ? -100 : 1875)) return 5;
-    return oxid_library_call_v1(1, 1, 1, 0) == 4 ? 0 : 6;
-}
-"#;
+const C_CLIENT: &str = include_str!("fixtures/native_library/client.c");
 
 #[cfg(all(
     target_pointer_width = "64",
@@ -213,6 +200,8 @@ fn verify_static_clients(llvm: &std::path::Path, rustc: &std::ffi::OsStr) {
         c.current_dir(&fixture.0).args(["--no-default-config"]);
         if cfg!(windows) {
             c.args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld"]);
+        } else if cfg!(target_os = "linux") {
+            c.arg("-pthread");
         }
         successful(
             c.args([
