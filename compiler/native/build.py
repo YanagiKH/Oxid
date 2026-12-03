@@ -174,6 +174,8 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             command.append("-DOXID_SCALAR_HEAP")
             if b"\n@__oxid_record_vector_schemas = " in module:
                 command.append("-DOXID_RECORD_VECTOR_SCHEMAS")
+            if b"\ndeclare i64 @__oxid_scalar_environment_bytes(ptr, i32, ptr, i32)\n" in module:
+                command.append("-DOXID_SCALAR_ENVIRONMENT")
         command.extend([str(module_path), str(runtime), "-o", str(binary)])
         linked = invoke(command, timeout, staging, environment=linker_environment)
         if evidence is not None:

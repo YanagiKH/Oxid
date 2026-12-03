@@ -1602,6 +1602,25 @@ pub fn argument_bytes(c: &mut Compiler, index: Value, view: Value) -> Value {
     return insert_field(&mut *c, copied, payload, 2);
 }
 
+pub fn environment_bytes(c: &mut Compiler, name: Value, output: Value) -> Value {
+    let prefix = b"  %v";
+    let invocation = b" = call i64 @__oxid_scalar_environment_bytes(ptr ";
+    let pointer = b", ptr ";
+    let size = b", i32 ";
+    let end = b")\n";
+    let name_pointer = extract_field(&mut *c, name, 0, 0);
+    let name_length = extract_field(&mut *c, name, 1, 1);
+    let output_pointer = extract_field(&mut *c, output, 0, 0);
+    let output_length = extract_field(&mut *c, output, 1, 1);
+    let pair = fresh(&mut *c);
+    append(&mut *c, 2, &prefix); number(&mut *c, 2, pair); append(&mut *c, 2, &invocation);
+    operand(&mut *c, 2, name_pointer); append(&mut *c, 2, &size); operand(&mut *c, 2, name_length);
+    append(&mut *c, 2, &pointer); operand(&mut *c, 2, output_pointer);
+    append(&mut *c, 2, &size); operand(&mut *c, 2, output_length); append(&mut *c, 2, &end);
+    let status = c.read_status;
+    return binary_status(&mut *c, pair, status, true);
+}
+
 pub fn file_open(c: &mut Compiler, operation: i32, path: Value) -> Value {
     let prefix = b"  %v";
     let invocation = b" = call i32 @__oxid_scalar_file_open(i32 ";
@@ -1688,14 +1707,22 @@ fn preamble_scalar_printing(c: &mut Compiler) -> () {
     append(&mut *c, 0, &print_long); append(&mut *c, 0, &print_character);
     return;
 }
+fn preamble_process_io(c: &mut Compiler) -> () {
+    if c.process_entry { process_preamble(&mut *c); }
+    if c.uses_argument_count { argument_preamble(&mut *c); }
+    if c.uses_argument_bytes { argument_bytes_preamble(&mut *c); }
+    if c.uses_environment {
+        let environment = b"declare i64 @__oxid_scalar_environment_bytes(ptr, i32, ptr, i32)\n";
+        append(&mut *c, 0, &environment);
+    }
+    if c.uses_binary_io { binary_io_preamble(&mut *c); }
+    return;
+}
 fn preamble_resources(c: &mut Compiler) -> () {
     let depth_error = b"@depth_error_text = private constant [26 x i8] c\"call depth limit exceeded\\0A\"\n";
     let int_error = b"@int_conversion = private constant [28 x i8] c\"i32 conversion out of range\\0A\"\n";
     preamble_text_0_0(&mut *c);
-    if c.process_entry { process_preamble(&mut *c); }
-    if c.uses_argument_count { argument_preamble(&mut *c); }
-    if c.uses_argument_bytes { argument_bytes_preamble(&mut *c); }
-    if c.uses_binary_io { binary_io_preamble(&mut *c); }
+    preamble_process_io(&mut *c);
     if c.uses_time { time_preamble(&mut *c); }
     if c.uses_termination {
         termination_scope_preamble(&mut *c);

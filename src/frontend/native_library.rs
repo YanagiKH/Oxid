@@ -117,16 +117,19 @@ fn invalid(message: impl Into<String>, json: bool) -> Route {
     }
 }
 
-pub(super) fn export_name(value: &str) -> Option<&str> {
-    let name = value.strip_prefix("crate::")?;
-    let mut bytes = name.bytes();
-    if name.len() > 64
-        || !matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
-        || !bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
-        return None;
+pub(super) fn export_path(value: &str) -> Option<(&str, &str)> {
+    let path = value.strip_prefix("crate::")?;
+    for (index, name) in path.split("::").enumerate() {
+        let mut bytes = name.bytes();
+        if index + 2 > super::parser::MAX_PATH_SEGMENTS
+            || name.len() > 64
+            || !matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+            || !bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return None;
+        }
     }
-    Some(name)
+    Some(path.rsplit_once("::").unwrap_or(("", path)))
 }
 
 pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]) -> Route {
@@ -212,7 +215,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     };
     let Some(export) = export else {
         return invalid(
-            "typed-preview library requires --export crate::<identifier>",
+            "typed-preview library requires --export crate::<function path>",
             json,
         );
     };
@@ -223,8 +226,11 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
             json,
         );
     }
-    if export_name(&export).is_none() {
-        return invalid("library export requires exactly crate::<ASCII identifier>, at most 64 identifier bytes", json);
+    if export_path(&export).is_none() {
+        return invalid(
+            "library export requires a crate:: path of ASCII identifiers, at most 64 bytes each",
+            json,
+        );
     }
     if backend.as_deref().is_some_and(|v| v != "llvm") {
         return invalid("library supports only --backend llvm", json);
@@ -359,7 +365,7 @@ mod tests {
                 "typed-preview",
                 "library",
                 "--export",
-                "crate::a::b",
+                "crate::a::::b",
                 "--output",
                 "new",
                 "entry.ox",

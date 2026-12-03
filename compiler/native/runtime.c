@@ -70,6 +70,22 @@ static _Noreturn void invalid_heap_resource(int32_t status) {
     __oxid_overflow(message, sizeof(message) - 1);
 }
 
+#ifdef OXID_SCALAR_ENVIRONMENT
+#define OXID_READ_ENVIRONMENT
+#include "../../native/experimental_arguments.c"
+#undef OXID_READ_ENVIRONMENT
+
+uint64_t __oxid_scalar_environment_bytes(const uint8_t *name, int32_t name_length,
+    uint8_t *output, int32_t output_length) {
+    oxid_binary_result result = {0};
+    uint64_t budget = 0;
+    int32_t status = __oxid_environment_bytes_hosted(name, name_length, output,
+        output_length, &budget, &result, 0);
+    if (status != 0) invalid_heap_resource(status);
+    return ((uint64_t)(uint32_t)result.value << 32) | (uint32_t)result.tag;
+}
+#endif
+
 int32_t __oxid_scalar_bytebuf_operation(int32_t operation, oxid_bytebuf *buffer,
     int32_t size, int32_t fill, const uint8_t *source, int32_t length) {
     union { uint64_t wide; int32_t tag; } result;

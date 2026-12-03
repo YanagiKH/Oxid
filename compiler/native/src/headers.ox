@@ -16,6 +16,7 @@ use crate::model::function;
 use crate::model::function_binding;
 use crate::model::argument_count_binding;
 use crate::model::argument_bytes_binding;
+use crate::model::environment_binding;
 use crate::model::argument_status_binding;
 use crate::model::monotonic_millis_binding;
 use crate::model::unix_millis_binding;
@@ -40,6 +41,7 @@ use crate::model::file_owner_binding;
 use crate::model::file_open_result_binding;
 use crate::model::file_status_binding;
 use crate::model::file_open_read_binding;
+use crate::model::file_open_regular_read_binding;
 use crate::model::file_read_binding;
 use crate::model::file_close_binding;
 use crate::model::file_create_binding;
@@ -388,6 +390,7 @@ fn file_import(c: &mut Compiler, item: Token) -> i32 {
     let open_result = b"OpenResult";
     let file_status = b"FileStatus";
     let open_read = b"open_read";
+    let regular_read = b"open_regular_read";
     let read_some = b"read_some";
     let close = b"close";
     let create = b"create";
@@ -399,6 +402,7 @@ fn file_import(c: &mut Compiler, item: Token) -> i32 {
     if word(&*c.source, item.start, item.end, &open_result) { return file_open_result_binding(); }
     if word(&*c.source, item.start, item.end, &file_status) { return file_status_binding(); }
     if word(&*c.source, item.start, item.end, &open_read) { return file_open_read_binding(); }
+    if word(&*c.source, item.start, item.end, &regular_read) { return file_open_regular_read_binding(); }
     if word(&*c.source, item.start, item.end, &read_some) { return file_read_binding(); }
     if word(&*c.source, item.start, item.end, &close) { return file_close_binding(); }
     if word(&*c.source, item.start, item.end, &create) { return file_create_binding(); }
@@ -507,9 +511,11 @@ fn standard_import(c: &mut Compiler) -> i32 {
         let count_name = b"arg_count";
         let bytes_name = b"arg_bytes";
         let status_name = b"ArgStatus";
+        let variable_name = b"read_variable";
         if word(&*c.source, item.start, item.end, &count_name) { return argument_count_binding(); }
         if word(&*c.source, item.start, item.end, &bytes_name) { return argument_bytes_binding(); }
         if word(&*c.source, item.start, item.end, &status_name) { return argument_status_binding(); }
+        if word(&*c.source, item.start, item.end, &variable_name) { return environment_binding(); }
     }
     fail(&mut *c); return -1;
 }
@@ -636,7 +642,8 @@ fn register_standard_types(c: &mut Compiler) -> () {
     for index in 0..len(&*c.imports) {
         let row = c.imports[index];
         let binding = row.path_start;
-        read = read || binding == read_some_binding() || binding == read_status_binding() || binding == file_read_binding();
+        read = read || binding == read_some_binding() || binding == read_status_binding()
+            || binding == file_read_binding() || binding == environment_binding();
         write = write || binding == write_some_binding() || binding == write_stderr_binding()
             || binding == write_status_binding() || binding == file_write_binding();
         arguments = arguments || binding == argument_bytes_binding() || binding == argument_status_binding();
@@ -747,6 +754,10 @@ fn resolve_imports(c: &mut Compiler) -> () {
         if target == argument_bytes_binding() {
             c.uses_argument_count = true;
             c.uses_argument_bytes = true;
+        }
+        if target == environment_binding() {
+            if !c.process_entry { fail(&mut *c); return; }
+            c.uses_environment = true;
         }
         if is_binary_io_binding(target) {
             if !c.process_entry { fail(&mut *c); return; }

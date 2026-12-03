@@ -21,6 +21,7 @@ RUNTIME_FILES = (
     "native/typed_preview.c", "native/typed_character.c", "native/typed_bytebuf.c", "native/typed_termination.c",
     "native/typed_vector.c", "native/experimental_bytebuf.c", "native/experimental_bytebuf.h",
     "native/experimental_vector.c", "native/experimental_vector.h", "native/experimental_files.c",
+    "native/experimental_arguments.c",
 )
 ELF_TARGETS = {62: "x86_64-unknown-linux-gnu", 183: "aarch64-unknown-linux-gnu"}
 MACHO_TARGETS = {0x1000007: "x86_64-apple-macosx11.0.0", 0x100000C: "arm64-apple-macosx11.0.0"}
