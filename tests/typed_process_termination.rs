@@ -28,7 +28,10 @@ const WINDOWS_CONSOLE_SUPPORTED: bool = cfg!(all(
 ));
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 const CLOCK_SUPPORTED: bool = SUPPORTED || cfg!(all(windows, target_arch = "x86_64"));
-#[cfg(unix)]
+#[cfg(any(
+    unix,
+    all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+))]
 const STDIN_WAIT_SOURCE: &str = r#"
 use std::process::enable_termination_notifications;
 use std::process::termination_requested;
@@ -798,7 +801,14 @@ fn main() -> i32 {
         "process",
         "bounded",
     );
-    let run = |command: &mut Command| {
+    #[derive(Clone, Copy)]
+    enum Input {
+        Interrupt,
+        Byte,
+        End,
+    }
+    let run = |command: &mut Command, input: Input, expected: i32| {
+        command.stdin(Stdio::piped());
         let mut guard = ChildGuard(Some(
             command.creation_flags(NEW_PROCESS_GROUP).spawn().unwrap(),
         ));
@@ -818,14 +828,20 @@ fn main() -> i32 {
             *b"R"
         );
         reader.join().unwrap();
-        // SAFETY: the guarded child is the leader of a new process group in
-        // this helper's console. The event is confined to that group.
-        assert_ne!(
-            unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) },
-            0,
-            "{}",
-            std::io::Error::last_os_error()
-        );
+        match input {
+            Input::Interrupt => {
+                // SAFETY: The fresh child leads a new process group in this
+                // test console. The event is confined to that process group.
+                assert_ne!(
+                    unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) },
+                    0,
+                    "{}",
+                    std::io::Error::last_os_error()
+                );
+            }
+            Input::Byte => child.stdin.as_mut().unwrap().write_all(b"G").unwrap(),
+            Input::End => drop(child.stdin.take()),
+        }
         let deadline = Instant::now() + Duration::from_secs(8);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -833,7 +849,7 @@ fn main() -> i32 {
             }
             assert!(
                 Instant::now() < deadline,
-                "console notification did not wake the child"
+                "standard input or notification did not wake the child"
             );
             std::thread::sleep(Duration::from_millis(5));
         };
@@ -844,12 +860,12 @@ fn main() -> i32 {
             .unwrap()
             .read_to_string(&mut stderr)
             .unwrap();
-        assert_eq!(status.code(), Some(42), "{stderr}");
+        assert_eq!(status.code(), Some(expected), "{stderr}");
         assert!(stderr.is_empty(), "{stderr}");
         drop(guard.0.take());
     };
 
-    run(&mut fixture.command(&["run"]));
+    run(&mut fixture.command(&["run"]), Input::Interrupt, 42);
     let llvm = std::env::var_os("OXID_TEST_LLVM_BIN").expect("OXID_TEST_LLVM_BIN is required");
     let deployment = Fixture::fresh("console-deployment");
     let mut binaries = Vec::new();
@@ -866,20 +882,99 @@ fn main() -> i32 {
     }
     drop(fixture);
     for binary in binaries {
-        run(Command::new(binary)
-            .current_dir(&deployment.0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()));
+        run(
+            Command::new(binary)
+                .current_dir(&deployment.0)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            Input::Interrupt,
+            42,
+        );
     }
-    let unsupported = Fixture::with_entry(
-        "use std::process::wait_for_stdin; fn main() -> i32 { if wait_for_stdin(0) { return 1; } return 0; }",
-        "process", "bounded",
+
+    let waiting = Fixture::with_entry(STDIN_WAIT_SOURCE, "process", "bounded");
+    let cases = [(Input::Byte, 42), (Input::End, 43), (Input::Interrupt, 44)];
+    for (input, expected) in cases {
+        run(&mut waiting.command(&["run"]), input, expected);
+    }
+    let redirected = Fixture::fresh("stdin-deployment");
+    let mut executables = Vec::new();
+    for profile in ["dev", "release"] {
+        let result = waiting
+            .command(&["build", "--profile", profile])
+            .env("OXID_LLVM_BIN", &llvm)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{profile}: {result:?}");
+        let executable = redirected.0.join(format!("wait-{profile}.exe"));
+        fs::copy(waiting.0.join(".oxid/bin/worker.exe"), &executable).unwrap();
+        executables.push(executable);
+    }
+    drop(waiting);
+    for executable in executables {
+        for (input, expected) in cases {
+            run(
+                Command::new(&executable)
+                    .current_dir(&redirected.0)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped()),
+                input,
+                expected,
+            );
+        }
+    }
+
+    let regular = Fixture::with_entry(
+        r#"
+use std::process::enable_termination_notifications;
+use std::process::wait_for_stdin;
+use std::io::ReadSomeStatus;
+use std::io::read_some;
+fn main() -> i32 {
+    if wait_for_stdin(0) || !enable_termination_notifications() || !wait_for_stdin(0) {
+        return 81;
+    }
+    let mut byte = b".";
+    let received = read_some(&mut byte);
+    match received {
+        ReadSomeStatus::Data(count) => {
+            if count == 1 && byte[0] == 71u8 && wait_for_stdin(0) { return 42; }
+            return 82;
+        },
+        ReadSomeStatus::Eof => { return 43; },
+        ReadSomeStatus::Error(code) => { return 83; },
+    }
+}
+"#,
+        "process",
+        "bounded",
     );
-    let result = unsupported.command(&["run"]).output().unwrap();
-    assert!(!result.status.success() && result.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&result.stderr)
-        .contains("standard input readiness requires Linux or macOS"));
+    let run_file = |command: &mut Command| {
+        let path = redirected.0.join("stdin.txt");
+        for (contents, expected) in [(b"G".as_slice(), 42), (b"".as_slice(), 43)] {
+            fs::write(&path, contents).unwrap();
+            let result = command
+                .stdin(fs::File::open(&path).unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(expected), "{result:?}");
+            assert!(
+                result.stdout.is_empty() && result.stderr.is_empty(),
+                "{result:?}"
+            );
+        }
+    };
+    run_file(&mut regular.command(&["run"]));
+    let built = regular
+        .command(&["build", "--profile", "release"])
+        .env("OXID_LLVM_BIN", &llvm)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let executable = redirected.0.join("wait-file.exe");
+    fs::copy(regular.0.join(".oxid/bin/worker.exe"), &executable).unwrap();
+    drop(regular);
+    run_file(Command::new(executable).current_dir(&redirected.0));
 }
 
 #[test]

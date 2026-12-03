@@ -4551,7 +4551,7 @@ fn checked_entry_policy<W: PlanWitness>(
                 if policy != EntryPolicy::Process {
                     return Err(OwnedRunFailure::TerminationEntry(span));
                 }
-                if !process::termination_supported(operation) {
+                if !process::entry_supported_host() {
                     return Err(OwnedRunFailure::TerminationHost(span, operation));
                 }
             }
