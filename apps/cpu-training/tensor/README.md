@@ -16,9 +16,15 @@ Checked CPU matrices and reverse-mode automatic differentiation, written in Oxid
 
 The storage fields are private. Shape errors, size overflow and allocation failure return errors. Matrix operations use contiguous `f64` values.
 
+Use `tensor::slice_rows(&matrix, start, end)` to copy rows from the inclusive
+start to the exclusive end. Use `tensor::concat_rows(&first, &second)` to
+join two matrices with the same number of columns.
+
 ## Automatic differentiation
 
 Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `sum_axis`, `mean` or `mse`. Variables belong to the graph that created them. Using a variable with a different graph returns `InvalidNode`.
+The `graph::slice_rows` and `graph::concat_rows` operations send gradients
+back to the selected or joined input rows.
 
 `backward` accepts a scalar loss. It resets previous gradients, visits only nodes that contribute to the loss, and accumulates contributions when an operand is shared. ReLU uses a derivative of zero at zero. `gradient` copies a variable's gradient into a tensor; `gradient_at` reads one gradient value; `values` copies forward values.
 

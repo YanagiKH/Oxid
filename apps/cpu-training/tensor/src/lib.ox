@@ -108,6 +108,41 @@ fn broadcast_values(source: &[u8], target: &mut [u8], source_rows: i32, source_c
     return;
 }
 
+pub fn slice_rows(value: &Tensor, start: i32, end: i32) -> TensorResult<Tensor> {
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    if start < 0 || end < start || end > value.rows { return TensorResult::<Tensor>::Err(Error::Bounds); }
+    let columns = value.columns;
+    let made = filled(end - start, columns, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            let first_byte = start * columns * 8;
+            let end_byte = end * columns * 8;
+            copy_bytes(&*value.data[first_byte..end_byte], &mut output.data);
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
+pub fn concat_rows(first: &Tensor, second: &Tensor) -> TensorResult<Tensor> {
+    if !valid(&*first) || !valid(&*second) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    if first.columns != second.columns { return TensorResult::<Tensor>::Err(Error::ShapeMismatch); }
+    if first.rows > 2147483647 - second.rows { return TensorResult::<Tensor>::Err(Error::SizeOverflow); }
+    let made = filled(first.rows + second.rows, first.columns, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            let split = len(&*first.data);
+            let bytes = len(&output.data);
+            copy_bytes(&*first.data, &mut output.data[0..split]);
+            copy_bytes(&*second.data, &mut output.data[split..bytes]);
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
 fn sum_strided(bytes: &[u8], start: i32, stride: i32, count: i32) -> f64 {
     let mut sum = 0.0;
     for element in 0..count { sum = sum + crate::codec::load(&*bytes, start + element * stride); }
