@@ -495,6 +495,7 @@ pub(super) fn operation<W: PlanWitness>(
         Function::WriteSome => 9,
         Function::Take => 10,
         Function::WriteStderr => 11,
+        Function::AllocationId => 12,
         _ => unreachable!("file primitive emitted separately"),
     };
     if Function::PROCESS_IO.contains(&operation) {

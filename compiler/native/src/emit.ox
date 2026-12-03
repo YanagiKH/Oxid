@@ -687,6 +687,20 @@ pub fn drop_owner(c: &mut Compiler, ty: i32, slot_id: i32) -> () {
 
 pub fn byte_buffer_operation(c: &mut Compiler, operation: i32, buffer: Value,
     size: Value, fill: Value, view: Value) -> Value {
+    if operation != 12 {
+        return byte_buffer_scalar_operation(&mut *c, operation, buffer, size, fill, view);
+    }
+    let prefix = b"  %v";
+    let lookup = b" = call i64 @__oxid_scalar_bytebuf_allocation_id(ptr ";
+    let closing = b")\n";
+    let value_id = fresh(&mut *c);
+    append(&mut *c, 2, &prefix); number(&mut *c, 2, value_id); append(&mut *c, 2, &lookup);
+    operand(&mut *c, 2, buffer); append(&mut *c, 2, &closing);
+    return Value { ty: 5, id: value_id };
+}
+
+fn byte_buffer_scalar_operation(c: &mut Compiler, operation: i32, buffer: Value,
+    size: Value, fill: Value, view: Value) -> Value {
     if operation == 10 {
         let ty = record_type(c.byte_buffer);
         let moved = load_element(&mut *c, buffer.id, ty);
@@ -1504,7 +1518,8 @@ fn heap_lifetime_declarations(c: &mut Compiler) -> () {
 fn byte_buffer_preamble(c: &mut Compiler) -> () {
     let operation = b"declare i32 @__oxid_scalar_bytebuf_operation(i32, ptr, i32, i32, ptr, i32)\n";
     let view = b"declare ptr @__oxid_scalar_bytebuf_view(ptr, ptr)\n";
-    append(&mut *c, 0, &operation); append(&mut *c, 0, &view);
+    let allocation_id = b"declare i64 @__oxid_scalar_bytebuf_allocation_id(ptr)\n";
+    append(&mut *c, 0, &operation); append(&mut *c, 0, &view); append(&mut *c, 0, &allocation_id);
     return;
 }
 fn file_preamble(c: &mut Compiler) -> () {

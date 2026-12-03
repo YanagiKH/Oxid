@@ -363,6 +363,97 @@ fn allocation_rollback() -> i32 {
     }
 }
 
+fn invalid_node(error: Error) -> bool {
+    match error {
+        Error::InvalidNode => { return true; },
+        Error::MemoryLimit => { return false; }, Error::NegativeShape => { return false; },
+        Error::SizeOverflow => { return false; }, Error::ShapeMismatch => { return false; },
+        Error::Bounds => { return false; }, Error::AllocationFailed => { return false; },
+        Error::InvalidStorage => { return false; }, Error::EmptyReduction => { return false; },
+        Error::GraphCapacity => { return false; }, Error::NonFinite => { return false; },
+        Error::InvalidRate => { return false; }, Error::InvalidOptimizer => { return false; },
+        Error::StepOverflow => { return false; }, Error::InvalidCheckpoint => { return false; },
+        Error::IoError(code) => { return false; }, Error::WriteZero => { return false; }
+    }
+}
+
+fn rejects_foreign(graph: &mut Graph, own: &Variable, foreign: &Variable, sample: &Tensor) -> bool {
+    let read = crate::tensor::graph::value_at(&*graph, &*foreign, 0, 0);
+    match read {
+        TensorResult::Ok(number) => { return false; },
+        TensorResult::Err(error) => { if !invalid_node(error) { return false; } }
+    }
+    let joined = crate::tensor::graph::add(&mut *graph, &*own, &*foreign);
+    match joined {
+        TensorResult::Ok(node) => { return false; },
+        TensorResult::Err(error) => { if !invalid_node(error) { return false; } }
+    }
+    let update = crate::tensor::graph::validate_sgd_update(&*sample, &*graph, &*foreign, 0.1);
+    match update {
+        TensorResult::Ok(done) => { return false; },
+        TensorResult::Err(error) => { return invalid_node(error); }
+    }
+}
+
+fn dropped_graph_handle(sample: &Tensor) -> TensorResult<Variable> {
+    let mut retired = crate::tensor::graph::create();
+    return crate::tensor::graph::input(&mut retired, &*sample);
+}
+
+fn owns_handles(graph: &mut Graph, own: &Variable, sample: &Tensor) -> i32 {
+    let mut other = crate::tensor::graph::create();
+    let added = crate::tensor::graph::input(&mut other, &*sample);
+    match added {
+        TensorResult::Ok(foreign) => {
+            if !rejects_foreign(&mut *graph, &*own, &foreign, &*sample) { return 131; }
+            if !rejects_foreign(&mut other, &foreign, &*own, &*sample) { return 132; }
+        },
+        TensorResult::Err(error) => { return 133; }
+    }
+    let stale = dropped_graph_handle(&*sample);
+    match stale {
+        TensorResult::Ok(retired) => {
+            let mut replacement = crate::tensor::graph::create();
+            let found = crate::tensor::graph::input(&mut replacement, &*sample);
+            match found {
+                TensorResult::Ok(current) => {
+                    if !rejects_foreign(&mut replacement, &current, &retired, &*sample) { return 134; }
+                },
+                TensorResult::Err(error) => { return 142; }
+            }
+        },
+        TensorResult::Err(error) => { return 135; }
+    }
+    if crate::tensor::graph::count(&*graph) != 1 { return 136; }
+    for ordinal in 0..40 {
+        let next = crate::tensor::graph::input(&mut *graph, &*sample);
+        match next { TensorResult::Ok(node) => {}, TensorResult::Err(error) => { return 137; } }
+    }
+    let value = crate::tensor::graph::value_at(&*graph, &*own, 0, 0);
+    match value {
+        TensorResult::Ok(number) => {
+            if number == 42.0 && crate::tensor::graph::count(&*graph) == 41 { return 0; }
+            return 138;
+        },
+        TensorResult::Err(error) => { return 139; }
+    }
+}
+
+fn graph_handles() -> i32 {
+    let tensor = crate::tensor::filled(1, 1, 42.0);
+    match tensor {
+        TensorResult::Ok(sample) => {
+            let mut graph = crate::tensor::graph::create();
+            let result = crate::tensor::graph::input(&mut graph, &sample);
+            match result {
+                TensorResult::Ok(own) => { return owns_handles(&mut graph, &own, &sample); },
+                TensorResult::Err(error) => { return 140; }
+            }
+        },
+        TensorResult::Err(error) => { return 141; }
+    }
+}
+
 fn main() -> i32 {
     let first = matrices(); if first != 0 { return first; }
     let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
@@ -370,5 +461,6 @@ fn main() -> i32 {
     let reduced = axis_sums(); if reduced != 0 { return reduced; }
     let second = gradients(); if second != 0 { return second; }
     let seeded = vector_seed(); if seeded != 0 { return seeded; }
+    let handles = graph_handles(); if handles != 0 { return handles; }
     return allocation_rollback();
 }
