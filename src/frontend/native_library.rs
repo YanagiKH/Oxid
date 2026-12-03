@@ -1,4 +1,4 @@
-//! Explicit scalar library options. No ordinary native setting or source owner grows.
+//! Explicit scalar library build options. No ordinary native setting or source owner grows.
 use super::{
     diagnostic::Diagnostic,
     options::{Operation, Route},
@@ -15,8 +15,15 @@ pub struct Options {
     pub output: String,
     pub export: String,
     pub release: bool,
+    pub linkage: Linkage,
     pub fuel: usize,
     pub json: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linkage {
+    Shared,
+    Static,
 }
 
 #[allow(dead_code)]
@@ -143,7 +150,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
         }
         if matches!(
             key.as_str(),
-            "--output" | "--export" | "--backend" | "--profile" | "--fuel"
+            "--output" | "--export" | "--backend" | "--profile" | "--fuel" | "--kind"
         ) && raw
             .next()
             .is_none_or(|value| value.is_empty() || value.starts_with('-'))
@@ -156,6 +163,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     let mut export = None;
     let mut backend = None;
     let mut profile = None;
+    let mut linkage = None;
     let mut fuel = None;
     let mut separated = false;
     let mut words = arguments.into_iter().skip(1);
@@ -171,6 +179,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
                 "--export" => &mut export,
                 "--backend" => &mut backend,
                 "--profile" => &mut profile,
+                "--kind" => &mut linkage,
                 "--fuel" => &mut fuel,
                 _ => {
                     return invalid(
@@ -245,6 +254,11 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
             )
         }
     };
+    let linkage = match linkage.as_deref() {
+        None | Some("shared") => Linkage::Shared,
+        Some("static") => Linkage::Static,
+        Some(_) => return invalid("library kind must be shared or static", json),
+    };
     let fuel = match fuel {
         None => MAX_FUEL,
         Some(value) => match value.parse::<usize>() {
@@ -262,6 +276,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
         output,
         export,
         release,
+        linkage,
         fuel,
         json,
     };
@@ -434,6 +449,7 @@ mod tests {
             output: "version-v1".into(),
             export: "crate::answer".into(),
             release: false,
+            linkage: Linkage::Shared,
             fuel: MAX_FUEL,
             json: false,
         };
