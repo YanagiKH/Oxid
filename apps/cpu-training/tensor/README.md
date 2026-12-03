@@ -6,9 +6,13 @@ Checked CPU matrices and reverse-mode automatic differentiation, written in Oxid
 
 `from_slice(rows, columns, values)` checks the shape and copies a borrowed slice. `filled` initializes a matrix; `get` and `set` check coordinates; `copy_values` exports into a matching slice. `row_count` and `column_count` inspect the shape.
 
+`reshape(&mut matrix, rows, columns)` changes the shape in place and keeps the values in row-major order. The element count must stay the same. If the shape is invalid, the original matrix stays intact. `transpose(&matrix)` returns a new matrix with its rows and columns exchanged.
+
+`broadcast_to(&matrix, rows, columns)` returns a new matrix. Each input dimension must match the requested dimension or have length 1. For example, a `1 × 3` matrix broadcasts to `5 × 3` by repeating its row five times.
+
 `matmul` performs matrix multiplication. `add` and `multiply` require equal shapes. `add_rows` broadcasts a single bias row across a matrix. `relu`, `mean` and `mean_squared_error` provide activation and reduction. Empty means and empty mean squared errors return `EmptyReduction`. A matrix product with a zero inner dimension contains zeros.
 
-The storage fields are private. Shape errors, size overflow and allocation failure return errors. There are no general views, strides, dtype conversion or arbitrary broadcasting.
+The storage fields are private. Shape errors, size overflow and allocation failure return errors. Matrix operations use contiguous `f64` values.
 
 ## Automatic differentiation
 
