@@ -206,6 +206,7 @@ class ReleaseProvenanceTests(unittest.TestCase):
         report = publish.index("uses: actions/upload-artifact@")
         self.assertLess(publish.index(check), report)
         self.assertLess(report, publish.index("uses: softprops/action-gh-release@"))
+        self.assertIn("name: release-verification-${{ github.run_attempt }}", publish)
 
     def test_branch_dispatch_validates_the_same_distribution_without_publish_permissions(self):
         workflow = Path(verifier.__file__).resolve().parents[1] / ".github/workflows/release.yml"
@@ -221,7 +222,7 @@ class ReleaseProvenanceTests(unittest.TestCase):
         report = branch.index("uses: actions/upload-artifact@")
         self.assertLess(download, verification)
         self.assertLess(verification, report)
-        self.assertIn("name: release-verification", branch)
+        self.assertIn("name: release-verification-${{ github.run_attempt }}", branch)
 
 
 if __name__ == "__main__":

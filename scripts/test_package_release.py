@@ -6,6 +6,7 @@ Nothing here builds, bootstraps, touches the network, or publishes.
 """
 import hashlib
 import os
+import stat
 import subprocess
 import sys
 import tarfile
@@ -68,17 +69,17 @@ if fault in ("compress", "compress-first"):
     # Fail while adding a member: the third one, after the archive already
     # holds data, or the first one.
     nth = 3 if fault == "compress" else 1
-    fail_on_call(zipfile.ZipFile, "write", nth)
-    fail_on_call(tarfile.TarFile, "add", nth)
+    fail_on_call(zipfile.ZipFile, "open", nth)
+    fail_on_call(tarfile.TarFile, "addfile", nth)
 elif fault == "digest-read":
-    original_read_bytes = pathlib.Path.read_bytes
+    original_open = pathlib.Path.open
 
-    def read_bytes(self):
-        if in_dist(self):
+    def open_path(self, mode="r", *args, **kwargs):
+        if mode == "rb" and in_dist(self):
             raise OSError(errno.EIO, "injected: archive read failed")
-        return original_read_bytes(self)
+        return original_open(self, mode, *args, **kwargs)
 
-    pathlib.Path.read_bytes = read_bytes
+    pathlib.Path.open = open_path
 elif fault == "checksum-write":
     original_write_text = pathlib.Path.write_text
 
@@ -264,6 +265,46 @@ class PackageReleaseTests(unittest.TestCase):
             with self.subTest(asset=asset_name):
                 self.make_workspace()
                 self.check_success(binary_name, asset_name, staged_name, reader)
+
+    def test_archive_bytes_ignore_workspace_timestamps_and_modes(self):
+        for binary_name, asset_name in FORMATS:
+            with self.subTest(asset=asset_name):
+                self.make_workspace()
+                binary = self.fake_binary(binary_name)
+                first = self.run_script(binary, asset_name)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                dist = self.root / "dist"
+                original = (dist / asset_name).read_bytes()
+                checksum = (dist / f"{asset_name}.sha256").read_bytes()
+
+                self.make_workspace()
+                binary = self.fake_binary(binary_name)
+                for source in [binary, *(self.root / name for name in RELEASE_FILES)]:
+                    os.utime(source, (946684800, 946684800))
+                    source.chmod(0o600 if source == binary else 0o755)
+                second = self.run_script(binary, asset_name)
+                self.assertEqual(second.returncode, 0, second.stderr)
+                dist = self.root / "dist"
+                archive = dist / asset_name
+                self.assertEqual(archive.read_bytes(), original)
+                self.assertEqual((dist / f"{asset_name}.sha256").read_bytes(), checksum)
+                if asset_name.endswith(".zip"):
+                    with zipfile.ZipFile(archive) as package:
+                        infos = package.infolist()
+                        self.assertEqual(infos[0].filename, "oxid.exe")
+                        for info in infos:
+                            mode = 0o755 if info.filename == "oxid.exe" else 0o644
+                            self.assertEqual(info.external_attr >> 16, stat.S_IFREG | mode)
+                            self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+                else:
+                    self.assertEqual(original[3:8], bytes(5))
+                    with tarfile.open(archive) as package:
+                        infos = package.getmembers()
+                        self.assertEqual(infos[0].name, "oxid")
+                        for info in infos:
+                            self.assertEqual(info.mode, 0o755 if info.name == "oxid" else 0o644)
+                            self.assertEqual((info.mtime, info.uid, info.gid, info.uname, info.gname),
+                                             (0, 0, 0, "", ""))
 
     def test_missing_binary(self):
         missing = self.bin_dir / "does-not-exist"
