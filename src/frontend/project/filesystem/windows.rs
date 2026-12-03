@@ -1145,6 +1145,7 @@ mod tests {
             size_of::<VerifiedChild>()
                 + size_of::<Scratch>()
                 + 2 * size_of::<FileInformation>()
+                + 2 * size_of::<Identity>()
                 + size_of::<[u16; 32]>()
                 + 3 * size_of::<u32>()
         );
