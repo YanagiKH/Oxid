@@ -221,7 +221,7 @@ impl Server {
                         Ok(()) => response(
                             writer,
                             id,
-                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"hoverProvider":true,"referencesProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
+                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"hoverProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"referencesProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
                         )?,
                         Err(message) => error(writer, id, -32602, &message)?,
                     }
@@ -272,6 +272,7 @@ impl Server {
         let navigation = match method {
             "textDocument/definition" => Some(NavigationRequest::Definition),
             "textDocument/hover" => Some(NavigationRequest::Hover),
+            "textDocument/signatureHelp" => Some(NavigationRequest::SignatureHelp),
             "textDocument/references" => Some(NavigationRequest::References {
                 include_declaration: params["context"]["includeDeclaration"]
                     .as_bool()
@@ -544,11 +545,30 @@ impl Server {
             );
         }
         let offset = documents::position(&document.text, &params["position"])?;
+        let signature_help = matches!(request, NavigationRequest::SignatureHelp);
+        // Editors usually insert the closing parenthesis. Fill the new argument
+        // provisionally after a comma so the existing parser can find the call.
+        let mut provisional = None;
+        if signature_help
+            && document.text[..offset].trim_end().ends_with(',')
+            && document.text[offset..].trim_start().starts_with(')')
+        {
+            let mut source = document.text.clone();
+            source.insert(offset, '0');
+            provisional = Some(source);
+        }
         let entries: Vec<_> = self
             .documents
             .files
             .values()
-            .map(|document| (document.path.as_path(), document.text.as_str()))
+            .map(|open| {
+                let text = if open.path == document.path {
+                    provisional.as_deref().unwrap_or(&open.text)
+                } else {
+                    &open.text
+                };
+                (open.path.as_path(), text)
+            })
             .collect();
         let overlay = frontend::editor::SourceOverlay::new(&entries)?;
         let graphs = project_cli::editor_project_graphs(&document.path, self.explicit_typed)?;
@@ -587,6 +607,21 @@ impl Server {
             bytes += found.bytes;
             if files > 1024 || bytes > 8 * 1024 * 1024 {
                 return Err("navigation exceeds the source limit".into());
+            }
+            if let Some(signature) = found.signature {
+                let parameters: Vec<_> = signature
+                    .parameters
+                    .into_iter()
+                    .map(|label| json!({"label":label}))
+                    .collect();
+                let mut reply = json!({
+                    "signatures":[{"label":signature.label,"parameters":parameters}],
+                    "activeSignature":0
+                });
+                if let Some(active) = signature.active_parameter {
+                    reply["activeParameter"] = json!(active);
+                }
+                return Ok(reply);
             }
             if let Some(preview) = found.preview {
                 if !previews.contains(&preview) {

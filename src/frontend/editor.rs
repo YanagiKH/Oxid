@@ -47,14 +47,22 @@ pub(crate) const MAX_REFERENCES: usize = 512;
 pub(crate) enum NavigationRequest {
     Definition,
     Hover,
+    SignatureHelp,
     References { include_declaration: bool },
 }
 
 pub(crate) struct EditorNavigation {
     pub locations: Vec<EditorLocation>,
     pub preview: Option<String>,
+    pub signature: Option<EditorSignature>,
     pub files: usize,
     pub bytes: usize,
+}
+
+pub(crate) struct EditorSignature {
+    pub label: String,
+    pub parameters: Vec<String>,
+    pub active_parameter: Option<usize>,
 }
 
 pub(crate) struct EditorCompletionItem {

@@ -489,6 +489,125 @@ pub(in crate::frontend) fn references(
     Ok(references)
 }
 
+pub(in crate::frontend) fn signature_help(
+    owner: SourceOwner<'_>,
+    path: &Path,
+    offset: usize,
+) -> Result<Option<EditorSignature>, Vec<Diagnostic>> {
+    use crate::frontend::lexer::Kind;
+
+    let Some((module, source)) = matching_module(owner, path) else {
+        return Ok(None);
+    };
+    if !source.text().is_char_boundary(offset) {
+        return Ok(None);
+    }
+    let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+    let call = syntax
+        .expressions
+        .iter()
+        .filter_map(|expression| {
+            if !contains(expression.span, offset) {
+                return None;
+            }
+            let (path, args) = match &expression.kind {
+                ast::ExprKind::Call { callee, args } => (FunctionPath::Call(*callee), args),
+                ast::ExprKind::QualifiedValue {
+                    path,
+                    args: Some(args),
+                } => (FunctionPath::Qualified(*path), args),
+                _ => return None,
+            };
+            let item = match path {
+                FunctionPath::Call(item) => item,
+                FunctionPath::Qualified(path) => ast::ItemPath::Absolute(path),
+            };
+            let name = path_name(syntax, item)?;
+            let after_name = syntax
+                .tokens
+                .partition_point(|token| token.span.end <= name.end);
+            let open = syntax.tokens[after_name..]
+                .iter()
+                .find(|token| token.kind != Kind::Trivia)?;
+            if open.kind != Kind::LParen || open.span.end > offset {
+                return None;
+            }
+            let site = FunctionSite {
+                path,
+                name,
+                alias: None,
+            };
+            Some((expression.span.end - expression.span.start, site, args))
+        })
+        .min_by_key(|(width, _, _)| *width);
+    let Some((_, call, arguments)) = call else {
+        return Ok(None);
+    };
+
+    let limits = IndexLimits::default();
+    let work = WorkMeter::new(limits.work);
+    let mut allocator = Allocator::default();
+    let facts = index::collect_originals(owner, limits, &work, &mut allocator)
+        .map_err(|error| vec![*error])?;
+    let index = facts.finish(&work, &mut allocator)?;
+    let Some(target) = call.target(&mut index.query(&work), module)? else {
+        return Ok(None);
+    };
+    let declaring_module = owner
+        .module_for_file(target.file)
+        .map_err(|error| vec![*error])?;
+    let declaring_source = owner.file(declaring_module).map_err(|error| vec![*error])?;
+    let declaring_syntax = owner.ast(declaring_module).map_err(|error| vec![*error])?;
+    let Some(declaration) = declaring_syntax
+        .functions
+        .iter()
+        .find(|function| function.name == target)
+    else {
+        return Ok(None);
+    };
+    let header =
+        declaring_source.text_at(declaring_source.span(target.start, declaration.result.span.end));
+    if header.len() > 8192 {
+        return Ok(None);
+    }
+    let parameters: Vec<_> = declaration
+        .params
+        .iter()
+        .map(|param| {
+            declaring_source
+                .text_at(declaring_source.span(param.name.start, param.ty.span.end))
+                .into()
+        })
+        .collect();
+
+    let mut argument_index = 0;
+    for argument in arguments.iter().take(arguments.len().saturating_sub(1)) {
+        let span = match argument {
+            ast::Argument::Value(id) => syntax.expressions[id.0].span,
+            ast::Argument::Borrow { span, .. } => *span,
+        };
+        let after_argument = syntax
+            .tokens
+            .partition_point(|token| token.span.end <= span.end);
+        let separator = syntax.tokens[after_argument..]
+            .iter()
+            .find(|token| token.kind != Kind::Trivia);
+        if !separator.is_some_and(|token| token.kind == Kind::Comma && token.span.end <= offset) {
+            break;
+        }
+        argument_index += 1;
+    }
+    let active_parameter = parameters
+        .len()
+        .checked_sub(1)
+        .map(|last| last.min(argument_index));
+    Ok(Some(EditorSignature {
+        label: format!("fn {header}"),
+        parameters,
+        active_parameter,
+    }))
+}
+
 fn declared_name_at(syntax: &ast::Program, offset: usize) -> Option<Span> {
     let fields = syntax.records.iter().flat_map(|record| {
         std::iter::once(record.name).chain(record.fields.iter().map(|field| field.name))
