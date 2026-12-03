@@ -48,6 +48,94 @@ fn matrices() -> i32 {
     match left { TensorResult::Ok(tensor) => { return matrix_product(&tensor); }, TensorResult::Err(error) => { return 4; } }
 }
 
+fn rejected_shape(result: TensorResult<()>) -> bool {
+    match result { TensorResult::Ok(done) => { return false; }, TensorResult::Err(error) => { return true; } }
+}
+
+fn empty_shapes() -> bool {
+    let mut matrix = crate::tensor::empty();
+    let reshaped = crate::tensor::reshape(&mut matrix, 2147483647, 0);
+    match reshaped { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return false; } }
+    let transposed = crate::tensor::transpose(&matrix);
+    match transposed {
+        TensorResult::Ok(result) => { return crate::tensor::row_count(&result) == 0 && crate::tensor::column_count(&result) == 2147483647; },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn layout(tensor: Tensor, numbers: &[f64]) -> i32 {
+    let mut matrix = tensor;
+    let reshaped = crate::tensor::reshape(&mut matrix, 3, 2);
+    match reshaped { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return 31; } }
+    if crate::tensor::row_count(&matrix) != 3 || crate::tensor::column_count(&matrix) != 2 { return 32; }
+    if !same_values(&matrix, &*numbers) { return 33; }
+    if !rejected_shape(crate::tensor::reshape(&mut matrix, 2, 4)) { return 34; }
+    if !rejected_shape(crate::tensor::reshape(&mut matrix, -1, 0)) { return 35; }
+    if !rejected_shape(crate::tensor::reshape(&mut matrix, 2147483647, 2)) { return 36; }
+    if crate::tensor::row_count(&matrix) != 3 || crate::tensor::column_count(&matrix) != 2 { return 37; }
+    if !same_values(&matrix, &*numbers) { return 38; }
+    let transposed = crate::tensor::transpose(&matrix);
+    match transposed {
+        TensorResult::Ok(result) => {
+            let expected = [1.0, 3.0, 5.0, 2.0, 4.0, 6.0];
+            if crate::tensor::row_count(&result) != 2 || crate::tensor::column_count(&result) != 3 { return 39; }
+            if !same_values(&result, &expected) || !same_values(&matrix, &*numbers) { return 40; }
+            if !empty_shapes() { return 41; }
+            return 0;
+        },
+        TensorResult::Err(error) => { return 42; },
+    }
+}
+
+fn matrix_layouts() -> i32 {
+    let numbers = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let made = crate::tensor::from_slice(2, 3, &numbers);
+    match made { TensorResult::Ok(tensor) => { return layout(tensor, &numbers); }, TensorResult::Err(error) => { return 43; } }
+}
+
+fn repeats(matrix: &Tensor, rows: i32, columns: i32, expected: &[f64]) -> bool {
+    let expanded = crate::tensor::broadcast_to(&*matrix, rows, columns);
+    match expanded {
+        TensorResult::Ok(result) => {
+            return crate::tensor::row_count(&result) == rows && crate::tensor::column_count(&result) == columns && same_values(&result, &*expected);
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn repeated_axes(row: &Tensor) -> i32 {
+    let expected_row = [1.0, 2.0, 3.0, 1.0, 2.0, 3.0];
+    if !repeats(&*row, 2, 3, &expected_row) { return 44; }
+    let invalid = crate::tensor::broadcast_to(&*row, 2, 2);
+    match invalid {
+        TensorResult::Ok(result) => { return 45; },
+        TensorResult::Err(error) => { if !expected_error(error, false) { return 46; } },
+    }
+    let column = crate::tensor::transpose(&*row);
+    match column {
+        TensorResult::Ok(result) => {
+            let expected_column = [1.0, 1.0, 2.0, 2.0, 3.0, 3.0];
+            if !repeats(&result, 3, 2, &expected_column) { return 47; }
+            return 0;
+        },
+        TensorResult::Err(error) => { return 48; },
+    }
+}
+
+fn broadcasts() -> i32 {
+    let numbers = [1.0, 2.0, 3.0];
+    let row = crate::tensor::from_slice(1, 3, &numbers);
+    match row {
+        TensorResult::Ok(value) => { let status = repeated_axes(&value); if status != 0 { return status; } },
+        TensorResult::Err(error) => { return 49; },
+    }
+    let scalar = crate::tensor::filled(1, 1, 7.0);
+    match scalar {
+        TensorResult::Ok(value) => { let expected = [7.0, 7.0, 7.0, 7.0]; if !repeats(&value, 2, 2, &expected) { return 50; } return 0; },
+        TensorResult::Err(error) => { return 51; },
+    }
+}
+
 fn repeat_backward(tape: &mut crate::tensor::graph::Graph, variable: &crate::tensor::graph::Variable, root: &crate::tensor::graph::Variable) -> i32 {
     for iteration in 0..2 {
         let result = crate::tensor::graph::backward(&mut *tape, &*root);
@@ -210,6 +298,8 @@ fn allocation_rollback() -> i32 {
 
 fn main() -> i32 {
     let first = matrices(); if first != 0 { return first; }
+    let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
+    let expanded = broadcasts(); if expanded != 0 { return expanded; }
     let second = gradients(); if second != 0 { return second; }
     let seeded = vector_seed(); if seeded != 0 { return seeded; }
     return allocation_rollback();
