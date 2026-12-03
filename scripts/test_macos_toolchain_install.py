@@ -212,7 +212,7 @@ elif args == ['install', '--force-bottle', 'llvm@19', 'lld@19']:
             time.sleep(0.01)
     if int(os.environ['INSTALL_FIXTURE_STATUS']):
         raise SystemExit(int(os.environ['INSTALL_FIXTURE_STATUS']))
-    for name, programs in [('llvm@19', ['clang', 'opt', 'llvm-config']), ('lld@19', ['ld64.lld'])]:
+    for name, programs in [('llvm@19', ['clang', 'opt', 'llvm-ar', 'llvm-config']), ('lld@19', ['ld64.lld'])]:
         directory = root / 'prefix' / name / 'bin'
         directory.mkdir(parents=True)
         for program in programs:
@@ -298,6 +298,9 @@ class MacosToolchainInstallTests(unittest.TestCase):
             self.assertEqual(adapted[:offset] + OBSOLETE + adapted[offset:], original)
         self.assertEqual(git(used, 'rev-parse', 'HEAD').decode().strip(), fixture.revision)
         self.assertIn(['install', '--force-bottle', 'llvm@19', 'lld@19'], fixture.calls())
+        archiver = fixture.temp / 'oxid-llvm-19' / 'llvm-ar'
+        self.assertEqual(archiver.resolve(strict=True), fixture.root / 'prefix/llvm@19/bin/llvm-ar')
+        self.assertEqual(subprocess.check_output([archiver, '--version']), b'19.1.7\n')
         self.assertEqual(fixture.environment.read_text().splitlines(),
                          ['OXID_LLVM_BIN=' + str(fixture.temp / 'oxid-llvm-19'),
                           'SDKROOT=/fixture/macos-sdk'])

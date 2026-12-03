@@ -75,9 +75,6 @@ pub(super) fn allowed<W: PlanWitness>(witness: &W, entry: hir::DefId) -> bool {
         return false;
     }
     let process = raw.builtins.process();
-    if process.contains(termination::Function::WaitStdin) {
-        return false;
-    }
     let mut has_byte_io = false;
     for operation in experimental::Function::ALL {
         if witness.experimental_function(operation).is_some() {
@@ -214,11 +211,14 @@ mod tests {
             "fn other(value:f64)->f64{return value;}",
             "fn other(value:u8)->u8{return value;}",
             "fn other(bytes:&[u8])->u8{return bytes[0];}",
-            "use std::process::wait_for_stdin;fn other()->bool{return wait_for_stdin(0);}",
         ] {
             let rejected = checked_enum_project(&format!("{api}{declaration}{main}"));
             assert!(!allowed(&rejected.witness, rejected.entry), "{declaration}");
         }
+        let waiting = checked_enum_project(
+            "use std::process::wait_for_stdin;fn main()->bool{return wait_for_stdin(0);}",
+        );
+        assert!(allowed(&waiting.witness, waiting.entry));
         let wide_entry = checked_enum_project(&format!(
             "{api}fn main()->i64{{return monotonic_millis();}}"
         ));
@@ -250,9 +250,11 @@ mod tests {
         ";
         let accepted = checked_enum_project(source);
         assert!(allowed(&accepted.witness, accepted.entry));
-        let unsupported =
-            checked_enum_project(&format!("use std::process::wait_for_stdin; {source}"));
-        assert!(!allowed(&unsupported.witness, unsupported.entry));
+        let waiting = checked_enum_project(&source.replace(
+            "use std::process::wait_for_termination;",
+            "use std::process::wait_for_stdin as wait_for_termination;",
+        ));
+        assert!(allowed(&waiting.witness, waiting.entry));
         let unrelated = checked_enum_project(&format!("struct Unrelated{{field:i32}} {source}"));
         assert!(!allowed(&unrelated.witness, unrelated.entry));
     }
