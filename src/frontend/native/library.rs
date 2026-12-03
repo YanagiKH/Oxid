@@ -1,7 +1,10 @@
-//! Scalar shared-library linkage and complete no-replace publication.
+//! Scalar static and shared library linkage and complete no-replace publication.
 //! No runtime.c, executable adapter, object cache or source reopening is used.
 use super::*;
-use crate::frontend::{native_library::Options, project::ProjectSources};
+use crate::frontend::{
+    native_library::{Linkage, Options},
+    project::ProjectSources,
+};
 use serde::ser::{Serialize, SerializeSeq, SerializeStruct, Serializer};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,12 +13,17 @@ use std::{
     mem::size_of,
 };
 
-const LIBRARY: &str = if cfg!(windows) {
+const SHARED_LIBRARY: &str = if cfg!(windows) {
     "oxid_library.dll"
 } else if cfg!(target_os = "macos") {
     "liboxid_library.dylib"
 } else {
     "liboxid_library.so"
+};
+const STATIC_LIBRARY: &str = if cfg!(windows) {
+    "oxid_library.lib"
+} else {
+    "liboxid_library.a"
 };
 const HEADER: &str = "oxid_library.h";
 const IMPORT_LIBRARY: &str = "oxid_library.lib";
@@ -31,7 +39,7 @@ const LINK_ARGUMENT_COUNT: usize = if cfg!(target_os = "macos") {
 } else {
     14
 };
-const PUBLICATION_PATHS: usize = 10 + cfg!(windows) as usize;
+const PUBLICATION_PATHS: usize = 11 + cfg!(windows) as usize;
 const FILE_DIGESTS: usize = 5 + cfg!(windows) as usize;
 
 #[cfg(windows)]
@@ -58,8 +66,9 @@ struct PublicationBank {
     ); 2],
     version_arguments: [&'static OsStr; 1],
     verify_arguments: [&'static OsStr; 3],
-    compile_arguments: [&'static OsStr; 10],
+    compile_arguments: [&'static OsStr; 11],
     link_arguments: [&'static OsStr; LINK_ARGUMENT_COUNT],
+    archive_arguments: [&'static OsStr; 4],
     tool_results: [Result<Output, Box<Diagnostic>>; 2],
     workspace: [Workspace; 2],
     target: String,
@@ -253,10 +262,14 @@ impl Serialize for Metadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut row = serializer.serialize_struct(
             "ScalarLibrary",
-            17 + usize::from(self.import_library_sha256.is_some()),
+            17 + usize::from(self.import_library_sha256.is_some())
+                + usize::from(self.options.linkage == Linkage::Static),
         )?;
         row.serialize_field("schema", "oxid-scalar-native-library-v1")?;
         row.serialize_field("abi_version", &1)?;
+        if self.options.linkage == Linkage::Static {
+            row.serialize_field("linkage", "static")?;
+        }
         row.serialize_field("export", &self.options.export)?;
         row.serialize_field("symbol", "oxid_library_call_v1")?;
         row.serialize_field("parameters", &Parameters(self.parameters))?;
@@ -353,6 +366,66 @@ fn check_pe_dll(file: &mut File, dos: &[u8; 64]) -> Result<(), Box<Diagnostic>> 
     Ok(())
 }
 
+fn archive_object(archiver: &Path, workspace: &Path) -> Result<(), Box<Diagnostic>> {
+    let mut object = [0u8; 64];
+    File::open(child(workspace, "program.o")?)
+        .and_then(|mut file| file.read_exact(&mut object))
+        .map_err(io)?;
+    let (dialect, name, valid) = if cfg!(windows) {
+        (
+            "--format=coff",
+            "complete/oxid_library.lib",
+            object[..2] == [0x64, 0x86] && object[2..4] != [0, 0] && object[4..8] == [0; 4],
+        )
+    } else if cfg!(target_os = "macos") {
+        let cpu: u32 = if cfg!(target_arch = "aarch64") {
+            0x0100_000c
+        } else {
+            0x0100_0007
+        };
+        (
+            "--format=darwin",
+            "complete/liboxid_library.a",
+            object[..4] == [0xcf, 0xfa, 0xed, 0xfe]
+                && object[4..8] == cpu.to_le_bytes()
+                && object[12..16] == 1_u32.to_le_bytes(),
+        )
+    } else {
+        (
+            "--format=gnu",
+            "complete/liboxid_library.a",
+            &object[..7] == b"\x7fELF\x02\x01\x01"
+                && object[16..18] == [1, 0]
+                && object[18..20] == NativeBuildSettings::elf_machine().to_le_bytes(),
+        )
+    };
+    if !valid {
+        return Err(reject(
+            "compiler did not produce a native relocatable object",
+        ));
+    }
+    run(
+        archiver,
+        &[dialect, "rcsD", name, "program.o"].map(OsStr::new),
+        workspace,
+        None,
+    )?;
+    let mut magic = [0u8; 8];
+    File::open(child(workspace, name)?)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map_err(io)?;
+    if &magic != b"!<arch>\n" {
+        return Err(reject(
+            "archiver did not produce a standalone static library",
+        ));
+    }
+    let members = run(archiver, &["t", name].map(OsStr::new), workspace, None)?;
+    if members.stdout.trim_ascii() != b"program.o" {
+        return Err(reject("static library has unexpected archive members"));
+    }
+    Ok(())
+}
+
 pub(in crate::frontend) fn compile(
     module: &str,
     header: &str,
@@ -400,20 +473,24 @@ pub(in crate::frontend) fn compile(
     }
     let clang = resolve_tool(tool("clang"))?;
     let opt = resolve_tool(tool("opt"))?;
-    let lld = resolve_tool(tool(NativeBuildSettings::linker()))?;
-    for path in [&clang, &opt, &lld] {
+    let (builder, version_marker) = match options.linkage {
+        Linkage::Shared => (NativeBuildSettings::linker(), "LLD"),
+        Linkage::Static => ("llvm-ar", "LLVM version"),
+    };
+    let builder = resolve_tool(tool(builder))?;
+    for path in [&clang, &opt, &builder] {
         path_admitted(path)?;
     }
     version(&clang, "clang version", &parent, None)?;
     version(&opt, "LLVM version", &parent, None)?;
-    version(&lld, "LLD", &parent, None)?;
+    version(&builder, version_marker, &parent, None)?;
     let workspace = Workspace::create(&parent)?;
     let complete = child(&workspace.0, "complete")?;
     path_admitted(&workspace.0)?;
     path_admitted(&complete)?;
     fs::create_dir(&complete).map_err(io)?;
     fs::write(child(&workspace.0, "program.ll")?, module).map_err(io)?;
-    if !cfg!(windows) {
+    if options.linkage == Linkage::Shared && !cfg!(windows) {
         fs::write(child(&workspace.0, "exports.map")?, EXPORTS).map_err(io)?;
     }
     let target = format!(
@@ -440,28 +517,30 @@ pub(in crate::frontend) fn compile(
         &workspace.0,
         None,
     )?;
-    run(
-        &clang,
-        &[
-            OsStr::new("--no-default-config"),
-            OsStr::new(object_target),
-            OsStr::new(optimization),
-            OsStr::new(if cfg!(windows) {
-                "-fms-runtime-lib=static"
-            } else {
-                "-fPIC"
-            }),
-            OsStr::new("-c"),
-            OsStr::new("-x"),
-            OsStr::new("ir"),
-            OsStr::new("program.ll"),
-            OsStr::new("-o"),
-            OsStr::new("program.o"),
-        ],
-        &workspace.0,
-        None,
-    )?;
-    if cfg!(windows) {
+    let compile_arguments = [
+        OsStr::new("--no-default-config"),
+        OsStr::new(object_target),
+        OsStr::new(optimization),
+        OsStr::new(if cfg!(windows) {
+            "-fms-runtime-lib=static"
+        } else {
+            "-fPIC"
+        }),
+        OsStr::new("-c"),
+        OsStr::new("-x"),
+        OsStr::new("ir"),
+        OsStr::new("program.ll"),
+        OsStr::new("-o"),
+        OsStr::new("program.o"),
+        OsStr::new("-mno-incremental-linker-compatible"),
+    ];
+    // MSVC-compatible objects normally put the current time in the COFF header.
+    let count =
+        compile_arguments.len() - usize::from(!cfg!(windows) || options.linkage == Linkage::Shared);
+    run(&clang, &compile_arguments[..count], &workspace.0, None)?;
+    if options.linkage == Linkage::Static {
+        archive_object(&builder, &workspace.0)?;
+    } else if cfg!(windows) {
         let arguments = [
             "/DLL",
             "/NOENTRY",
@@ -479,7 +558,7 @@ pub(in crate::frontend) fn compile(
             "program.o",
             "/OUT:complete/oxid_library.dll",
         ];
-        run(&lld, &arguments.map(OsStr::new), &workspace.0, None)?;
+        run(&builder, &arguments.map(OsStr::new), &workspace.0, None)?;
     } else if cfg!(target_os = "macos") {
         // The scalar object is self-contained. Pin the Mach-O deployment
         // version without adding a dependency on a local SDK or runtime.
@@ -501,10 +580,10 @@ pub(in crate::frontend) fn compile(
             "-o",
             "complete/liboxid_library.dylib",
         ];
-        run(&lld, &arguments.map(OsStr::new), &workspace.0, None)?;
+        run(&builder, &arguments.map(OsStr::new), &workspace.0, None)?;
     } else {
         let mut linker = OsString::from("--ld-path=");
-        linker.push(lld);
+        linker.push(builder);
         run(
             &clang,
             &[
@@ -527,39 +606,46 @@ pub(in crate::frontend) fn compile(
             None,
         )?;
     }
-    let library = child(&complete, LIBRARY)?;
-    path_admitted(&library)?;
-    let mut identity = [0u8; 64];
-    let mut file = File::open(&library).map_err(io)?;
-    file.read_exact(&mut identity).map_err(io)?;
-    if cfg!(windows) {
-        check_pe_dll(&mut file, &identity)?;
-    } else if cfg!(target_os = "macos") {
-        let cpu: u32 = if cfg!(target_arch = "aarch64") {
-            0x0100_000c
-        } else {
-            0x0100_0007
-        };
-        if identity[..4] != [0xcf, 0xfa, 0xed, 0xfe]
-            || identity[4..8] != cpu.to_le_bytes()
-            || identity[12..16] != 6_u32.to_le_bytes()
+    let library = child(
+        &complete,
+        match options.linkage {
+            Linkage::Shared => SHARED_LIBRARY,
+            Linkage::Static => STATIC_LIBRARY,
+        },
+    )?;
+    if options.linkage == Linkage::Shared {
+        let mut identity = [0u8; 64];
+        let mut file = File::open(&library).map_err(io)?;
+        file.read_exact(&mut identity).map_err(io)?;
+        if cfg!(windows) {
+            check_pe_dll(&mut file, &identity)?;
+        } else if cfg!(target_os = "macos") {
+            let cpu: u32 = if cfg!(target_arch = "aarch64") {
+                0x0100_000c
+            } else {
+                0x0100_0007
+            };
+            if identity[..4] != [0xcf, 0xfa, 0xed, 0xfe]
+                || identity[4..8] != cpu.to_le_bytes()
+                || identity[12..16] != 6_u32.to_le_bytes()
+            {
+                return Err(reject(
+                    "library linker did not produce a native Mach-O64 dynamic library",
+                ));
+            }
+        } else if &identity[..7] != b"\x7fELF\x02\x01\x01"
+            || identity[16..18] != [3, 0]
+            || identity[18..20] != NativeBuildSettings::elf_machine().to_le_bytes()
         {
             return Err(reject(
-                "library linker did not produce a native Mach-O64 dynamic library",
+                "library linker did not produce a native ELF64 shared object",
             ));
         }
-    } else if &identity[..7] != b"\x7fELF\x02\x01\x01"
-        || identity[16..18] != [3, 0]
-        || identity[18..20] != NativeBuildSettings::elf_machine().to_le_bytes()
-    {
-        return Err(reject(
-            "library linker did not produce a native ELF64 shared object",
-        ));
+        drop(file);
     }
-    drop(file);
     fs::write(child(&complete, HEADER)?, header).map_err(io)?;
     let library_hash = digest_file(&library)?;
-    let import_library_hash = if cfg!(windows) {
+    let import_library_hash = if cfg!(windows) && options.linkage == Linkage::Shared {
         Some(digest_file(&child(&complete, IMPORT_LIBRARY)?)?)
     } else {
         None
