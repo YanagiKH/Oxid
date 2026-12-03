@@ -1,5 +1,7 @@
 use crate::reader::open_at;
+use crate::reader::open;
 use crate::reader::next;
+use crate::reader::seek_row;
 use crate::reader::remaining;
 use crate::reader::position;
 use crate::reader::Result;
@@ -28,10 +30,31 @@ fn code(error: Error) -> i32 {
         Error::InvalidHeader => { return 1; }, Error::Truncated => { return 2; }, Error::TrailingData => { return 3; }, Error::InvalidBatchSize => { return 4; }, Error::Poisoned => { return 5; }, Error::End => { return 6; }, Error::InvalidStartRow => { return 7; }, Error::Io(number) => { return 1000 + number; }, Error::Tensor(cause) => { return 9; },
     }
 }
+fn seek_open_stream(path: &[u8], size: i32, start: i32, expected: i32) -> i32 {
+    let opened = open(&*path, size);
+    match opened {
+        Result::Err(problem) => { return 104; },
+        Result::Ok(value) => {
+            let mut reader = value;
+            let moved = seek_row(&mut reader, start);
+            match moved {
+                Result::Ok(done) => { return 105; },
+                Result::Err(problem) => { if code(problem) != expected || position(&reader) != 0 { return 106; } },
+            }
+            let again = next(&mut reader);
+            match again {
+                Result::Ok(batch) => { return 107; },
+                Result::Err(problem) => { if code(problem) != 5 { return 108; } return 0; },
+            }
+        },
+    }
+}
 fn main() -> i32 {
     let start = argument(1); let rows = argument(2); let expected = argument(3); let size = argument(4);
     if start < 0 || rows < 0 || expected < 0 || size < 0 { return 90; }
-    let path = b"input.oxds"; let opened = open_at(&path, size, start);
+    let path = b"input.oxds";
+    if argument(5) == 1 { return seek_open_stream(&path, size, start, expected); }
+    let opened = open_at(&path, size, start);
     match opened {
         Result::Err(problem) => { if expected != 0 && code(problem) == expected { return 0; } return 91; },
         Result::Ok(value) => {

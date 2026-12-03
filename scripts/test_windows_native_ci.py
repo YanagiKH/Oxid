@@ -53,17 +53,11 @@ DOCTOR_TESTS = (
 )
 
 REFS_COMMANDS = r'''
-$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:RUNNER_TEMP))
-if ($drive.DriveType -eq [IO.DriveType]::Fixed -and $drive.DriveFormat -ceq 'ReFS') {
-  Write-Host "Running Windows project tests on ReFS ($($drive.Name))."
-  $env:TEMP = $env:RUNNER_TEMP
-  $env:TMP = $env:RUNNER_TEMP
+./scripts/windows_refs_workspace.ps1 -Check {
   cargo test --locked --bin oxid frontend::project::filesystem::windows::tests:: -- --test-threads=1
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  if ($LASTEXITCODE -ne 0) { throw 'ReFS source admission tests failed.' }
   cargo test --locked --test typed_windows_native -- --include-ignored --test-threads=1
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-} else {
-  Write-Host 'ReFS project tests require a runner with a local ReFS volume.'
+  if ($LASTEXITCODE -ne 0) { throw 'ReFS native project tests failed.' }
 }
 '''
 
