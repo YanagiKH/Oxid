@@ -241,8 +241,18 @@ pub fn initialize(inputs: i32, hidden: i32, outputs: i32, seed: u32) -> TensorRe
 fn dense(input: &Tensor, weights: &Tensor, bias: &Tensor) -> TensorResult<Tensor>{
     let product = crate::matmul(&*input, &*weights);
     match product {
-        TensorResult::Ok(tensor) => { return crate::add_rows(&tensor, &*bias); },
-        TensorResult::Err(error) => { return TensorResult::<Tensor>:: Err(error); }
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            if !crate::valid(&*bias) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+            if bias.rows != 1 || bias.columns != output.columns {
+                return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
+            }
+            let columns = output.columns;
+            let elements = output.rows * columns;
+            crate::add_rows_into(&mut output.data, &*bias.data, elements, columns);
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
     }
 }
 
@@ -250,13 +260,12 @@ pub fn predict(model: &Model, input: &Tensor) -> TensorResult<Tensor>{
     let first = dense(&*input, &*model.weights1, &*model.bias1);
     match first {
         TensorResult::Ok(tensor) => {
-            let activated = crate::relu(&tensor);
-            match activated {
-                TensorResult::Ok(hidden) => { return dense(&hidden, &*model.weights2, &*model.bias2); },
-                TensorResult::Err(error) => { return TensorResult::<Tensor>:: Err(error); }
-            }
+            let mut hidden = tensor;
+            let elements = hidden.rows * hidden.columns;
+            crate::relu_into(&mut hidden.data, elements);
+            return dense(&hidden, &*model.weights2, &*model.bias2);
         },
-        TensorResult::Err(error) => { return TensorResult::<Tensor>:: Err(error); }
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
     }
 }
 
