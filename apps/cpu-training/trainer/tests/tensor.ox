@@ -454,6 +454,127 @@ fn graph_handles() -> i32 {
     }
 }
 
+fn sliced_values(source: &Tensor) -> i32 {
+    let selected = crate::tensor::slice_rows(&*source, 5, 7);
+    match selected {
+        TensorResult::Ok(tail) => {
+            let expected = [11.0, 12.0, 13.0, 14.0];
+            if crate::tensor::row_count(&tail) != 2 || !same_values(&tail, &expected) { return 143; }
+            let concatenated = crate::tensor::concat_rows(&tail, &tail);
+            match concatenated {
+                TensorResult::Ok(joined) => {
+                    let both = [11.0, 12.0, 13.0, 14.0, 11.0, 12.0, 13.0, 14.0];
+                    if crate::tensor::row_count(&joined) != 4 || !same_values(&joined, &both) { return 144; }
+                },
+                TensorResult::Err(error) => { return 145; },
+            }
+        },
+        TensorResult::Err(error) => { return 146; },
+    }
+    let skipped = crate::tensor::slice_rows(&*source, 3, 3);
+    match skipped {
+        TensorResult::Ok(none) => {
+            if crate::tensor::row_count(&none) != 0 || crate::tensor::column_count(&none) != 2 { return 147; }
+        },
+        TensorResult::Err(error) => { return 148; },
+    }
+    let invalid = crate::tensor::slice_rows(&*source, 5, 8);
+    match invalid { TensorResult::Ok(unexpected) => { return 149; }, TensorResult::Err(error) => {} }
+    return 0;
+}
+
+fn empty_row_extents() -> i32 {
+    let wide = crate::tensor::filled(0, 2147483647, 0.0);
+    match wide {
+        TensorResult::Ok(empty_tensor) => {
+            let sliced = crate::tensor::slice_rows(&empty_tensor, 0, 0);
+            match sliced {
+                TensorResult::Ok(none) => {
+                    if crate::tensor::row_count(&none) != 0 || crate::tensor::column_count(&none) != 2147483647 { return 150; }
+                },
+                TensorResult::Err(error) => { return 151; },
+            }
+        },
+        TensorResult::Err(error) => { return 152; },
+    }
+    let tall = crate::tensor::filled(2147483647, 0, 0.0);
+    match tall {
+        TensorResult::Ok(no_columns) => {
+            let too_tall = crate::tensor::concat_rows(&no_columns, &no_columns);
+            match too_tall { TensorResult::Ok(unexpected) => { return 153; }, TensorResult::Err(error) => { return 0; } }
+        },
+        TensorResult::Err(error) => { return 154; },
+    }
+}
+
+fn sliced_gradient(graph: &mut Graph, source: &Variable, target: &Variable) -> i32 {
+    let upstream = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let seed = crate::tensor::from_slice(4, 2, &upstream);
+    match seed {
+        TensorResult::Ok(weights) => {
+            let propagated = backward_with(&mut *graph, &*target, &weights);
+            match propagated { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return 155; } }
+        },
+        TensorResult::Err(error) => { return 156; },
+    }
+    let derived = crate::tensor::graph::gradient(&*graph, &*source);
+    match derived {
+        TensorResult::Ok(gradient) => {
+            let expected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 8.0, 10.0, 12.0];
+            if same_values(&gradient, &expected) { return 0; }
+            return 157;
+        },
+        TensorResult::Err(error) => { return 158; },
+    }
+}
+
+fn sliced_graph(graph: &mut Graph, source: &Variable) -> i32 {
+    let invalid = crate::tensor::graph::slice_rows(&mut *graph, &*source, 6, 5);
+    match invalid { TensorResult::Ok(unexpected) => { return 159; }, TensorResult::Err(error) => {} }
+    if crate::tensor::graph::count(&*graph) != 1 { return 160; }
+    let picked = crate::tensor::graph::slice_rows(&mut *graph, &*source, 5, 7);
+    match picked {
+        TensorResult::Ok(tail) => {
+            let joined = crate::tensor::graph::concat_rows(&mut *graph, &tail, &tail);
+            match joined {
+                TensorResult::Ok(target) => {
+                    let values = crate::tensor::graph::values(&*graph, &target);
+                    match values {
+                        TensorResult::Ok(output) => {
+                            let both = [11.0, 12.0, 13.0, 14.0, 11.0, 12.0, 13.0, 14.0];
+                            if !same_values(&output, &both) { return 161; }
+                        },
+                        TensorResult::Err(error) => { return 162; },
+                    }
+                    return sliced_gradient(&mut *graph, &*source, &target);
+                },
+                TensorResult::Err(error) => { return 163; },
+            }
+        },
+        TensorResult::Err(error) => { return 164; },
+    }
+}
+
+fn row_slices() -> i32 {
+    let rows = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0];
+    let made = crate::tensor::from_slice(7, 2, &rows);
+    match made {
+        TensorResult::Ok(sample) => {
+            let forward = sliced_values(&sample);
+            if forward != 0 { return forward; }
+            let border = empty_row_extents();
+            if border != 0 { return border; }
+            let mut graph = crate::tensor::graph::create();
+            let added = crate::tensor::graph::input(&mut graph, &sample);
+            match added {
+                TensorResult::Ok(source) => { return sliced_graph(&mut graph, &source); },
+                TensorResult::Err(error) => { return 165; },
+            }
+        },
+        TensorResult::Err(error) => { return 166; },
+    }
+}
+
 fn main() -> i32 {
     let first = matrices(); if first != 0 { return first; }
     let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
@@ -462,5 +583,6 @@ fn main() -> i32 {
     let second = gradients(); if second != 0 { return second; }
     let seeded = vector_seed(); if seeded != 0 { return seeded; }
     let handles = graph_handles(); if handles != 0 { return handles; }
+    let sliced = row_slices(); if sliced != 0 { return sliced; }
     return allocation_rollback();
 }

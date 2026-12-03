@@ -102,6 +102,15 @@ fn copy_region(source: &[u8], target: &mut [u8], source_start: i32, target_start
     return;
 }
 
+fn copy_within(arena: &mut [u8], source_start: i32, target_start: i32, elements: i32) -> () {
+    let first_byte = source_start * 8;
+    let target_byte = target_start * 8;
+    for offset in 0..elements * 8 {
+        arena[target_byte + offset] = arena[first_byte + offset];
+    }
+    return;
+}
+
 pub fn input(graph: &mut Graph, tensor: &Tensor) -> TensorResult<Variable>{
     if !crate::valid(&*tensor) { return TensorResult::<Variable>:: Err(Error::InvalidStorage); }
     let rows = tensor.rows;
@@ -126,10 +135,7 @@ pub fn detach(graph: &mut Graph, source: &Variable) -> TensorResult<Variable> {
     match added {
         TensorResult::Ok(variable) => {
             let target_start = meta(&*graph, variable.index, 5);
-            for element in 0..rows * columns {
-                let value = crate::codec::load(&*graph.arena, source_start + element);
-                crate::codec::store(&mut *graph.arena, target_start + element, value);
-            }
+            copy_within(&mut *graph.arena, source_start, target_start, rows * columns);
             return TensorResult::Ok(variable);
         },
         TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
@@ -353,6 +359,49 @@ fn axis_sum_kernel(arena: &mut [u8], source_start: i32, output: i32, rows: i32, 
     return;
 }
 
+pub fn slice_rows(graph: &mut Graph, source: &Variable, start: i32, end: i32) -> TensorResult<Variable> {
+    if !live(&*graph, &*source) { return TensorResult::<Variable>::Err(Error::InvalidNode); }
+    let source_index = source.index;
+    let rows = meta(&*graph, source_index, 3);
+    let columns = meta(&*graph, source_index, 4);
+    if start < 0 || end < start || end > rows { return TensorResult::<Variable>::Err(Error::Bounds); }
+    let length = end - start;
+    let added = append(&mut *graph, 11, source_index, start, length, columns);
+    match added {
+        TensorResult::Ok(variable) => {
+            let source_start = meta(&*graph, source_index, 5) + start * columns;
+            let target_start = meta(&*graph, variable.index, 5);
+            copy_within(&mut *graph.arena, source_start, target_start, length * columns);
+            return TensorResult::Ok(variable);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+    }
+}
+
+pub fn concat_rows(graph: &mut Graph, first: &Variable, second: &Variable) -> TensorResult<Variable> {
+    if !live(&*graph, &*first) || !live(&*graph, &*second) { return TensorResult::<Variable>::Err(Error::InvalidNode); }
+    let left = first.index;
+    let right = second.index;
+    let columns = meta(&*graph, left, 4);
+    if columns != meta(&*graph, right, 4) { return TensorResult::<Variable>::Err(Error::ShapeMismatch); }
+    let left_rows = meta(&*graph, left, 3);
+    let right_rows = meta(&*graph, right, 3);
+    if left_rows > 2147483647 - right_rows { return TensorResult::<Variable>::Err(Error::SizeOverflow); }
+    let added = append(&mut *graph, 12, left, right, left_rows + right_rows, columns);
+    match added {
+        TensorResult::Ok(variable) => {
+            let left_start = meta(&*graph, left, 5);
+            let right_start = meta(&*graph, right, 5);
+            let target_start = meta(&*graph, variable.index, 5);
+            let split = left_rows * columns;
+            copy_within(&mut *graph.arena, left_start, target_start, split);
+            copy_within(&mut *graph.arena, right_start, target_start + split, right_rows * columns);
+            return TensorResult::Ok(variable);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+    }
+}
+
 fn flag(flags: &[u8], index: i32) -> bool { return flags[index - 1] != 0u8; }
 
 fn reachable(nodes: &[u8], flags: &mut [u8], root: i32) -> () {
@@ -361,10 +410,12 @@ fn reachable(nodes: &[u8], flags: &mut [u8], root: i32) -> () {
     for offset in 0..total {
         let index = total - offset;
         if flags[index - 1] != 0u8 {
-            let left = word(&*nodes, (index - 1) * 8 + 1);
-            let right = word(&*nodes, (index - 1) * 8 + 2);
+            let node = (index - 1) * 8;
+            let left = word(&*nodes, node + 1);
+            let right = word(&*nodes, node + 2);
             if left > 0 { flags[left - 1] = 1u8; }
-            if right > 0 { flags[right - 1] = 1u8; }
+            // A row slice stores its starting row in the second operand slot.
+            if right > 0 && word(&*nodes, node) != 11 { flags[right - 1] = 1u8; }
         }
     }
     return;
@@ -452,6 +503,19 @@ fn differentiate(graph: &mut Graph, flags: &[u8]) -> () {
             axis_sum_backward(&mut *graph.arena, da, output_gradient, rows, columns, operation - 9);
             continue;
         }
+        if operation == 11 {
+            let selected = meta(&*graph, index, 7);
+            range_backward(&mut *graph.arena, da + right * columns, output_gradient, selected);
+            continue;
+        }
+        if operation == 12 {
+            let db = meta(&*graph, right, 6);
+            let split = rows * columns;
+            let rest = meta(&*graph, right, 7);
+            range_backward(&mut *graph.arena, da, output_gradient, split);
+            range_backward(&mut *graph.arena, db, output_gradient + split, rest);
+            continue;
+        }
         if operation == 3 {
             rectifier_backward(&mut *graph.arena, a, da, output_gradient, rows * columns);
         } else {
@@ -472,6 +536,14 @@ fn differentiate(graph: &mut Graph, flags: &[u8]) -> () {
                 }
             }
         }
+    }
+    return;
+}
+
+fn range_backward(arena: &mut [u8], input_gradient: i32, output_gradient: i32, length: i32) -> () {
+    for offset in 0..length {
+        let upstream = crate::codec::load(&*arena, output_gradient + offset);
+        accumulate(&mut *arena, input_gradient + offset, upstream);
     }
     return;
 }
