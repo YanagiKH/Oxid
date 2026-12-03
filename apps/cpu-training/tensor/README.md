@@ -10,13 +10,15 @@ Checked CPU matrices and reverse-mode automatic differentiation, written in Oxid
 
 `broadcast_to(&matrix, rows, columns)` returns a new matrix. Each input dimension must match the requested dimension or have length 1. For example, a `1 × 3` matrix broadcasts to `5 × 3` by repeating its row five times.
 
+`sum_axis(&matrix, 0)` adds rows into a single row. `sum_axis(&matrix, 1)` adds columns into a single column. An empty sum is zero.
+
 `matmul` performs matrix multiplication. `add` and `multiply` require equal shapes. `add_rows` broadcasts a single bias row across a matrix. `relu`, `mean` and `mean_squared_error` provide activation and reduction. Empty means and empty mean squared errors return `EmptyReduction`. A matrix product with a zero inner dimension contains zeros.
 
 The storage fields are private. Shape errors, size overflow and allocation failure return errors. Matrix operations use contiguous `f64` values.
 
 ## Automatic differentiation
 
-Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `mean` or `mse`. Variables belong to the graph that created them.
+Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `sum_axis`, `mean` or `mse`. Variables belong to the graph that created them.
 
 `backward` accepts a scalar loss. It resets previous gradients, visits only nodes that contribute to the loss, and accumulates contributions when an operand is shared. ReLU uses a derivative of zero at zero. `gradient` copies a variable's gradient into a tensor; `gradient_at` reads one gradient value; `values` copies forward values.
 

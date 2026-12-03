@@ -108,6 +108,41 @@ fn broadcast_values(source: &[u8], target: &mut [u8], source_rows: i32, source_c
     return;
 }
 
+fn sum_strided(bytes: &[u8], start: i32, stride: i32, count: i32) -> f64 {
+    let mut sum = 0.0;
+    for element in 0..count { sum = sum + crate::codec::load(&*bytes, start + element * stride); }
+    return sum;
+}
+
+pub fn sum_axis(value: &Tensor, axis: i32) -> TensorResult<Tensor> {
+    if axis < 0 || axis > 1 { return TensorResult::<Tensor>::Err(Error::Bounds); }
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    let rows = value.rows;
+    let columns = value.columns;
+    let mut output_rows = rows;
+    let mut output_columns = columns;
+    if axis == 0 { output_rows = 1; } else { output_columns = 1; }
+    let made = filled(output_rows, output_columns, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            if axis == 0 {
+                for column in 0..columns {
+                    let total = sum_strided(&*value.data, column, columns, rows);
+                    crate::codec::store(&mut output.data, column, total);
+                }
+            } else {
+                for row in 0..rows {
+                    let total = sum_strided(&*value.data, row * columns, 1, columns);
+                    crate::codec::store(&mut output.data, row, total);
+                }
+            }
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
 pub fn from_slice(rows: i32, columns: i32, values: &[f64]) -> TensorResult<Tensor>{
     if rows < 0 || columns < 0 { return TensorResult::<Tensor>:: Err(Error::NegativeShape); }
     if rows != 0 {
