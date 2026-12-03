@@ -49,6 +49,24 @@ fn read_value(reader: &mut Reader) -> Result<f64>{
     return Result::Ok(f64::from_bits(bits));
 }
 fn read_row(reader: &mut Reader, target: &mut Tensor, row: i32, columns: i32) -> Result<()>{
+    let width = columns * 8;
+    let start = reader.offset;
+    if width <= reader.available - start {
+        let end = start + width;
+        let copied = crate::tensor::set_row_from_le_bytes(&mut *target, row, &*reader.scratch[start..end]);
+        match copied {
+            TensorResult::Ok(done) => {
+                if reader.checking {
+                    let previous = reader.checksum;
+                    reader.checksum = crate::tensor::codec::checksum_update(&*reader.scratch[start..end], width, previous);
+                }
+                reader.offset = end;
+                return Result::Ok(());
+            },
+            TensorResult::Err(error) => {},
+        }
+    }
+    // Preserve the same consumed-byte and checksum state for a rejected value.
     for column in 0..columns {
         let read = read_value(&mut *reader);
         match read {

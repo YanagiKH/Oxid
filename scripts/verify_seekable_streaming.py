@@ -171,7 +171,8 @@ def app_cases(check, prefix, command, native):
 def reader_cases(check, prefix, command, native):
     base = oracle.grid(257)
     cases = [(f'start-{start}', base, start, 257, 0, 17) for start in [0, 1, 169, 170, 256]]
-    cases += [('invalid-start', base, 257, 257, 7, 17),
+    cases += [('wide-row', oracle.grid(3, 520, 1), 1, 3, 0, 1),
+              ('invalid-start', base, 257, 257, 7, 17),
               ('invalid-size', base, 1, 257, 4, 0),
               ('truncated', base[:-1], 250, 257, 2, 17),
               ('trailing', base+b'x', 250, 257, 3, 17)]

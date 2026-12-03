@@ -114,7 +114,58 @@ fn seek_existing_reader() -> bool {
         },
     }
 }
+fn finite_row_bits(value: &Tensor) -> bool {
+    let first = get(&*value, 0, 0);
+    match first {
+        TensorResult::Ok(number) => { if number.to_bits() != 9223372036854775808u64 { return false; } },
+        TensorResult::Err(problem) => { return false; },
+    }
+    let second = get(&*value, 0, 1);
+    match second {
+        TensorResult::Ok(number) => { return number == -1.25; },
+        TensorResult::Err(problem) => { return false; },
+    }
+}
+
+fn row_bytes_are_checked_before_writing() -> bool {
+    let made = crate::tensor::filled(2, 2, 1.0);
+    match made {
+        TensorResult::Err(problem) => { return false; },
+        TensorResult::Ok(value) => {
+            let mut tensor = value;
+            let finite = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 128u8,
+                          0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 244u8, 191u8];
+            let written = crate::tensor::set_row_from_le_bytes(&mut tensor, 0, &finite);
+            match written {
+                TensorResult::Err(problem) => { return false; },
+                TensorResult::Ok(done) => {},
+            }
+            if !finite_row_bits(&tensor) { return false; }
+            let infinite = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8,
+                            0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 240u8, 127u8];
+            let rejected = crate::tensor::set_row_from_le_bytes(&mut tensor, 0, &infinite);
+            match rejected {
+                TensorResult::Ok(done) => { return false; },
+                TensorResult::Err(problem) => { if failure_code(Error::Tensor(problem)) != 9 { return false; } },
+            }
+            let unknown = crate::tensor::set_row_from_le_bytes(&mut tensor, 2, &finite);
+            match unknown {
+                TensorResult::Ok(done) => { return false; },
+                TensorResult::Err(problem) => { if failure_code(Error::Tensor(problem)) != 22 { return false; } },
+            }
+            let short = [0u8];
+            let wrong_length = crate::tensor::set_row_from_le_bytes(&mut tensor, 0, &short);
+            match wrong_length {
+                TensorResult::Ok(done) => { return false; },
+                TensorResult::Err(problem) => { if failure_code(Error::Tensor(problem)) != 21 { return false; } },
+            }
+            return finite_row_bits(&tensor);
+        },
+    }
+}
+
 fn main() -> i32 {
+    if arg_count() == 1 && !row_bytes_are_checked_before_writing() { return 111; }
     if arg_count() == 1 && !seek_defaults() { return 109; }
     if arg_count() == 1 && !seek_existing_reader() { return 110; }
     let mut expected_error = 0; let mut expected_rows = 5; let mut size = 2;
