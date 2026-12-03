@@ -141,3 +141,16 @@ Add the [reader package](reader/README.md) and [tensor package](../cpu-training/
 A failed batch does not advance `position`. It closes the file and leaves the reader poisoned; later calls return `Error::Poisoned`. The final batch checks end-of-file and closes the file before it is returned. Further calls return `Error::End`. Dropping a reader also closes its file.
 
 Run the reader test with `oxid test`.
+
+## Compare training performance
+
+From the repository root on Linux or macOS, build and time the Oxid and Rust
+trainers on the same datasets and loss targets.
+
+```sh
+python3 scripts/benchmark_streaming_training.py --oxid "$(command -v oxid)" \
+  --llvm-bin "$OXID_LLVM_BIN" --output training-benchmark.json
+```
+
+The report includes epochs to target, final loss, elapsed time and peak memory.
+Use `--time-bin` if the system's `time` utility is outside `/usr/bin/time`.
