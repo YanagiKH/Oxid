@@ -157,6 +157,8 @@ open project files.
 
 Use Find References on a function or one of its calls to see calls and imports
 that resolve to the same declaration, including calls through import aliases.
+Use it on a parameter, local variable or pattern binding to see where that
+binding is used in its function.
 
 ## Inspect a Rust project before porting it
 
