@@ -59,6 +59,19 @@ helper = { package = 'migration-derive', path = '../derive', optional = true, de
         )
         .unwrap();
     }
+    let sources = [
+        ("app/src/lib.rs", "mod nested;\n#[path = \"alternate.rs\"] mod alternate;\nmod inline { mod leaf; }\nmod safe;\n"),
+        ("app/src/nested.rs", "// Header line\npub unsafe extern \"C\" fn read(value: *const u8) -> u8 { unsafe { *value } }\n#[path = \"sibling.rs\"] mod sibling;\n"),
+        ("app/src/sibling.rs", "trait ProjectValue { fn value<'a>(&'a self) -> &'a str; }\n"),
+        ("app/src/alternate.rs", "pub async fn load() {}\n"),
+        ("app/src/inline/leaf.rs", "pub fn length<const N: usize>() -> usize { N }\n"),
+        ("app/src/safe.rs", "// unsafe async trait\npub const WORDS: &str = \"unsafe async trait\";\n"),
+    ];
+    for (relative, content) in sources {
+        let path = workspace.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
     let json = Command::new(env!("CARGO_BIN_EXE_oxid"))
         .current_dir(&workspace)
         .args(["migrate", "rust", "app/Cargo.toml", "--message-format=json"])
@@ -78,6 +91,29 @@ helper = { package = 'migration-derive', path = '../derive', optional = true, de
     assert_eq!(app["name"], "migration-app");
     assert_eq!(app["version"], "1.2.3");
     assert_eq!(app["rust_version"], "1.80");
+    let findings = app["source_review"].as_array().unwrap();
+    for (path, line, kind) in [
+        ("nested.rs", 2, "Unsafe code"),
+        ("nested.rs", 2, "Raw pointers"),
+        ("nested.rs", 2, "Foreign-function ABI"),
+        ("sibling.rs", 1, "Explicit lifetimes"),
+        ("sibling.rs", 1, "Traits and trait implementations"),
+        ("alternate.rs", 1, "Async code"),
+        ("leaf.rs", 1, "Const generics"),
+        ("main.rs", 1, "Macro definitions or invocations"),
+    ] {
+        assert!(
+            findings.iter().any(|finding| {
+                Path::new(finding["path"].as_str().unwrap()).ends_with(path)
+                    && finding["line"] == line
+                    && finding["kind"] == kind
+            }),
+            "{path}:{line} {kind}: {findings:?}"
+        );
+    }
+    assert!(findings
+        .iter()
+        .all(|finding| { !Path::new(finding["path"].as_str().unwrap()).ends_with("safe.rs") }));
     assert_eq!(app["features"]["tool"][0], "dep:helper");
     assert!(app["targets"]
         .as_array()
