@@ -2,7 +2,7 @@
 //! No runtime.c, executable adapter, object cache or source reopening is used.
 use super::*;
 use crate::frontend::{
-    native_library::{Linkage, Options},
+    native_library::{Linkage, Options, ScalarResult, Signature},
     project::ProjectSources,
 };
 use serde::ser::{Serialize, SerializeSeq, SerializeStruct, Serializer};
@@ -27,11 +27,19 @@ const STATIC_LIBRARY: &str = if cfg!(windows) {
 };
 const HEADER: &str = "oxid_library.h";
 const IMPORT_LIBRARY: &str = "oxid_library.lib";
-const EXPORTS: &str = if cfg!(target_os = "macos") {
-    "_oxid_library_abi_version\n_oxid_library_call_v1\n"
-} else {
-    "{ global: oxid_library_abi_version; oxid_library_call_v1; local: *; };\n"
-};
+const fn exports(result: ScalarResult) -> &'static str {
+    match (cfg!(target_os = "macos"), result) {
+        (true, ScalarResult::I32) => "_oxid_library_abi_version\n_oxid_library_call_v1\n",
+        (true, ScalarResult::Bool) => "_oxid_library_abi_version\n_oxid_library_call_bool_v1\n",
+        (false, ScalarResult::I32) => {
+            "{ global: oxid_library_abi_version; oxid_library_call_v1; local: *; };\n"
+        }
+        (false, ScalarResult::Bool) => {
+            "{ global: oxid_library_abi_version; oxid_library_call_bool_v1; local: *; };\n"
+        }
+    }
+}
+
 const LINK_ARGUMENT_COUNT: usize = if cfg!(target_os = "macos") {
     16
 } else if cfg!(windows) {
@@ -61,7 +69,7 @@ struct PublicationBank {
         &'static str,
         &'static str,
         &'static ProjectSources,
-        usize,
+        Signature,
         &'static Options,
     ); 2],
     version_arguments: [&'static OsStr; 1],
@@ -250,7 +258,7 @@ impl Serialize for Sources<'_> {
 struct Metadata<'a> {
     options: &'a Options,
     project: &'a ProjectSources,
-    parameters: usize,
+    signature: Signature,
     target: &'a str,
     library_sha256: &'a str,
     import_library_sha256: Option<&'a str>,
@@ -271,9 +279,9 @@ impl Serialize for Metadata<'_> {
             row.serialize_field("linkage", "static")?;
         }
         row.serialize_field("export", &self.options.export)?;
-        row.serialize_field("symbol", "oxid_library_call_v1")?;
-        row.serialize_field("parameters", &Parameters(self.parameters))?;
-        row.serialize_field("result", "i32")?;
+        row.serialize_field("symbol", self.signature.result.symbol())?;
+        row.serialize_field("parameters", &Parameters(self.signature.parameters))?;
+        row.serialize_field("result", self.signature.result.name())?;
         row.serialize_field("statuses", &Statuses)?;
         row.serialize_field("target", self.target)?;
         row.serialize_field(
@@ -430,7 +438,7 @@ pub(in crate::frontend) fn compile(
     module: &str,
     header: &str,
     project: &ProjectSources,
-    parameters: usize,
+    signature: Signature,
     options: &Options,
 ) -> Result<(), Box<Diagnostic>> {
     crate::frontend::native_library::require_host()?;
@@ -491,7 +499,11 @@ pub(in crate::frontend) fn compile(
     fs::create_dir(&complete).map_err(io)?;
     fs::write(child(&workspace.0, "program.ll")?, module).map_err(io)?;
     if options.linkage == Linkage::Shared && !cfg!(windows) {
-        fs::write(child(&workspace.0, "exports.map")?, EXPORTS).map_err(io)?;
+        fs::write(
+            child(&workspace.0, "exports.map")?,
+            exports(signature.result),
+        )
+        .map_err(io)?;
     }
     let target = format!(
         "--target={}",
@@ -554,7 +566,10 @@ pub(in crate::frontend) fn compile(
             "/DEFAULTLIB:libcmt",
             "/DEFAULTLIB:libvcruntime",
             "/EXPORT:oxid_library_abi_version",
-            "/EXPORT:oxid_library_call_v1",
+            match signature.result {
+                ScalarResult::I32 => "/EXPORT:oxid_library_call_v1",
+                ScalarResult::Bool => "/EXPORT:oxid_library_call_bool_v1",
+            },
             "program.o",
             "/OUT:complete/oxid_library.dll",
         ];
@@ -658,7 +673,7 @@ pub(in crate::frontend) fn compile(
     let metadata = Metadata {
         options,
         project,
-        parameters,
+        signature,
         target: NativeBuildSettings::new(false).target_triple(),
         library_sha256: ascii(&library_hash),
         import_library_sha256: import_library_hash.as_ref().map(ascii),
