@@ -155,7 +155,14 @@ jobs:
       - name: Verify the signed archives and checksums
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -B scripts/verify_release_provenance.py --distribution dist
+        run: python -B scripts/verify_release_provenance.py --distribution dist --report "$RUNNER_TEMP/oxid-release-verification.json"
+
+      - name: Retain release verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification
+          path: ${{ runner.temp }}/oxid-release-verification.json
+          if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
@@ -193,7 +200,14 @@ jobs:
       - name: Verify downloaded release archives before publishing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -B scripts/verify_release_provenance.py --distribution dist
+        run: python -B scripts/verify_release_provenance.py --distribution dist --report "$RUNNER_TEMP/oxid-release-verification.json"
+
+      - name: Retain release verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification
+          path: ${{ runner.temp }}/oxid-release-verification.json
+          if-no-files-found: error
 
       - name: Publish checksummed standalone binaries
         uses: softprops/action-gh-release@v2

@@ -146,6 +146,51 @@ class ReleaseProvenanceTests(unittest.TestCase):
         with patch.object(verifier.subprocess, "run", side_effect=verify):
             self.assertEqual(self.invoke(args), 1)
 
+    def test_report_records_the_exact_verified_distribution_without_replacing_a_receipt(self):
+        args = self.distribution()
+        with tempfile.TemporaryDirectory() as reports:
+            path = Path(reports) / "verification.json"
+            with patch.object(verifier.subprocess, "run", side_effect=self.verified_download):
+                with patch("sys.stdout", new_callable=io.StringIO):
+                    self.assertEqual(self.invoke([*args, "--report", str(path)]), 0)
+                original = path.read_bytes()
+                self.assertEqual(self.invoke([*args, "--report", str(path)]), 1)
+                self.assertEqual(path.read_bytes(), original)
+            expected = []
+            for name in sorted(verifier.ASSETS):
+                row = {"name": name}
+                for field, suffix in [("sha256", ""), ("checksum_file_sha256", ".sha256"),
+                                      ("attestation_bundle_sha256", ".sigstore.json")]:
+                    row[field] = hashlib.sha256((self.root / (name + suffix)).read_bytes()).hexdigest()
+                expected.append(row)
+            self.assertEqual(json.loads(original), {
+                "schema_version": 1,
+                "repository": verifier.REPOSITORY,
+                "workflow": verifier.WORKFLOW,
+                "source_ref": "refs/tags/v0.9.0",
+                "source_commit": "a" * 40,
+                "archives": expected,
+            })
+            self.assertEqual(list(Path(reports).iterdir()), [path])
+
+    def test_failed_verification_does_not_leave_a_report(self):
+        args = self.distribution()
+        with tempfile.TemporaryDirectory() as reports:
+            path = Path(reports) / "verification.json"
+
+            def verify(command, **kwargs):
+                if Path(command[3]).name == sorted(verifier.ASSETS)[-1]:
+                    return subprocess.CompletedProcess([], 1, "", "invalid signature")
+                return self.verified_download(command, **kwargs)
+
+            with patch.object(verifier.subprocess, "run", side_effect=verify) as run:
+                self.assertEqual(self.invoke([*args, "--report", str(path)]), 1)
+                self.assertEqual(run.call_count, len(verifier.ASSETS))
+            self.assertEqual(list(Path(reports).iterdir()), [])
+        with patch.object(verifier.subprocess, "run") as run:
+            self.assertEqual(self.invoke([*args, "--report", str(self.root / "verification.json")]), 1)
+            run.assert_not_called()
+
     def test_publication_requires_verification_after_download_and_before_upload(self):
         workflow = Path(verifier.__file__).resolve().parents[1] / ".github/workflows/release.yml"
         publish = workflow.read_text().split("\n  publish:\n", 1)[1]
@@ -153,11 +198,14 @@ class ReleaseProvenanceTests(unittest.TestCase):
             "      - name: Verify downloaded release archives before publishing\n"
             "        env:\n"
             "          GH_TOKEN: ${{ github.token }}\n"
-            "        run: python -B scripts/verify_release_provenance.py --distribution dist\n"
+            '        run: python -B scripts/verify_release_provenance.py --distribution dist '
+            '--report "$RUNNER_TEMP/oxid-release-verification.json"\n'
         )
         self.assertEqual(publish.count(check), 1)
         self.assertLess(publish.index("uses: actions/download-artifact@"), publish.index(check))
-        self.assertLess(publish.index(check), publish.index("uses: softprops/action-gh-release@"))
+        report = publish.index("uses: actions/upload-artifact@")
+        self.assertLess(publish.index(check), report)
+        self.assertLess(report, publish.index("uses: softprops/action-gh-release@"))
 
     def test_branch_dispatch_validates_the_same_distribution_without_publish_permissions(self):
         workflow = Path(verifier.__file__).resolve().parents[1] / ".github/workflows/release.yml"
@@ -169,8 +217,11 @@ class ReleaseProvenanceTests(unittest.TestCase):
         self.assertNotIn(": write", branch)
         self.assertNotIn("action-gh-release", branch)
         download = branch.index("uses: actions/download-artifact@")
-        verification = branch.index("python -B scripts/verify_release_provenance.py --distribution dist")
+        verification = branch.index("python -B scripts/verify_release_provenance.py --distribution dist --report ")
+        report = branch.index("uses: actions/upload-artifact@")
         self.assertLess(download, verification)
+        self.assertLess(verification, report)
+        self.assertIn("name: release-verification", branch)
 
 
 if __name__ == "__main__":
