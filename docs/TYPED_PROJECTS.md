@@ -284,7 +284,8 @@ build native programs that use these functions.
 
 Add the [seeded random library](../packages/random/README.md) as a dependency
 and use `seeded(42u32)` to create a generator. Call `below(&mut generator, 100u32)`
-to draw a number from 0 to 99. Reuse the seed to repeat the same sequence.
+to draw a number from 0 to 99. Reuse the seed to repeat the same sequence. Call
+`std::random::try_u32()` for a seed from the operating system. It returns a nonnegative `i64` or `-1` when unavailable.
 
 ## Reading and writing file buffers
 

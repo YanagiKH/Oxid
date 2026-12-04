@@ -599,7 +599,10 @@ fn compile_inner(
     let sleep = module
         .lines()
         .any(|line| line == "declare i32 @__oxid_sleep_millis(i32)");
-    if termination || clock || unix_clock || sleep {
+    let random_u32 = module
+        .lines()
+        .any(|line| line == "declare i64 @__oxid_random_u32()");
+    if termination || clock || unix_clock || sleep || random_u32 {
         let runtime_path = workspace.0.join("runtime.c");
         let runtime = fs::read_to_string(&runtime_path).map_err(io)?;
         let clock_define = if clock {
@@ -617,6 +620,11 @@ fn compile_inner(
         } else {
             ""
         };
+        let random_define = if random_u32 {
+            "#define OXID_RANDOM_U32 1\n#define _DARWIN_C_SOURCE 1\n"
+        } else {
+            ""
+        };
         let time_only = if termination {
             ""
         } else {
@@ -624,7 +632,7 @@ fn compile_inner(
         };
         fs::write(
             runtime_path,
-            format!("#define _POSIX_C_SOURCE 200809L\n{clock_define}{unix_define}{sleep_define}{time_only}{runtime}\n{TERMINATION_RUNTIME}"),
+            format!("#define _POSIX_C_SOURCE 200809L\n{clock_define}{unix_define}{sleep_define}{random_define}{time_only}{runtime}\n{TERMINATION_RUNTIME}"),
         )
         .map_err(io)?;
     }

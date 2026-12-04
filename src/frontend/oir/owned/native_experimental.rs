@@ -372,11 +372,12 @@ pub(super) fn operation<W: PlanWitness>(
         );
         use crate::frontend::builtin_catalog::termination::Function as Process;
         match process {
-            Process::MonotonicMillis | Process::UnixMillis => {
-                let runtime_function = if process == Process::MonotonicMillis {
-                    "__oxid_monotonic_millis"
-                } else {
-                    "__oxid_unix_millis"
+            Process::MonotonicMillis | Process::UnixMillis | Process::RandomU32 => {
+                let runtime_function = match process {
+                    Process::MonotonicMillis => "__oxid_monotonic_millis",
+                    Process::UnixMillis => "__oxid_unix_millis",
+                    Process::RandomU32 => "__oxid_random_u32",
+                    _ => unreachable!("checked wide process operation"),
                 };
                 writeln!(out, "  %{name}_clock = call i64 @{runtime_function}()\n  store i64 %{name}_clock, ptr %s{}, align 8", local.0).unwrap();
                 return;
