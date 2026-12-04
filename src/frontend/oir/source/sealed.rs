@@ -9,6 +9,7 @@ use crate::frontend::{
     ast,
     build_config::NativeSourceNames,
     declaration_index::{self as index, IndexLimits, SourceOwner, WorkMeter},
+    native_library::{ScalarResult, Signature},
     project::{
         budget::{Allocator, ReserveFailure},
         ModuleHeader, ModuleId, ProjectSources, SyntaxFlavor,
@@ -42,7 +43,7 @@ pub(in crate::frontend) struct CheckedScalarLibrary<'s> {
     sources: &'s SourceMap,
     program: VerifiedProgram,
     export: hir::DefId,
-    parameters: usize,
+    signature: Signature,
     limits: IndexLimits,
 }
 
@@ -214,30 +215,36 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
         .get(export.0)
         .filter(|f| f.id == export)
         .ok_or_else(|| vec![*association::bad()])?;
-    if function.result != hir::Ty::I32
-        || function
-            .locals
-            .iter()
-            .take(function.param_count)
-            .any(|p| p.ty != hir::Ty::I32)
-    {
-        return Err(vec![*failure(
-            "library export requires i32 parameters and an i32 result",
-        )]);
-    }
-    let parameters = function.param_count;
+    let supported_result = ScalarResult::from_type(function.result);
+    let result = supported_result
+        .filter(|_| {
+            !function
+                .locals
+                .iter()
+                .take(function.param_count)
+                .any(|p| p.ty != hir::Ty::I32)
+        })
+        .ok_or_else(|| {
+            vec![*failure(
+                "library export requires i32 parameters and an i32 or bool result",
+            )]
+        })?;
+    let signature = Signature {
+        parameters: function.param_count,
+        result,
+    };
     Ok(CheckedScalarLibrary {
         sources: project.sources(),
         program,
         export,
-        parameters,
+        signature,
         limits,
     })
 }
 
 impl CheckedScalarLibrary<'_> {
-    pub(in crate::frontend) fn parameters(&self) -> usize {
-        self.parameters
+    pub(in crate::frontend) fn signature(&self) -> Signature {
+        self.signature
     }
 
     pub(in crate::frontend) fn native_module(

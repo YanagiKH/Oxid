@@ -37,6 +37,8 @@ ARTIFACT_BYTES = 80 * 1024 * 1024
 PROCESS_OUTPUT_BYTES = 64 * 1024
 BACKEND_FILES = ("pyproject.toml", "build_backend/oxid_backend.py", "build_backend/shim.c.in")
 SCHEMA = "oxid-scalar-native-library-v1"
+NATIVE_RESULTS = {"i32": ("int32_t", "oxid_library_call_v1"),
+                  "bool": ("uint8_t", "oxid_library_call_bool_v1")}
 STATUSES = {"success": 0, "overflow": 1, "division_by_zero": 2, "fuel": 3, "invalid_output": 4}
 METADATA_KEYS = {"schema", "abi_version", "export", "symbol", "parameters", "result", "statuses", "target", "profile", "execution_policy", "fuel", "library_sha256", "header_sha256", "compiler_package_version", "compiler_sha256", "ir_sha256", "sources"}
 SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -378,11 +380,16 @@ def run_tool(arguments, cwd, seconds, commands):
     return receipt
 
 
-def native_header(arity):
+def native_header(arity, result="i32"):
     if type(arity) is not int or not 0 <= arity <= 64:
         fail("native arity is outside 0..64")
-    prefix = '#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n/* out must point to caller-owned, writable, naturally aligned int32_t storage.\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t oxid_library_call_v1('
-    return (prefix + ''.join(f'int32_t arg{i}, ' for i in range(arity)) + 'int32_t *out);\n#ifdef __cplusplus\n}\n#endif\n#endif\n').encode()
+    if not isinstance(result, str) or result not in NATIVE_RESULTS:
+        fail("native result must be i32 or bool")
+    c_type, symbol = NATIVE_RESULTS[result]
+    contract = ' Success writes 0 (false) or 1 (true).' if result == "bool" else ''
+    prefix = '#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n'
+    declaration = f'/* out must point to caller-owned, writable, naturally aligned {c_type} storage.{contract}\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t {symbol}('
+    return (prefix + declaration + ''.join(f'int32_t arg{i}, ' for i in range(arity)) + f'{c_type} *out);\n#ifdef __cplusplus\n}}\n#endif\n#endif\n').encode()
 
 
 def validate_bundle(bundle, config, compiler_info, source_records):
@@ -402,7 +409,11 @@ def validate_bundle(bundle, config, compiler_info, source_records):
     arity = data["parameters"]
     if not isinstance(arity, list) or len(arity) > 64 or any(item != "i32" for item in arity):
         fail("native parameters must be zero through 64 i32 values")
-    expected = {"schema": SCHEMA, "abi_version": 1, "export": config["export"], "symbol": "oxid_library_call_v1", "result": "i32", "statuses": STATUSES, "target": host_target(), "profile": config["profile"], "execution_policy": "bounded", "fuel": config["fuel"], "library_sha256": digest(library), "header_sha256": digest(header), "compiler_sha256": compiler_info["sha256"]}
+    result = data["result"]
+    if not isinstance(result, str) or result not in NATIVE_RESULTS:
+        fail("native result must be i32 or bool")
+    _, symbol = NATIVE_RESULTS[result]
+    expected = {"schema": SCHEMA, "abi_version": 1, "export": config["export"], "symbol": symbol, "statuses": STATUSES, "target": host_target(), "profile": config["profile"], "execution_policy": "bounded", "fuel": config["fuel"], "library_sha256": digest(library), "header_sha256": digest(header), "compiler_sha256": compiler_info["sha256"]}
     if any(data.get(key) != value or (type(value) is int and type(data.get(key)) is not int) for key, value in expected.items()):
         fail("native compiler, ABI, target, policy, options, or payload tuple mismatch")
     if not isinstance(data["statuses"], dict) or any(type(value) is not int for value in data["statuses"].values()):
@@ -411,7 +422,7 @@ def validate_bundle(bundle, config, compiler_info, source_records):
         fail("invalid compiler package version")
     if not isinstance(data["ir_sha256"], str) or not SHA.fullmatch(data["ir_sha256"]):
         fail("invalid IR digest")
-    if header != native_header(len(arity)):
+    if header != native_header(len(arity), result):
         fail("header does not match the exact closed scalar ABI")
     records = data["sources"]
     if not isinstance(records, list) or not 1 <= len(records) <= SOURCE_FILES:
@@ -437,12 +448,15 @@ def host_target():
     return platform.machine() + "-unknown-linux-gnu"
 
 
-def render_shim(template, config, arity, library_name):
+def render_shim(template, config, arity, result, library_name):
+    c_type, symbol = NATIVE_RESULTS[result]
     values = {
         "@MODULE@": config["module"], "@EXPORT@": config["call_name"],
         "@ARITY@": str(arity), "@LIBRARY@": library_name,
         "@PY_MAJOR@": str(sys.version_info.major), "@PY_MINOR@": str(sys.version_info.minor),
-        "@PARAMETERS@": ", ".join(["int32_t"] * arity + ["int32_t *"]),
+        "@RESULT_TYPE@": c_type, "@RESULT_IS_BOOL@": str(int(result == "bool")),
+        "@SYMBOL@": symbol,
+        "@PARAMETERS@": ", ".join(["int32_t"] * arity + [c_type + " *"]),
         "@ARGUMENTS@": ", ".join([f"values[{i}]" for i in range(arity)] + ["&output"]),
     }
     text = template.decode("utf-8")
@@ -511,7 +525,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         if not re.search(r"\bclang version 19\.1\.7\b", version["stdout"]):
             fail("the initial backend requires LLVM clang 19.1.7")
         library_name = "liboxid_" + digest(admitted["library"]) + ".so"
-        shim = render_shim(config["payloads"]["build_backend/shim.c.in"], config, admitted["arity"], library_name)
+        shim = render_shim(config["payloads"]["build_backend/shim.c.in"], config, admitted["arity"], admitted["data"]["result"], library_name)
         (stage / "shim.c").write_bytes(shim)
         extension = stage / ("_native" + sysconfig.get_config_var("EXT_SUFFIX"))
         includes = []
