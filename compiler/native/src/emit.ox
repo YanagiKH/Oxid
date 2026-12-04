@@ -1450,15 +1450,26 @@ fn termination_operations_preamble(c: &mut Compiler) -> () {
     return;
 }
 
-pub fn clock_millis(c: &mut Compiler, wall_clock: bool) -> Value {
+fn runtime_wide_call(c: &mut Compiler, instruction: &[u8]) -> Value {
     let prefix = b"  %v";
-    let monotonic = b" = call i64 @__oxid_monotonic_millis()\n";
-    let unix = b" = call i64 @__oxid_unix_millis()\n";
     let id = fresh(&mut *c);
     append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
-    if wall_clock { append(&mut *c, 2, &unix); }
-    else { append(&mut *c, 2, &monotonic); }
+    append(&mut *c, 2, &*instruction);
     return Value { ty: 5, id: id };
+}
+
+pub fn clock_millis(c: &mut Compiler, wall_clock: bool) -> Value {
+    if wall_clock {
+        let unix = b" = call i64 @__oxid_unix_millis()\n";
+        return runtime_wide_call(&mut *c, &unix);
+    }
+    let monotonic = b" = call i64 @__oxid_monotonic_millis()\n";
+    return runtime_wide_call(&mut *c, &monotonic);
+}
+
+pub fn random_u32(c: &mut Compiler) -> Value {
+    let instruction = b" = call i64 @__oxid_random_u32()\n";
+    return runtime_wide_call(&mut *c, &instruction);
 }
 
 fn runtime_flag(c: &mut Compiler, status: i32) -> Value {
@@ -1739,6 +1750,10 @@ fn preamble_resources(c: &mut Compiler) -> () {
     preamble_text_0_0(&mut *c);
     preamble_process_io(&mut *c);
     if c.uses_time { time_preamble(&mut *c); }
+    if c.uses_random {
+        let rng = b"declare i64 @__oxid_random_u32()\n";
+        append(&mut *c, 0, &rng);
+    }
     if c.uses_termination {
         termination_scope_preamble(&mut *c);
         termination_operations_preamble(&mut *c);

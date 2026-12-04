@@ -21,6 +21,7 @@ use crate::model::argument_status_binding;
 use crate::model::monotonic_millis_binding;
 use crate::model::unix_millis_binding;
 use crate::model::sleep_millis_binding;
+use crate::model::random_u32_binding;
 use crate::model::is_time_operation;
 use crate::model::enable_termination_binding;
 use crate::model::termination_requested_binding;
@@ -502,6 +503,7 @@ fn standard_import(c: &mut Compiler) -> i32 {
     let io_name = b"io";
     let fs_name = b"fs";
     let time_name = b"time";
+    let random_name = b"random";
     let process_name = b"process";
     expect_name(&mut *c, &std_name); expect(&mut *c, 45);
     let namespace = token(&*c, c.cursor);
@@ -510,6 +512,11 @@ fn standard_import(c: &mut Compiler) -> i32 {
     expect(&mut *c, 1);
     if word(&*c.source, namespace.start, namespace.end, &fs_name) { return file_import(&mut *c, item); }
     if word(&*c.source, namespace.start, namespace.end, &time_name) { return time_import(&mut *c, item); }
+    if word(&*c.source, namespace.start, namespace.end, &random_name) {
+        let endpoint = b"try_u32";
+        if word(&*c.source, item.start, item.end, &endpoint) { return random_u32_binding(); }
+        fail(&mut *c); return -1;
+    }
     if word(&*c.source, namespace.start, namespace.end, &process_name) { return process_import(&mut *c, item); }
     if word(&*c.source, namespace.start, namespace.end, &io_name) { return stream_import(&mut *c, item); }
     if word(&*c.source, namespace.start, namespace.end, &env_name) {
@@ -751,6 +758,7 @@ fn resolve_imports(c: &mut Compiler) -> () {
         row.target = target;
         c.imports[index] = row;
         if is_time_operation(target) { c.uses_time = true; }
+        if target == random_u32_binding() { c.uses_random = true; }
         if is_termination_operation(target) {
             if !c.process_entry { fail(&mut *c); return; }
             c.uses_termination = true;
