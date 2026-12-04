@@ -418,6 +418,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::WaitForStdin
             | Function::MonotonicMillis
             | Function::UnixMillis
+            | Function::RandomU32
             | Function::SleepMillis => {
                 return Err(bad("process operation requires prepared delivery", span));
             }

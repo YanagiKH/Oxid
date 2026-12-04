@@ -829,6 +829,76 @@ fn unix_time_rounds_toward_the_start_of_a_millisecond() {
     }
 }
 
+#[allow(dead_code)]
+struct RandomU32Carriers {
+    word: u32,
+    buffer: *mut u8,
+    length: usize,
+    os_flags: u32,
+    status: isize,
+    returned: i64,
+}
+
+pub(crate) const fn random_u32_bytes() -> usize {
+    std::mem::size_of::<RandomU32Carriers>()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn random_u32() -> i64 {
+    let mut word = 0_u32;
+    let bytes = std::ptr::from_mut(&mut word).cast::<libc::c_void>();
+    let length = std::mem::size_of::<u32>();
+    // Both calls borrow exactly the initialized four-byte output for the call.
+    #[cfg(target_os = "linux")]
+    let complete =
+        unsafe { libc::getrandom(bytes, length, libc::GRND_NONBLOCK) } == length as isize;
+    #[cfg(target_os = "macos")]
+    let complete = unsafe { libc::getentropy(bytes, length) } == 0;
+    if complete {
+        i64::from(word)
+    } else {
+        -1
+    }
+}
+
+#[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
+pub(crate) fn random_u32() -> i64 {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut std::ffi::c_void,
+            buffer: *mut u8,
+            length: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    let mut word = 0_u32;
+    // A null algorithm handle selects the OS provider under this flag.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            std::ptr::from_mut(&mut word).cast(),
+            std::mem::size_of::<u32>() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status >= 0 {
+        i64::from(word)
+    } else {
+        -1
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(windows, target_env = "msvc", target_arch = "x86_64")
+)))]
+pub(crate) fn random_u32() -> i64 {
+    -1
+}
+
 pub(crate) fn sleep_millis(milliseconds: i32) -> bool {
     if milliseconds <= 0 {
         return milliseconds == 0;
