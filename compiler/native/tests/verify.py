@@ -1928,6 +1928,45 @@ fn main() -> i64 {
     return rows
 
 
+
+def verify_system_random(compiler: Path, clang: Path, runtime: Path, reference: Path,
+                         output: Path, timeout: int) -> list[dict]:
+    evidence = output / "random"
+    sources = evidence / "sources"
+    sources.mkdir(parents=True)
+    source = sources / "word.ox"
+    source.write_text("use std::random::try_u32 as draw; fn main() -> i64 { return draw(); }\n")
+    rows = []
+
+    def observe(name, command):
+        result = run(command, evidence, timeout)
+        require(result.returncode == 0 and not result.stderr
+                and re.fullmatch(rb"[0-9]+\n", result.stdout) is not None
+                and int(result.stdout) < 2**32, name + ": invalid system random word")
+        rows.append(record(evidence, name, command, result))
+
+    observe("reference", [str(reference), "run", str(source), "--edition=typed-preview",
+                          "--entry-mode=result"])
+    for profile in ("dev", "release"):
+        driver.build(compiler, source, clang, runtime, evidence / profile, profile, timeout,
+                     evidence / (profile + "-build"))
+    sources.rename(evidence / "retained-sources")
+    for profile in ("dev", "release"):
+        observe(profile, [str(evidence / profile)])
+
+    for name, declaration, expression in (
+        ("extra-argument", "use std::random::try_u32;", "try_u32(1)"),
+        ("unknown-member", "use std::random::unavailable;", "0i64"),
+    ):
+        rejected = evidence / (name + ".ox")
+        rejected.write_text(f"{declaration} fn main() -> i64 {{ return {expression}; }}\n")
+        command = driver.compiler_command(compiler, rejected, driver.host_target())
+        result = run(command, evidence, timeout)
+        check_source_rejection(name, result, rejected)
+        rows.append(record(evidence, name, command, result))
+    return rows
+
+
 def verify_termination(compiler: Path, clang: Path, runtime: Path, reference: Path,
                        output: Path, timeout: int) -> list[dict]:
     evidence = output / "termination"
@@ -2252,6 +2291,8 @@ def verify(args) -> dict:
             report["file_writes"] = verify_file_writes(compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             report["time"] = verify_time(rebuilt, clang, runtime,
+                args.reference.resolve(strict=True), output, args.timeout)
+            report["random"] = verify_system_random(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             report["termination"] = verify_termination(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)

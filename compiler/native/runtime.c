@@ -1,11 +1,14 @@
-#if (defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION)) && !defined(_POSIX_C_SOURCE)
+#if (defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION) || defined(OXID_RANDOM_U32)) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(OXID_RANDOM_U32) && defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
 #endif
 #include "../../native/typed_preview.c"
 #include "../../native/typed_character.c"
 #include <string.h>
 
-#if defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION)
+#if defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION) || defined(OXID_RANDOM_U32)
 #ifndef OXID_SCALAR_TERMINATION
 #define OXID_TIME_ONLY
 #endif
