@@ -158,6 +158,10 @@ open project files.
 When calling a function in your project, use your editor’s signature help to
 see its parameter names and types. The editor highlights the parameter at your cursor.
 
+Use Rename Symbol on a local variable, parameter or pattern binding to update
+its declaration and uses. A rename is refused if the new name would make a
+reference resolve to another variable.
+
 Use Find References on a function or one of its calls to see calls and imports
 that resolve to the same declaration, including calls through import aliases.
 Use it on a parameter, local variable or pattern binding to see where that
