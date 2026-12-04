@@ -31,7 +31,7 @@ when creating the project.
 
 ## Windows projects
 
-Windows MSVC x64 supports a single project without dependencies on a local NTFS
+Windows MSVC x64 supports a single project without dependencies on a local NTFS or ReFS
 drive. Open the Visual Studio x64 Native Tools Command Prompt with the Windows
 SDK and complete LLVM 19.1.7 toolchain available:
 
@@ -76,7 +76,7 @@ for source limits and path rules.
 | `oxid fmt --check` | List files in the project that need formatting. |
 | `oxid fmt --write` | Apply formatting to project source files. |
 | `oxid doc` | Generate public API documentation under `.oxid/doc/`. |
-| `oxid lsp --stdio` | Check open editor buffers and provide formatting. |
+| `oxid lsp --stdio` | Check, format and navigate your code in the editor. |
 | `oxid lock` | Record local dependency inputs in `oxid.lock`. |
 | `oxid doctor --native` | Check the native tools, SDK and project configuration. |
 
@@ -150,6 +150,22 @@ type-correct project, you can jump to each field in a read, assignment or
 borrow, such as `&settings.display`. Type arguments and type parameters link to
 their declarations. Navigation follows visible imports and reads unsaved source. See the [language server contract](../rfcs/0065-typed-language-server.md)
 and [navigation scope](../rfcs/0066-editor-symbol-navigation.md).
+
+Hover over a function call to see its signature, or over a parameter, local
+binding or record field to see its declaration. Hover reads unsaved changes in
+open project files.
+
+Use Find References on a function or one of its calls to see calls and imports
+that resolve to the same declaration, including calls through import aliases.
+
+## Inspect a Rust project before porting it
+
+With the project's Cargo toolchain installed, run `oxid migrate rust`. You can also
+pass a project directory or its `Cargo.toml`. The report lists workspace members,
+targets and direct dependencies, and flags build scripts, procedural macros and
+native library interfaces for review. Add `--message-format=json` to save the
+details for another tool. The command reads Cargo metadata offline. It leaves
+the project files unchanged and does not build Rust code.
 
 ## Generate API documentation
 
@@ -267,6 +283,10 @@ Use `open_read(&path)` when you want to read from a pipe.
 
 Use `open_append(&path)` from `std::fs` to add bytes at the end of a file.
 It creates the file when needed and preserves existing contents.
+
+Use `create_new(&path)` to acquire a new file without overwriting an existing
+one. The existence check and creation happen together. An existing file returns
+`OpenResult::Error(17)` on Linux, macOS and Windows.
 
 Add the [file I/O library](../packages/file_io/oxid.toml) as a local dependency
 and import `read_exact` and `write_all` through its dependency name. `read_exact`

@@ -6,6 +6,7 @@ mod uri;
 
 use crate::{frontend, project_cli};
 use documents::{string, Documents};
+use frontend::editor::NavigationRequest;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -220,7 +221,7 @@ impl Server {
                         Ok(()) => response(
                             writer,
                             id,
-                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
+                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"hoverProvider":true,"referencesProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
                         )?,
                         Err(message) => error(writer, id, -32602, &message)?,
                     }
@@ -268,9 +269,19 @@ impl Server {
             }
             return Ok(None);
         }
-        if method == "textDocument/definition" {
+        let navigation = match method {
+            "textDocument/definition" => Some(NavigationRequest::Definition),
+            "textDocument/hover" => Some(NavigationRequest::Hover),
+            "textDocument/references" => Some(NavigationRequest::References {
+                include_declaration: params["context"]["includeDeclaration"]
+                    .as_bool()
+                    .unwrap_or(false),
+            }),
+            _ => None,
+        };
+        if let Some(request) = navigation {
             if let Some(id) = id {
-                match self.definition(params) {
+                match self.navigation(params, request) {
                     Ok(value) => response(writer, id, value)?,
                     Err(message) => error(writer, id, -32803, &message)?,
                 }
@@ -517,7 +528,7 @@ impl Server {
         }
         Ok(json!({"isIncomplete":incomplete,"items":items}))
     }
-    fn definition(&self, params: &Value) -> Result<Value, String> {
+    fn navigation(&self, params: &Value, request: NavigationRequest) -> Result<Value, String> {
         let document = self
             .documents
             .find(string(&params["textDocument"], "uri")?)
@@ -541,7 +552,14 @@ impl Server {
             .collect();
         let overlay = frontend::editor::SourceOverlay::new(&entries)?;
         let graphs = project_cli::editor_project_graphs(&document.path, self.explicit_typed)?;
+        let references = matches!(request, NavigationRequest::References { .. });
+        let limit = if references {
+            frontend::editor::MAX_REFERENCES
+        } else {
+            32
+        };
         let mut locations = Vec::new();
+        let mut previews = Vec::new();
         let (mut files, mut bytes) = (0, 0);
         for graph in graphs {
             if !graph
@@ -551,12 +569,13 @@ impl Server {
             {
                 continue;
             }
-            let found = frontend::editor::definition(
+            let found = frontend::editor::navigate(
                 &graph.packages,
                 graph.entry.as_deref(),
                 &overlay,
                 &document.path,
                 offset,
+                request,
             )
             .map_err(|errors| {
                 errors.first().map_or_else(
@@ -567,19 +586,31 @@ impl Server {
             files += found.files;
             bytes += found.bytes;
             if files > 1024 || bytes > 8 * 1024 * 1024 {
-                return Err("definition lookup exceeds the source limit".into());
+                return Err("navigation exceeds the source limit".into());
             }
-            if let Some(found) = found.location {
+            if let Some(preview) = found.preview {
+                if !previews.contains(&preview) {
+                    previews.push(preview);
+                }
+            }
+            for found in found.locations {
                 let value = json!({"uri":self.uri_for_path(Path::new(&found.path))?,"range":range(found.start,found.end)});
                 if !locations.contains(&value) {
                     locations.push(value);
                 }
-                if locations.len() > 32 {
-                    return Err("navigation exceeds the definition result limit".into());
-                }
+            }
+            if locations.len() > limit || previews.len() > 32 {
+                return Err("navigation exceeds the result limit".into());
             }
         }
-        Ok(if locations.is_empty() {
+        if matches!(request, NavigationRequest::Hover) {
+            return Ok(if previews.is_empty() {
+                Value::Null
+            } else {
+                json!({"contents":{"kind":"plaintext","value":previews.join("\n\n")}})
+            });
+        }
+        Ok(if locations.is_empty() && !references {
             Value::Null
         } else {
             Value::Array(locations)

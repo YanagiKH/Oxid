@@ -12,7 +12,7 @@ tensor = "../Oxid/apps/cpu-training/tensor"
 
 Adjust the paths to your checkout. `reader::open(path, batch_size)` returns `reader::Result<reader::Reader>`. Call `reader::next(&mut reader)` to receive a `tensor::data::Batch`; its input and target tensors belong to the caller.
 
-Use `reader::open_at(path, batch_size, start_row)` to start at a zero-based row. It requires `0 <= start_row < row_count`; a negative or past-end start returns `Error::InvalidStartRow`. Start 0 has the same sequential behavior as `open`, including support for nonseekable inputs. A positive start requires a seekable file and returns `Error::Io(code)` if the OS refuses the seek. The reader closes that file before returning the error.
+Use `reader::open_at(path, batch_size, start_row)` to start at a zero-based row. It requires `0 <= start_row < row_count`; a negative or past-end start returns `Error::InvalidStartRow`. Start 0 reads sequentially and accepts streams such as named pipes. A positive start requires a regular file. Opening an unsupported file or failing to seek returns `Error::Io(code)` and releases the file.
 
 After a successful seek, any header prefetch is discarded and `position` becomes `start_row`. `row_count` is still the full header count and `remaining` is `row_count - position`. Only the header, selected rows and exact file ending are validated. Skipped rows are not decoded or checked for finite values. Keep the dataset unchanged while using a reader.
 

@@ -8,13 +8,15 @@ from pathlib import Path
 import selectors
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import threading
 import time
 import zlib
 
-from data_pipeline_verification import ROOT, STREAMING_TRAINING_SOURCES, Verification, native_limits, sha
+from data_pipeline_verification import (ROOT, STREAMING_TRAINING_SOURCES, Verification,
+                                        competing_runs, native_limits, sha)
 import streaming_training_oracle as oracle
 
 DATA = Path('tests/data/reader.oxds')
@@ -164,6 +166,12 @@ def checkpoint_cases(check, label, command, directory, native):
 
     expected = slots('whole')
     require(slots('split') == expected, label+': resumed model or shuffle state differ')
+    contenders = competing_runs([*command, source, '3', str(batch_size), *flags, '--checkpoint',
+                                  directory/'contested'], directory, check.environment(native), native)
+    contest_statuses = sorted(result.returncode for result in contenders)
+    require(contest_statuses == [0, 1] and not any(result.stderr for result in contenders),
+            label+': exactly one trainer should acquire a new checkpoint prefix')
+    require(slots('contested') == expected, label+': the competing trainer changed the checkpoint')
     selected_start = 24 + start * 24
     selected_digest = zlib.crc32(payload[selected_start:])
     for epoch, raw in zip((2, 3), expected):
@@ -191,6 +199,20 @@ def checkpoint_cases(check, label, command, directory, native):
     evaluate('refuse-evaluation-shape', wrong_shape, 1)
     require(slots('split') == expected, label+': failed evaluation changed the checkpoint')
 
+    data_pipe = directory/'dataset-pipe'
+    os.mkfifo(data_pipe, 0o600)
+    check.command(label+'-refuse-positive-start-on-pipe', [*command, '--evaluate', directory/'split',
+                  data_pipe, '4', str(evaluation_start)], directory, 1, native=native, timeout=15)
+    good_checkpoint = directory/'pipe-checkpoint.a'
+    good_checkpoint.write_bytes(expected[0])
+    checkpoint_pipe = directory/'pipe-checkpoint.b'
+    os.mkfifo(checkpoint_pipe, 0o600)
+    check.command(label+'-refuse-checkpoint-pipe', [*command, '--evaluate', directory/'pipe-checkpoint',
+                  evaluation_path, '4'], directory, 1, native=native, timeout=15)
+    require(slots('split') == expected and good_checkpoint.read_bytes() == expected[0]
+            and stat.S_ISFIFO(data_pipe.stat().st_mode) and stat.S_ISFIFO(checkpoint_pipe.stat().st_mode),
+            label+': rejecting a pipe changed the input or checkpoints')
+
     second = directory/'split.b'
     second.write_bytes(expected[1][:37])
     previous = evaluate('evaluate-previous-after-damage')
@@ -207,6 +229,8 @@ def checkpoint_cases(check, label, command, directory, native):
     require(slots('split') == expected, label+': failed restore changed a checkpoint')
     check.report['cases'].append({'name': label, 'epochs': 3, 'native': native,
                                   'validation_rows': len(evaluation_rows), 'validation_loss': validation_loss,
+                                  'unsupported_pipe_paths_refused': True,
+                                  'contested_new_prefix_statuses': contest_statuses,
                                   'checkpoint_sha256': [hashlib.sha256(raw).hexdigest() for raw in expected]})
     check.save()
 

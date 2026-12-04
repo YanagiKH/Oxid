@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify absolute dataset starts, selected-row SGD and source-free native use."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -131,6 +132,12 @@ def reader_cases(check, prefix, command, native):
     result = check.command(prefix+'-over-4gib', [*command, str(start), str(rows), '0', '1'],
                            large, native=native)
     require(result.stdout == b'', 'sparse row/state oracle failed')
+    writerless = directory(check, prefix+'-refuse-pipe-open-at')
+    os.mkfifo(writerless/'input.oxds', 0o600)
+    result = check.command(prefix+'-refuse-pipe-open-at', [*command, '1', '5', str(1000+errno.EINVAL), '2'],
+                           writerless, native=native, timeout=15)
+    require(result.stdout == b'', 'positive dataset start accepted a writerless pipe')
+
     pipe = directory(check, prefix+'-nonseekable')
     path = pipe/'input.oxds'
     os.mkfifo(path, 0o600)
@@ -141,14 +148,14 @@ def reader_cases(check, prefix, command, native):
     try:
         require(os.write(descriptor, payload) == len(payload), 'short FIFO fixture write')
         (pipe/'retained-fifo-input').write_bytes(payload)
-        result = check.command(prefix+'-nonseekable', [*command, '1', '5', '1029', '2'],
+        result = check.command(prefix+'-nonseekable', [*command, '1', '5', str(1000+errno.ESPIPE), '2', '1'],
                                pipe, native=native)
         require(result.stdout == b'', 'nonseekable reader failed to return its OS error')
     finally:
         os.close(descriptor)
     check.report.setdefault('inputs', []).append({'path': str(pipe/'retained-fifo-input'),
         'bytes': len(payload), 'sha256': hashlib.sha256(payload).hexdigest(),
-        'transport': 'named FIFO', 'expected_seek_error': 29})
+        'transport': 'named FIFO', 'expected_seek_error': errno.ESPIPE})
     check.save()
 
 

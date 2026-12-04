@@ -25,7 +25,7 @@ oxid run -- data/sample.oxds 30 4 3
 .oxid/bin/streaming-training data/sample.oxds 30 4 3
 ```
 
-These commands train on rows 3 through 7 of the eight-row sample. The default is row 0. Every epoch and both loss measurements use the selected suffix; reported row and batch counts describe that suffix. A starting row must be smaller than the dataset's row count. The file must support seeking when the start is greater than zero.
+These commands train on rows 3 through 7 of the eight-row sample. The default is row 0. Every epoch and both loss measurements use the selected suffix; reported row and batch counts describe that suffix. A starting row must be smaller than the dataset's row count. Use a regular dataset file when the start is greater than zero.
 
 The reader validates the header, selected rows and exact file ending. Skipped rows are outside that validation, even when prefetched while reading the header.
 

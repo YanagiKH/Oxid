@@ -8,6 +8,7 @@ import os
 import resource
 from pathlib import Path
 import shutil
+import stat
 import struct
 import subprocess
 import time
@@ -15,6 +16,7 @@ import zlib
 
 import cpu_training_oracles as oracle
 import linux_native_target as native_target
+from data_pipeline_verification import competing_runs
 
 ROOT = Path(__file__).resolve().parents[1]
 APPLICATION = ROOT / 'apps/cpu-training'
@@ -49,6 +51,7 @@ def main():
     compilers = [p.resolve(strict=True) for p in args.compilers]
     compiler_pins = [{'path': str(p), 'sha256': digest(p)} for p in compilers]
     record = {'status': 'running', 'controller_sha256': digest(__file__),
+              'shared_controller_sha256': digest(Path(__file__).with_name('data_pipeline_verification.py')),
               'oracle_sha256': digest(oracle.__file__), 'sources': pins,
               'compilers': compiler_pins, 'target': host.triple,
               'commands': [], 'gradients': [], 'training': [], 'deployments': []}
@@ -59,13 +62,13 @@ def main():
     def save():
         (output / 'result.json').write_text(json.dumps(record, indent=2, allow_nan=False) + '\n')
 
-    def invoke(name, argv, cwd, expected=None, status=0, native=False, stderr=b''):
+    def invoke(name, argv, cwd, expected=None, status=0, native=False, stderr=b'', timeout=300):
         directory = output / 'commands' / name
         directory.mkdir(parents=True)
         started = time.monotonic()
         result = subprocess.run([str(x) for x in argv], cwd=cwd,
                                 env={} if native else environment,
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                                 preexec_fn=native_limits if native else None)
         (directory / 'stdout').write_bytes(result.stdout)
         (directory / 'stderr').write_bytes(result.stderr)
@@ -100,6 +103,14 @@ def main():
                          key=lambda pair: pair[1]['updates'])
         if resumed[0] != continuous[0] or resumed[1]['updates'] != 50:
             raise ValueError('resumed training differs from continuous training')
+        contenders = competing_runs([binary, 'train', 'contested', '50'], directory, {}, True)
+        statuses = sorted(result.returncode for result in contenders)
+        if statuses not in ([0, 1], [0, 2]) or any(result.stderr for result in contenders):
+            raise ValueError('exactly one trainer should acquire a new checkpoint prefix')
+        completed = max((checkpoint(directory / ('contested.' + suffix)) for suffix in ('a', 'b')),
+                        key=lambda pair: pair[1]['updates'])
+        if completed[0] != continuous[0]:
+            raise ValueError('the competing trainer changed the completed checkpoint')
         before = {p.name: p.read_bytes() for p in (first, second)}
         invoke(name + '-existing', [binary, 'train', 'resume', '1'], directory, status=2, native=True)
         if before != {p.name: p.read_bytes() for p in (first, second)}:
@@ -142,7 +153,15 @@ def main():
         invoke(name + '-io-error', [binary, 'resume', 'resume', '1'], directory, status=1, native=True)
         if second.read_bytes() != old[0]:
             raise ValueError('fatal I/O failure modified the valid checkpoint')
-        first.rmdir(); first.write_bytes(old[0])
+        first.rmdir()
+        os.mkfifo(first, 0o600)
+        for mode in ('train', 'resume'):
+            invoke(name + '-refuse-pipe-' + mode, [binary, mode, 'resume', '1'],
+                   directory, status=1, native=True, timeout=5)
+        if not stat.S_ISFIFO(first.stat().st_mode) or second.read_bytes() != old[0]:
+            raise ValueError('rejecting a checkpoint pipe changed the checkpoint paths')
+        first.unlink()
+        first.write_bytes(old[0])
         second.write_bytes(b'\0' * (17 * 1024 * 1024))
         invoke(name + '-read-memory-limit', [binary, 'resume', 'resume', '1'], directory, status=1, native=True)
         if first.read_bytes() != old[0]:
@@ -156,6 +175,8 @@ def main():
         record['training'].append({'name': name, 'resume_bit_equal': True,
                                    'updates': 2000, 'independent_loss': loss,
                                    'recovery_cases': len(mutations), 'fatal_io_preserved': True,
+                                   'checkpoint_pipe_refused': True,
+                                   'contested_new_prefix_statuses': statuses,
                                    'read_memory_failure_preserved': True, 'stress_updates': 20000,
                                    'address_space_limit': 32 * 1024 * 1024, 'open_file_limit': 32})
         save()

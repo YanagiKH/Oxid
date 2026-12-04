@@ -11,6 +11,7 @@ mod doctor_cli;
 mod frontend;
 mod https;
 mod lsp_cli;
+mod migration_cli;
 mod program_arguments;
 mod program_environment;
 mod program_termination;
@@ -43,6 +44,9 @@ fn main() {
         std::process::exit(code);
     }
     if let Some(code) = doctor_cli::dispatch(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = migration_cli::dispatch(&args) {
         std::process::exit(code);
     }
     if let Some(code) = project_cli::dispatch(&mut args) {

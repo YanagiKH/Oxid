@@ -41,8 +41,18 @@ pub(crate) struct EditorSymbols {
     pub bytes: usize,
 }
 
-pub(crate) struct EditorDefinition {
-    pub location: Option<EditorLocation>,
+pub(crate) const MAX_REFERENCES: usize = 512;
+
+#[derive(Clone, Copy)]
+pub(crate) enum NavigationRequest {
+    Definition,
+    Hover,
+    References { include_declaration: bool },
+}
+
+pub(crate) struct EditorNavigation {
+    pub locations: Vec<EditorLocation>,
+    pub preview: Option<String>,
     pub files: usize,
     pub bytes: usize,
 }
@@ -170,14 +180,15 @@ pub(crate) fn complete(
     super::driver::editor_complete(packages, entry, overlay, path, offset)
 }
 
-pub(crate) fn definition(
+pub(crate) fn navigate(
     packages: &[super::PackageSpec],
     entry: Option<&Path>,
     overlay: &SourceOverlay<'_>,
     path: &Path,
     offset: usize,
-) -> Result<EditorDefinition, Vec<EditorDiagnostic>> {
-    super::driver::editor_definition(packages, entry, overlay, path, offset)
+    request: NavigationRequest,
+) -> Result<EditorNavigation, Vec<EditorDiagnostic>> {
+    super::driver::editor_navigation(packages, entry, overlay, path, offset, request)
 }
 
 pub(crate) fn symbols(

@@ -213,7 +213,7 @@ fn fresh(options: &Options, rows: i32, initial: Model) -> TensorResult<Summary> 
                 seed: options.seed, shuffled: options.shuffle, random_state: crate::tensor::model::random_state(&random),
                 dataset_checksum: measurement.digest };
             if options.checkpoint_mode != 0 {
-                let written = save_slot(&*options, 0, &model, progress);
+                let written = crate::checkpoint::save_new(&*options.checkpoints.first, &model, progress);
                 match written { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Summary>::Err(error); }, }
             }
             return fit(&*options, &mut model, progress, 1, measurement.loss);

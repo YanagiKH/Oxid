@@ -118,6 +118,7 @@ pub(super) fn open(path: &[u8], mode: FileOpenMode) -> Result<i32, i32> {
     let access = match mode {
         FileOpenMode::Read | FileOpenMode::ReadRegular => 0,
         FileOpenMode::Create => 0x0001 | 0x0100 | 0x0200,
+        FileOpenMode::CreateNew => 0x0001 | 0x0100 | 0x0400,
         FileOpenMode::Append => 0x0001 | 0x0100 | 0x0008,
     };
     let flags = 0x8000 | 0x0080 | access;

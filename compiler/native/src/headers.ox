@@ -45,6 +45,7 @@ use crate::model::file_open_regular_read_binding;
 use crate::model::file_read_binding;
 use crate::model::file_close_binding;
 use crate::model::file_create_binding;
+use crate::model::file_create_new_binding;
 use crate::model::file_append_binding;
 use crate::model::file_write_binding;
 use crate::model::file_sync_binding;
@@ -394,6 +395,7 @@ fn file_import(c: &mut Compiler, item: Token) -> i32 {
     let read_some = b"read_some";
     let close = b"close";
     let create = b"create";
+    let create_new = b"create_new";
     let append_name = b"open_append";
     let write_some = b"write_some";
     let sync_all = b"sync_all";
@@ -406,6 +408,7 @@ fn file_import(c: &mut Compiler, item: Token) -> i32 {
     if word(&*c.source, item.start, item.end, &read_some) { return file_read_binding(); }
     if word(&*c.source, item.start, item.end, &close) { return file_close_binding(); }
     if word(&*c.source, item.start, item.end, &create) { return file_create_binding(); }
+    if word(&*c.source, item.start, item.end, &create_new) { return file_create_new_binding(); }
     if word(&*c.source, item.start, item.end, &append_name) { return file_append_binding(); }
     if word(&*c.source, item.start, item.end, &write_some) { return file_write_binding(); }
     if word(&*c.source, item.start, item.end, &sync_all) { return file_sync_binding(); }

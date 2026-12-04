@@ -14,6 +14,17 @@ fn same_path(source: &str, path: &Path) -> bool {
     source == path || source.canonicalize().is_ok_and(|source| source == path)
 }
 
+fn matching_module<'a>(
+    owner: SourceOwner<'a>,
+    path: &Path,
+) -> Option<(ModuleId, &'a crate::frontend::source::SourceFile)> {
+    (0..owner.count()).find_map(|ordinal| {
+        let module = ModuleId(ordinal);
+        let source = owner.file(module).ok()?;
+        same_path(source.path(), path).then_some((module, source))
+    })
+}
+
 fn path_name(syntax: &ast::Program, path: ast::ItemPath) -> Option<Span> {
     match path {
         ast::ItemPath::Unqualified(span) => Some(span),
@@ -241,38 +252,38 @@ fn projection_use(syntax: &ast::Program, offset: usize) -> Option<Span> {
     })
 }
 
-pub(in crate::frontend) fn definition(
+pub(in crate::frontend) fn declaration_target(
     owner: SourceOwner<'_>,
     project: &crate::frontend::project::ProjectSources,
     path: &Path,
     offset: usize,
-) -> Result<Option<EditorLocation>, Vec<Diagnostic>> {
-    let sources = project.sources();
-    let found = (0..owner.count()).find_map(|ordinal| {
-        let module = ModuleId(ordinal);
-        let source = owner.file(module).ok()?;
-        same_path(source.path(), path).then_some((module, source))
-    });
-    let Some((module, source)) = found else {
+    include_preview: bool,
+) -> Result<Option<Span>, Vec<Diagnostic>> {
+    let Some((module, source)) = matching_module(owner, path) else {
         return Ok(None);
     };
     if offset > source.text().len() || !source.text().is_char_boundary(offset) {
         return Ok(None);
     }
     let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+    if include_preview {
+        if let Some(span) = declared_name_at(syntax, offset) {
+            return Ok(Some(span));
+        }
+    }
     for function in &syntax.functions {
         if contains(function.name, offset) {
-            return Ok(location(sources, function.name));
+            return Ok(Some(function.name));
         }
         if let Some(span) = local_definition(source, syntax, function, offset) {
-            return Ok(location(sources, span));
+            return Ok(Some(span));
         }
     }
     if let Some(path) = projection_use(syntax, offset) {
         return match crate::frontend::oir::record_projection_definition(
             project, owner, path, offset,
         ) {
-            Ok(target) => Ok(target.and_then(|span| location(sources, span))),
+            Ok(target) => Ok(target),
             Err(errors)
                 if errors
                     .iter()
@@ -290,7 +301,7 @@ pub(in crate::frontend) fn definition(
             .iter()
             .find(|parameter| source.text_at(parameter.name) == source.text_at(name))
         {
-            return Ok(location(sources, parameter.name));
+            return Ok(Some(parameter.name));
         }
     }
     let selected_value = value_use(syntax, offset);
@@ -331,10 +342,248 @@ pub(in crate::frontend) fn definition(
         (None, None) => return Ok(None),
     };
     match target {
-        Ok(target) => Ok(target.and_then(|span| location(sources, span))),
+        Ok(target) => Ok(target),
         Err(error) if matches!(error.code, "E0400" | "E0500") => Err(vec![*error]),
         Err(_) => Ok(None),
     }
+}
+
+enum FunctionPath {
+    Call(ast::ItemPath),
+    Qualified(ast::PathId),
+}
+
+struct FunctionSite {
+    path: FunctionPath,
+    name: Span,
+    alias: Option<Span>,
+}
+
+impl FunctionSite {
+    fn target(
+        &self,
+        query: &mut index::QuerySession<'_, '_>,
+        module: ModuleId,
+    ) -> Result<Option<Span>, Vec<Diagnostic>> {
+        let file = self.name.file;
+        let result = match self.path {
+            FunctionPath::Call(path) => query.callee(module, ItemPathRef { file, path }, false),
+            FunctionPath::Qualified(path) => {
+                match query.qualified_value_endpoint(module, QualifiedPathRef { file, path }) {
+                    Ok(index::QualifiedValueEndpoint::Function(id)) => Ok(id),
+                    Ok(index::QualifiedValueEndpoint::Variant(_)) => return Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+        };
+        match result.and_then(|id| query.function_declaration_name(id)) {
+            Ok(target) => Ok(target),
+            Err(error) if matches!(error.code, "E0400" | "E0500") => Err(vec![*error]),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+fn function_sites(syntax: &ast::Program) -> impl Iterator<Item = FunctionSite> + '_ {
+    let calls = syntax.expressions.iter().filter_map(|expression| {
+        let (path, name) = match expression.kind {
+            ast::ExprKind::Call { callee, .. } => {
+                (FunctionPath::Call(callee), path_name(syntax, callee)?)
+            }
+            ast::ExprKind::QualifiedValue { path, .. }
+                if syntax.paths.get(path.0)?.root == ast::PathRoot::Crate =>
+            {
+                (
+                    FunctionPath::Qualified(path),
+                    path_name(syntax, ast::ItemPath::Absolute(path))?,
+                )
+            }
+            _ => return None,
+        };
+        Some(FunctionSite {
+            path,
+            name,
+            alias: None,
+        })
+    });
+    let imports = syntax.imports.iter().filter_map(|import| {
+        if syntax.paths.get(import.path.0)?.root != ast::PathRoot::Crate {
+            return None;
+        }
+        let path = ast::ItemPath::Absolute(import.path);
+        Some(FunctionSite {
+            path: FunctionPath::Call(path),
+            name: path_name(syntax, path)?,
+            alias: Some(import.alias),
+        })
+    });
+    imports.chain(calls)
+}
+
+pub(in crate::frontend) fn function_references(
+    owner: SourceOwner<'_>,
+    path: &Path,
+    offset: usize,
+    include_declaration: bool,
+) -> Result<Vec<Span>, Vec<Diagnostic>> {
+    let Some((module, source)) = matching_module(owner, path) else {
+        return Ok(Vec::new());
+    };
+    if offset > source.text().len() || !source.text().is_char_boundary(offset) {
+        return Ok(Vec::new());
+    }
+    let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+    let declared = syntax
+        .functions
+        .iter()
+        .find(|function| contains(function.name, offset));
+    let selected = function_sites(syntax).find(|site| {
+        contains(site.name, offset) || site.alias.is_some_and(|alias| contains(alias, offset))
+    });
+    if declared.is_none() && selected.is_none() {
+        return Ok(Vec::new());
+    }
+    let limits = IndexLimits::default();
+    let work = WorkMeter::new(limits.work);
+    let mut allocator = Allocator::default();
+    let facts = index::collect_originals(owner, limits, &work, &mut allocator)
+        .map_err(|error| vec![*error])?;
+    let index = facts.finish(&work, &mut allocator)?;
+    let mut query = index.query(&work);
+    let target = if let Some(declared) = declared {
+        Some(declared.name)
+    } else if let Some(site) = selected {
+        site.target(&mut query, module)?
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        return Ok(Vec::new());
+    };
+
+    let mut references = Vec::new();
+    if include_declaration {
+        references.push(target);
+    }
+    for ordinal in 0..owner.count() {
+        let module = ModuleId(ordinal);
+        let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+        for site in function_sites(syntax) {
+            if site.target(&mut query, module)? == Some(target) {
+                if references.len() >= MAX_REFERENCES {
+                    return Err(vec![*Diagnostic::new(
+                        "E0400",
+                        "editor",
+                        "function references exceed the result limit",
+                        Some(target),
+                    )]);
+                }
+                references.push(site.name);
+            }
+        }
+    }
+    references.sort_unstable_by_key(|span| (span.file.0, span.start, span.end));
+    Ok(references)
+}
+
+fn declared_name_at(syntax: &ast::Program, offset: usize) -> Option<Span> {
+    let fields = syntax.records.iter().flat_map(|record| {
+        std::iter::once(record.name).chain(record.fields.iter().map(|field| field.name))
+    });
+    let variants = syntax.enums.iter().flat_map(|enumeration| {
+        std::iter::once(enumeration.name)
+            .chain(enumeration.variants.iter().map(|variant| variant.name))
+    });
+    let bindings = syntax.functions.iter().flat_map(|function| {
+        function
+            .params
+            .iter()
+            .map(|parameter| parameter.name)
+            .chain(function.blocks.iter().flat_map(|block| {
+                block
+                    .body
+                    .iter()
+                    .filter_map(|statement| match statement.kind {
+                        ast::StmtKind::Let { name, .. } | ast::StmtKind::ForRange { name, .. } => {
+                            Some(name)
+                        }
+                        _ => None,
+                    })
+            }))
+    });
+    fields
+        .chain(variants)
+        .chain(bindings)
+        .find(|span| contains(*span, offset))
+}
+
+pub(in crate::frontend) fn declaration_text(owner: SourceOwner<'_>, name: Span) -> Option<String> {
+    let module = owner.module_for_file(name.file).ok()?;
+    let syntax = owner.ast(module).ok()?;
+    let source = owner.file(module).ok()?;
+    let preview = |start, end| clipped(source.text_at(source.span(start, end)), 2048);
+    let visibility = |public: Option<Span>| if public.is_some() { "pub " } else { "" };
+    for function in &syntax.functions {
+        if function.name == name {
+            return Some(format!(
+                "{}fn {}",
+                visibility(function.public),
+                preview(name.start, function.result.span.end)
+            ));
+        }
+        for parameter in &function.params {
+            if parameter.name == name {
+                return Some(preview(name.start, parameter.ty.span.end).into());
+            }
+        }
+        for statement in function.blocks.iter().flat_map(|block| &block.body) {
+            if let ast::StmtKind::Let {
+                name: binding,
+                annotation,
+                ..
+            } = statement.kind
+            {
+                if binding == name {
+                    let end = annotation.map_or(name.end, |ty| ty.span.end);
+                    return Some(preview(statement.span.start, end).into());
+                }
+            }
+            if let ast::StmtKind::ForRange { name: binding, .. } = statement.kind {
+                if binding == name {
+                    return Some(format!("for {}", preview(name.start, name.end)));
+                }
+            }
+        }
+    }
+    for record in &syntax.records {
+        if record.name == name {
+            return Some(format!(
+                "{}struct {}",
+                visibility(record.public),
+                preview(name.start, name.end)
+            ));
+        }
+        for field in &record.fields {
+            if field.name == name {
+                return Some(preview(field.span.start, field.ty.span.end).into());
+            }
+        }
+    }
+    for enumeration in &syntax.enums {
+        if enumeration.name == name {
+            return Some(format!(
+                "{}enum {}",
+                visibility(enumeration.public),
+                preview(name.start, name.end)
+            ));
+        }
+        for variant in &enumeration.variants {
+            if variant.name == name {
+                return Some(preview(variant.span.start, variant.span.end).into());
+            }
+        }
+    }
+    None
 }
 
 fn local_definition(

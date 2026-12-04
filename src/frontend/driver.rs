@@ -310,13 +310,15 @@ pub(super) fn editor_complete(
         .map_err(|errors| super::editor::diagnostics(sources, &errors))
 }
 
-pub(super) fn editor_definition(
+pub(super) fn editor_navigation(
     packages: &[PackageSpec],
     entry: Option<&Path>,
     overlay: &super::project::editor_sources::SourceOverlay<'_>,
     path: &Path,
     offset: usize,
-) -> Result<super::editor::EditorDefinition, Vec<super::editor::EditorDiagnostic>> {
+    request: super::editor::NavigationRequest,
+) -> Result<super::editor::EditorNavigation, Vec<super::editor::EditorDiagnostic>> {
+    use super::editor::{navigation, NavigationRequest};
     let prepared =
         prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
@@ -327,10 +329,42 @@ pub(super) fn editor_definition(
         }
     };
     let sources = prepared.project().sources();
-    let location = super::editor::navigation::definition(owner, prepared.project(), path, offset)
-        .map_err(|errors| super::editor::diagnostics(sources, &errors))?;
-    Ok(super::editor::EditorDefinition {
-        location,
+    let diagnose = |errors: Vec<Diagnostic>| super::editor::diagnostics(sources, &errors);
+    let (locations, preview) = match request {
+        NavigationRequest::References {
+            include_declaration,
+        } => {
+            let references =
+                navigation::function_references(owner, path, offset, include_declaration)
+                    .map_err(diagnose)?;
+            let locations = references
+                .into_iter()
+                .filter_map(|span| super::editor::location(sources, span))
+                .collect();
+            (locations, None)
+        }
+        NavigationRequest::Definition | NavigationRequest::Hover => {
+            let hover = matches!(request, NavigationRequest::Hover);
+            let target =
+                navigation::declaration_target(owner, prepared.project(), path, offset, hover)
+                    .map_err(diagnose)?;
+            if hover {
+                (
+                    Vec::new(),
+                    target.and_then(|span| navigation::declaration_text(owner, span)),
+                )
+            } else {
+                let locations = target
+                    .and_then(|span| super::editor::location(sources, span))
+                    .into_iter()
+                    .collect();
+                (locations, None)
+            }
+        }
+    };
+    Ok(super::editor::EditorNavigation {
+        locations,
+        preview,
         files: sources.files().len(),
         bytes: sources
             .files()

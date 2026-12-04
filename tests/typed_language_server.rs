@@ -218,6 +218,11 @@ impl Client {
             response["result"]["capabilities"]["textDocumentSync"]["change"],
             2
         );
+        assert_eq!(response["result"]["capabilities"]["hoverProvider"], true);
+        assert_eq!(
+            response["result"]["capabilities"]["referencesProvider"],
+            true
+        );
     }
     fn open(&mut self, uri: &str, text: &str) {
         self.notify(
@@ -655,6 +660,108 @@ fn malformed_frame_rejects_before_source_access() {
 fn position_at(text: &str, needle: &str) -> Value {
     let prefix = &text[..text.find(needle).unwrap()];
     json!({"line":prefix.bytes().filter(|byte|*byte==b'\n').count(),"character":prefix.rsplit('\n').next().unwrap().encode_utf16().count()})
+}
+
+#[test]
+fn function_references_use_import_identity_and_unsaved_utf16_positions() {
+    let project = Project::new();
+    let saved = "mod alpha;\nmod beta;\nuse crate::alpha::value as named;\nfn main()->i32{return named() + crate::beta::value();}";
+    let edited = "mod alpha;\nmod beta;\nuse crate::alpha::value as named;\nuse std::time::monotonic_millis;\nfn main()->i32{let note='🦀';let now=monotonic_millis();return named() + crate::beta::value() + crate::alpha::value();}";
+    let child = "pub fn value()->i32{return 1;}";
+    project.package("", "references", "", saved);
+    project.write("src/alpha.ox", child);
+    project.write("src/beta.ox", child);
+    let main = project.uri("src/main.ox");
+    let alpha = project.uri("src/alpha.ox");
+    let mut client = Client::spawn(&project, false);
+    client.initialize(&project);
+    client.open(&main, saved);
+    client.open(&alpha, child);
+    client.change(&main, 2, json!([{"text":edited}]));
+    for (uri, position, include_declaration, expected_count) in [
+        (&main, position_at(edited, "named;"), false, 3),
+        (&main, position_at(edited, "named()"), true, 4),
+        (&alpha, position_at(child, "value()"), true, 4),
+    ] {
+        let result = client.request(
+            "textDocument/references",
+            json!({"textDocument":{"uri":uri},
+            "position":position,"context":{"includeDeclaration":include_declaration}}),
+        );
+        let locations = result["result"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{result}"));
+        assert_eq!(locations.len(), expected_count, "{result}");
+        for (needle, width) in [("value as named", 5), ("named()", 5), ("value();}", 5)] {
+            let start = position_at(edited, needle);
+            let mut end = start.clone();
+            end["character"] = json!(start["character"].as_u64().unwrap() + width);
+            assert!(
+                locations.contains(&json!({"uri":main,"range":{"start":start,"end":end}})),
+                "{needle}: {result}"
+            );
+        }
+        assert_eq!(
+            locations.iter().any(|location| location["uri"] == alpha),
+            include_declaration
+        );
+    }
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(project.0.join("src/main.ox")).unwrap(),
+        saved
+    );
+    project.unchanged();
+}
+
+#[test]
+fn hover_shows_declarations_from_unsaved_sources() {
+    let p = Project::new();
+    let source = "mod math;\nuse crate::math::twice as compute;\nstruct Counter{value:i32}\nfn main()->i32{let note='🦀';let total:i32=compute(21);let count=Counter{value:total};return count.value;}";
+    let saved_module = "pub fn twice(amount:i32)->i32{return amount+amount;}";
+    let edited_module = "pub fn twice(input:i32) -> i32 {return input+input;}";
+    p.write("main.ox", source);
+    p.write("math.ox", saved_module);
+    let main = p.uri("main.ox");
+    let math = p.uri("math.ox");
+    let mut client = Client::spawn(&p, true);
+    client.initialize(&p);
+    client.open(&main, source);
+    client.open(&math, edited_module);
+    for (uri, text, needle, expected) in [
+        (
+            &main,
+            source,
+            "compute(21)",
+            "pub fn twice(input:i32) -> i32",
+        ),
+        (&main, source, "total};", "let total:i32"),
+        (&main, source, "value;", "value:i32"),
+        (&main, source, "Counter{value:total", "struct Counter"),
+        (&math, edited_module, "input:i32", "input:i32"),
+        (&math, edited_module, "input+input", "input:i32"),
+    ] {
+        let response = client.request(
+            "textDocument/hover",
+            json!({"textDocument":{"uri":uri},"position":position_at(text,needle)}),
+        );
+        assert_eq!(
+            response["result"],
+            json!({"contents":{"kind":"plaintext","value":expected}}),
+            "{needle}: {response}"
+        );
+    }
+    let response = client.request(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":main},"position":position_at(source,"21)")}),
+    );
+    assert_eq!(response.get("result"), Some(&Value::Null), "{response}");
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(p.0.join("math.ox")).unwrap(),
+        saved_module
+    );
+    p.unchanged();
 }
 
 #[test]
