@@ -897,6 +897,7 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
         || plan.has_program_arguments()
         || plan.has_clock()
         || plan.has_unix_clock()
+        || plan.has_random_u32()
         || plan.has_sleep();
     #[cfg(all(
         target_os = "windows",
@@ -1358,6 +1359,14 @@ fn runtime_storage_bytes<W: PlanWitness>(
         runtime_bytes,
         if plan.has_unix_clock() {
             crate::program_termination::unix_clock_bytes()
+        } else {
+            0
+        },
+    )?;
+    let runtime_bytes = add(
+        runtime_bytes,
+        if plan.has_random_u32() {
+            crate::program_termination::random_u32_bytes()
         } else {
             0
         },
@@ -3989,6 +3998,9 @@ fn emit_selected<W: PlanWitness, R: EmittedFunctions>(
     if plan.has_unix_clock() {
         out.write_str("declare i64 @__oxid_unix_millis()\n")
             .unwrap();
+    }
+    if plan.has_random_u32() {
+        out.write_str("declare i64 @__oxid_random_u32()\n").unwrap();
     }
     if plan.has_sleep() {
         out.write_str("declare i32 @__oxid_sleep_millis(i32)\n")

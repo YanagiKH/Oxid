@@ -207,7 +207,7 @@ fn current_builtin_endpoint(
             || (sources.text(segments[0])? == "std"
                 && matches!(
                     sources.text(segments[1])?,
-                    "fs" | "env" | "process" | "time"
+                    "fs" | "env" | "process" | "time" | "random"
                 )))
     {
         return experimental_endpoint(sources, segments, work, at);
@@ -262,7 +262,7 @@ fn experimental_endpoint(
 ) -> Result<BuiltinItem, Box<Diagnostic>> {
     if segments.len() == 3 {
         if sources.text(segments[0])? == "std"
-            && matches!(sources.text(segments[1])?, "process" | "time")
+            && matches!(sources.text(segments[1])?, "process" | "time" | "random")
         {
             return process_endpoint(sources, segments, work, at).map(BuiltinItem::Process);
         }
@@ -2260,7 +2260,10 @@ impl<'s> DeclarationIndex<'s> {
             if view.root() == ast::PathRoot::Std
                 && segments.len() == 3
                 && self.tables.sources.text(segments[0])? == "std"
-                && matches!(self.tables.sources.text(segments[1])?, "process" | "time")
+                && matches!(
+                    self.tables.sources.text(segments[1])?,
+                    "process" | "time" | "random"
+                )
             {
                 let selected = process_endpoint(self.tables.sources, segments, work, view.span())?;
                 if !self.builtin_set().process().contains(selected) {

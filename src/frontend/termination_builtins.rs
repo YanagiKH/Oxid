@@ -1,4 +1,4 @@
-//! Packed standard-library operations for termination notifications and time.
+//! Packed standard-library operations for termination notifications, time and system randomness.
 use super::{experimental, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,10 +11,11 @@ pub(in crate::frontend) enum Function {
     SleepMillis,
     UnixMillis,
     WaitStdin,
+    RandomU32,
 }
 impl Function {
     pub const SIGNALS: [Self; 4] = [Self::Enable, Self::Requested, Self::Wait, Self::WaitStdin];
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Enable,
         Self::Requested,
         Self::Wait,
@@ -22,6 +23,7 @@ impl Function {
         Self::SleepMillis,
         Self::UnixMillis,
         Self::WaitStdin,
+        Self::RandomU32,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -32,11 +34,13 @@ impl Function {
             Self::MonotonicMillis => "monotonic_millis",
             Self::SleepMillis => "sleep_millis",
             Self::UnixMillis => "unix_millis",
+            Self::RandomU32 => "try_u32",
         }
     }
     pub fn path(self) -> [&'static str; 3] {
         let module = match self {
             Self::MonotonicMillis | Self::SleepMillis | Self::UnixMillis => "time",
+            Self::RandomU32 => "random",
             _ => "process",
         };
         ["std", module, self.name()]
@@ -46,7 +50,7 @@ impl Function {
     }
     pub fn result_ty(self) -> Ty {
         match self {
-            Self::MonotonicMillis | Self::UnixMillis => Ty::I64,
+            Self::MonotonicMillis | Self::UnixMillis | Self::RandomU32 => Ty::I64,
             _ => Ty::Bool,
         }
     }
@@ -59,6 +63,7 @@ impl Function {
             Self::MonotonicMillis => experimental::Function::MonotonicMillis,
             Self::SleepMillis => experimental::Function::SleepMillis,
             Self::UnixMillis => experimental::Function::UnixMillis,
+            Self::RandomU32 => experimental::Function::RandomU32,
         }
     }
     pub fn signature(self) -> experimental::Signature {
@@ -70,11 +75,10 @@ impl Function {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::frontend) struct Inventory(u8);
 impl Inventory {
-    pub(super) const MASK: u8 = (1 << Function::ALL.len()) - 1;
-    // Only the enclosing sealed packed inventory can construct these bits.
+    // The enclosing catalog owns all eight bits.
     pub(super) fn from_bits(bits: u8) -> Self {
-        debug_assert!(bits & !Self::MASK == 0);
-        Self(bits & Self::MASK)
+        const { assert!(Function::ALL.len() == u8::BITS as usize) };
+        Self(bits)
     }
     pub fn contains(self, item: Function) -> bool {
         self.0 & (1 << item as u8) != 0

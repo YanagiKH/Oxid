@@ -14,3 +14,8 @@ oxid test
 ```
 
 The example prints `68`.
+
+When a repeatable seed is unnecessary, call `std::random::try_u32` to get one
+word from the operating system. It returns an `i64` in `0..=4294967295` or `-1`
+if the operating system cannot supply randomness. Check the result before
+converting it with `.to_u32_checked()` and passing it to `seeded`.

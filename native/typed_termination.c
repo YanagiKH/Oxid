@@ -339,3 +339,37 @@ int32_t __oxid_sleep_millis(int32_t milliseconds) {
     return sleep_positive((uint32_t)milliseconds);
 }
 #endif
+
+#ifdef OXID_RANDOM_U32
+#if defined(__linux__)
+#include <sys/random.h>
+
+int64_t __oxid_random_u32(void) {
+    uint32_t word;
+    if (getrandom(&word, sizeof(word), GRND_NONBLOCK) != sizeof(word)) return -1;
+    return (int64_t)word;
+}
+#elif defined(__APPLE__)
+#include <unistd.h>
+
+int64_t __oxid_random_u32(void) {
+    uint32_t word;
+    if (getentropy(&word, sizeof(word)) != 0) return -1;
+    return (int64_t)word;
+}
+#elif defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__))
+#include <windows.h>
+#include <bcrypt.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "bcrypt.lib")
+#endif
+
+int64_t __oxid_random_u32(void) {
+    uint32_t word;
+    if (BCryptGenRandom(NULL, (PUCHAR)&word, sizeof(word), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return -1;
+    return (int64_t)word;
+}
+#else
+int64_t __oxid_random_u32(void) { return -1; }
+#endif
+#endif
