@@ -433,8 +433,8 @@ pub(in crate::frontend) fn references(
         return Ok(Vec::new());
     }
     let syntax = owner.ast(module).map_err(|error| vec![*error])?;
-    if let Some(references) = local_references(source, syntax, offset, include_declaration)? {
-        return Ok(references);
+    if let Some(local) = local_references(source, syntax, offset, include_declaration)? {
+        return Ok(local.references);
     }
     let declared = syntax
         .functions
@@ -844,12 +844,19 @@ fn local_definition(
     visible_local(&local_bindings(source, syntax, function, name), name)
 }
 
+pub(in crate::frontend) struct LocalReferences {
+    pub name: Span,
+    pub declaration: Span,
+    pub references: Vec<Span>,
+    pub shorthand: bool,
+}
+
 fn local_references(
     source: &super::super::source::SourceFile,
     syntax: &ast::Program,
     offset: usize,
     include_declaration: bool,
-) -> Result<Option<Vec<Span>>, Vec<Diagnostic>> {
+) -> Result<Option<LocalReferences>, Vec<Diagnostic>> {
     let Some(function) = syntax
         .functions
         .iter()
@@ -910,7 +917,37 @@ fn local_references(
     }
     references.sort_unstable_by_key(|span| (span.start, span.end));
     references.dedup();
-    Ok(Some(references))
+    let shorthand = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.body)
+        .any(|statement| {
+            if let ast::StmtKind::DestructureRecord { fields, .. } = &statement.kind {
+                fields
+                    .iter()
+                    .any(|field| field.binding == target && field.field == target)
+            } else {
+                false
+            }
+        });
+    Ok(Some(LocalReferences {
+        name,
+        declaration: target,
+        references,
+        shorthand,
+    }))
+}
+
+pub(in crate::frontend) fn local_at(
+    owner: SourceOwner<'_>,
+    path: &Path,
+    offset: usize,
+) -> Result<Option<LocalReferences>, Vec<Diagnostic>> {
+    let Some((module, source)) = matching_module(owner, path) else {
+        return Ok(None);
+    };
+    let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+    local_references(source, syntax, offset, true)
 }
 
 pub(in crate::frontend) fn symbols(

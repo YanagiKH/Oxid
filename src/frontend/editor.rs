@@ -59,6 +59,12 @@ pub(crate) struct EditorNavigation {
     pub bytes: usize,
 }
 
+pub(crate) struct EditorLocalRename {
+    pub selection: EditorLocation,
+    pub name: String,
+    pub edits: Vec<(EditorLocation, String)>,
+}
+
 pub(crate) struct EditorSignature {
     pub label: String,
     pub parameters: Vec<String>,
@@ -197,6 +203,17 @@ pub(crate) fn navigate(
     request: NavigationRequest,
 ) -> Result<EditorNavigation, Vec<EditorDiagnostic>> {
     super::driver::editor_navigation(packages, entry, overlay, path, offset, request)
+}
+
+pub(crate) fn rename_local(
+    packages: &[super::PackageSpec],
+    entry: Option<&Path>,
+    overlay: &SourceOverlay<'_>,
+    path: &Path,
+    offset: usize,
+    replacement: Option<&str>,
+) -> Result<Option<EditorLocalRename>, String> {
+    super::driver::editor_rename_local(packages, entry, overlay, path, offset, replacement)
 }
 
 pub(crate) fn symbols(

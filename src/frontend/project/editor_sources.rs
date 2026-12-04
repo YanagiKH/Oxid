@@ -40,6 +40,21 @@ impl<'a> SourceOverlay<'a> {
         Ok(Self { entries })
     }
 
+    pub(in crate::frontend) fn replacing<'b>(
+        &'b self,
+        path: &'b Path,
+        text: &'b str,
+    ) -> Vec<(&'b Path, &'b str)> {
+        let mut entries: Vec<_> = self
+            .entries
+            .iter()
+            .copied()
+            .filter(|(key, _)| *key != path)
+            .collect();
+        entries.push((path, text));
+        entries
+    }
+
     pub(in crate::frontend) fn text(&self, path: &Path) -> Option<&str> {
         if let Some((_, text)) = self.entries.iter().find(|(key, _)| *key == path) {
             return Some(text);
