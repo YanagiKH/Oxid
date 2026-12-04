@@ -75,11 +75,10 @@ impl Function {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::frontend) struct Inventory(u8);
 impl Inventory {
-    pub(super) const MASK: u8 = ((1u16 << Function::ALL.len()) - 1) as u8;
-    // Only the enclosing sealed packed inventory can construct these bits.
+    // The enclosing catalog owns all eight bits.
     pub(super) fn from_bits(bits: u8) -> Self {
-        debug_assert!(bits & !Self::MASK == 0);
-        Self(bits & Self::MASK)
+        const { assert!(Function::ALL.len() == u8::BITS as usize) };
+        Self(bits)
     }
     pub fn contains(self, item: Function) -> bool {
         self.0 & (1 << item as u8) != 0
