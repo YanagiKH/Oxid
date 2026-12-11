@@ -97,17 +97,74 @@ fn unverified_unused_declarations_are_rejected_before_tools_and_artifacts() {
     }
 }
 #[test]
-fn unsupported_execution_and_debug_settings_do_not_create_managed_outputs() {
-    for (execution, option) in [("hosted", "--no-debug-info"), ("bounded", "--debug-info")] {
+fn unsupported_debug_settings_do_not_create_managed_outputs() {
+    for execution in ["hosted", "bounded"] {
         let fixture = Fixture::new("fn main()->i32{return 42;}");
         fs::write(fixture.0.join("oxid.toml"), format!("[project]\nname=\"native-scope\"\nedition=\"typed-preview\"\nentry=\"main.ox\"\n[build]\nentry-mode=\"result\"\n[execution]\npolicy=\"{execution}\"\n")).unwrap();
         denial(fixture.invoke(&[
             "build",
             "--profile=release",
-            option,
+            "--debug-info",
             "--message-format=json",
         ]));
         fixture.clean();
+    }
+}
+
+#[test]
+#[ignore = "requires the Windows MSVC x64 LLVM 19.1.7 toolchain"]
+fn windows_hosted_native_long_running_programs_keep_their_entry_contracts() {
+    const RESULT: &str = "fn main()->i32{let mut i=0;while i<2000000{i=i+1;}return i;}";
+    const PROCESS: &str = r#"
+use std::io::WriteSomeStatus;
+use std::io::write_some;
+fn main() -> i32 {
+    let mut i = 0;
+    while i < 2000000 { i = i + 1; }
+    let bytes = b"ok\n";
+    let sent = write_some(&bytes);
+    match sent {
+        WriteSomeStatus::Written(count) => { if count == 3 { return 42; } return 2; },
+        WriteSomeStatus::Error(code) => { return 3; },
+    }
+}
+"#;
+
+    for (mode, source, status, stdout) in [
+        ("result", RESULT, 0, b"2000000\n".as_slice()),
+        ("process", PROCESS, 42, b"ok\n".as_slice()),
+    ] {
+        for (profile, policy) in [("dev", "hosted"), ("release", "hosted"), ("dev", "bounded")] {
+            let fixture = Fixture::new(source);
+            fs::write(
+                fixture.0.join("oxid.toml"),
+                format!("[project]\nname=\"hosted-loop\"\nedition=\"typed-preview\"\nentry=\"main.ox\"\n[build]\nentry-mode=\"{mode}\"\n[execution]\npolicy=\"{policy}\"\n"),
+            ).unwrap();
+            let build = Command::new(env!("CARGO_BIN_EXE_oxid"))
+                .current_dir(&fixture.0)
+                .args(["build", "--profile", profile])
+                .output().unwrap();
+            assert!(build.status.success(), "{mode} {profile} {policy}: {build:?}");
+            let deployed = fixture.0.join("deployed.exe");
+            fs::rename(fixture.0.join(".oxid/bin/hosted-loop.exe"), &deployed).unwrap();
+            fs::remove_dir_all(fixture.0.join(".oxid")).unwrap();
+            fs::remove_file(fixture.0.join("main.ox")).unwrap();
+            fs::remove_file(fixture.0.join("oxid.toml")).unwrap();
+            let output = Command::new(deployed)
+                .current_dir(&fixture.0)
+                .env("PATH", fixture.0.join("no-tools"))
+                .env_remove("OXID_LLVM_BIN")
+                .output().unwrap();
+            if policy == "hosted" {
+                assert_eq!(output.status.code(), Some(status), "{mode} {profile}: {output:?}");
+                assert_eq!(output.stdout, stdout, "{mode} {profile}: {output:?}");
+                assert!(output.stderr.is_empty(), "{mode} {profile}: {output:?}");
+            } else {
+                assert_eq!(output.status.code(), Some(1), "{mode}: {output:?}");
+                assert!(output.stdout.is_empty(), "{mode}: {output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains("fuel"), "{mode}: {output:?}");
+            }
+        }
     }
 }
 
