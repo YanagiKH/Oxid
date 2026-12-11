@@ -350,7 +350,7 @@ int64_t __oxid_random_u32(void) {
     return (int64_t)word;
 }
 #elif defined(__APPLE__)
-#include <unistd.h>
+#include <sys/random.h>
 
 int64_t __oxid_random_u32(void) {
     uint32_t word;
