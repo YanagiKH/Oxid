@@ -46,9 +46,10 @@ pub(in crate::frontend) enum Item {
     OpenRegularRead,
     ReadVariable,
     CreateNew,
+    AllocationId,
 }
 impl Item {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -82,6 +83,7 @@ impl Item {
         Self::OpenRegularRead,
         Self::ReadVariable,
         Self::CreateNew,
+        Self::AllocationId,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -108,6 +110,7 @@ impl Item {
             Self::ReadVariable => "read_variable",
             Self::Create => "create",
             Self::CreateNew => "create_new",
+            Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
             Self::SyncAll => "sync_all",
@@ -181,6 +184,7 @@ impl Item {
             Self::ReadVariable => Function::ReadVariable,
             Self::Create => Function::Create,
             Self::CreateNew => Function::CreateNew,
+            Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
             Self::SyncAll => Function::SyncAll,
@@ -304,6 +308,7 @@ pub(in crate::frontend) enum Function {
     OpenRegularRead,
     ReadVariable,
     CreateNew,
+    AllocationId,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -346,7 +351,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -372,6 +377,7 @@ impl Function {
         Self::OpenRegularRead,
         Self::ReadVariable,
         Self::CreateNew,
+        Self::AllocationId,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -391,6 +397,7 @@ impl Function {
             Self::ReadVariable => Item::ReadVariable,
             Self::Create => Item::Create,
             Self::CreateNew => Item::CreateNew,
+            Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
             Self::SyncAll => Item::SyncAll,
@@ -450,7 +457,7 @@ impl Function {
             | UnixMillis => ([unit; 3], 0),
             WaitForTermination | WaitForStdin | SleepMillis => ([scalar(Ty::I32), unit, unit], 1),
             Take => ([exclusive, unit, unit], 1),
-            Len | Capacity => ([shared, unit, unit], 1),
+            Len | Capacity | AllocationId => ([shared, unit, unit], 1),
             Reserve | Truncate => ([exclusive, scalar(Ty::I32), unit], 2),
             Push => ([exclusive, scalar(Ty::U8), unit], 2),
             Extend => ([exclusive, bytes(BorrowKind::Shared), unit], 2),
@@ -475,7 +482,7 @@ impl Function {
         let result = match self {
             New | Take => ValueTy::Owned(AggregateTy::ByteBuf),
             Len | Capacity | ArgCount => ValueTy::Scalar(Ty::I32),
-            MonotonicMillis | UnixMillis => ValueTy::Scalar(Ty::I64),
+            MonotonicMillis | UnixMillis | AllocationId => ValueTy::Scalar(Ty::I64),
             Truncate => ValueTy::Scalar(Ty::Unit),
             EnableTermination | TerminationRequested | WaitForTermination | WaitForStdin
             | SleepMillis => ValueTy::Scalar(Ty::Bool),
@@ -537,6 +544,7 @@ const STDIN_WAIT_ITEM_BIT: usize = 48;
 const FILE_REGULAR_READ_ITEM_BIT: usize = 49;
 const READ_VARIABLE_ITEM_BIT: usize = 50;
 const FILE_CREATE_NEW_ITEM_BIT: usize = 51;
+const ALLOCATION_ID_ITEM_BIT: usize = 52;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -545,6 +553,7 @@ impl Item {
             Self::OpenRegularRead => FILE_REGULAR_READ_ITEM_BIT,
             Self::ReadVariable => READ_VARIABLE_ITEM_BIT,
             Self::CreateNew => FILE_CREATE_NEW_ITEM_BIT,
+            Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
             Self::EnableTermination => PROCESS_ITEM_START,
             Self::TerminationRequested => PROCESS_ITEM_START + 1,
@@ -637,7 +646,8 @@ impl Inventory {
             assert!(STDIN_WAIT_ITEM_BIT < FILE_REGULAR_READ_ITEM_BIT);
             assert!(FILE_REGULAR_READ_ITEM_BIT < READ_VARIABLE_ITEM_BIT);
             assert!(READ_VARIABLE_ITEM_BIT < FILE_CREATE_NEW_ITEM_BIT);
-            assert!(FILE_CREATE_NEW_ITEM_BIT < 60);
+            assert!(FILE_CREATE_NEW_ITEM_BIT < ALLOCATION_ID_ITEM_BIT);
+            assert!(ALLOCATION_ID_ITEM_BIT < 60);
         }
         debug_assert!(legacy < 9);
         ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
@@ -1008,7 +1018,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 25));
+        assert_eq!((all.enums(), all.functions()), (6, 26));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

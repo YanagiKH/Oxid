@@ -97,6 +97,15 @@ int32_t __oxid_scalar_bytebuf_operation(int32_t operation, oxid_bytebuf *buffer,
     return operation == 7 ? 0 : result.tag;
 }
 
+uint64_t __oxid_scalar_bytebuf_allocation_id(oxid_bytebuf *buffer) {
+    uint64_t result;
+    uint64_t budget = 0;
+    int32_t status = __oxid_bytebuf_operation_hosted(12, buffer, 0, 0,
+        NULL, 0, &budget, &result);
+    if (status != 0) invalid_heap_resource(status);
+    return result;
+}
+
 uint8_t *__oxid_scalar_bytebuf_view(const oxid_bytebuf *value, int32_t *length) {
     uint8_t *bytes;
     int32_t status = __oxid_bytebuf_view(value, 0, 0, 0, &bytes, length);

@@ -383,6 +383,8 @@ fn byte_import(c: &mut Compiler) -> i32 {
     if word(&*c.source, item.start, item.end, &resize) { return byte_operation_binding(6); }
     if word(&*c.source, item.start, item.end, &shrink) { return byte_operation_binding(7); }
     if word(&*c.source, item.start, item.end, &transfer) { return byte_operation_binding(10); }
+    let allocation_id = b"allocation_id";
+    if word(&*c.source, item.start, item.end, &allocation_id) { return byte_operation_binding(12); }
     fail(&mut *c); return -1;
 }
 

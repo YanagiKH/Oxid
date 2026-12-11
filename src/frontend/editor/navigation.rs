@@ -420,7 +420,7 @@ fn function_sites(syntax: &ast::Program) -> impl Iterator<Item = FunctionSite> +
     imports.chain(calls)
 }
 
-pub(in crate::frontend) fn function_references(
+pub(in crate::frontend) fn references(
     owner: SourceOwner<'_>,
     path: &Path,
     offset: usize,
@@ -433,6 +433,9 @@ pub(in crate::frontend) fn function_references(
         return Ok(Vec::new());
     }
     let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+    if let Some(references) = local_references(source, syntax, offset, include_declaration)? {
+        return Ok(references);
+    }
     let declared = syntax
         .functions
         .iter()
@@ -484,6 +487,125 @@ pub(in crate::frontend) fn function_references(
     }
     references.sort_unstable_by_key(|span| (span.file.0, span.start, span.end));
     Ok(references)
+}
+
+pub(in crate::frontend) fn signature_help(
+    owner: SourceOwner<'_>,
+    path: &Path,
+    offset: usize,
+) -> Result<Option<EditorSignature>, Vec<Diagnostic>> {
+    use crate::frontend::lexer::Kind;
+
+    let Some((module, source)) = matching_module(owner, path) else {
+        return Ok(None);
+    };
+    if !source.text().is_char_boundary(offset) {
+        return Ok(None);
+    }
+    let syntax = owner.ast(module).map_err(|error| vec![*error])?;
+    let call = syntax
+        .expressions
+        .iter()
+        .filter_map(|expression| {
+            if !contains(expression.span, offset) {
+                return None;
+            }
+            let (path, args) = match &expression.kind {
+                ast::ExprKind::Call { callee, args } => (FunctionPath::Call(*callee), args),
+                ast::ExprKind::QualifiedValue {
+                    path,
+                    args: Some(args),
+                } => (FunctionPath::Qualified(*path), args),
+                _ => return None,
+            };
+            let item = match path {
+                FunctionPath::Call(item) => item,
+                FunctionPath::Qualified(path) => ast::ItemPath::Absolute(path),
+            };
+            let name = path_name(syntax, item)?;
+            let after_name = syntax
+                .tokens
+                .partition_point(|token| token.span.end <= name.end);
+            let open = syntax.tokens[after_name..]
+                .iter()
+                .find(|token| token.kind != Kind::Trivia)?;
+            if open.kind != Kind::LParen || open.span.end > offset {
+                return None;
+            }
+            let site = FunctionSite {
+                path,
+                name,
+                alias: None,
+            };
+            Some((expression.span.end - expression.span.start, site, args))
+        })
+        .min_by_key(|(width, _, _)| *width);
+    let Some((_, call, arguments)) = call else {
+        return Ok(None);
+    };
+
+    let limits = IndexLimits::default();
+    let work = WorkMeter::new(limits.work);
+    let mut allocator = Allocator::default();
+    let facts = index::collect_originals(owner, limits, &work, &mut allocator)
+        .map_err(|error| vec![*error])?;
+    let index = facts.finish(&work, &mut allocator)?;
+    let Some(target) = call.target(&mut index.query(&work), module)? else {
+        return Ok(None);
+    };
+    let declaring_module = owner
+        .module_for_file(target.file)
+        .map_err(|error| vec![*error])?;
+    let declaring_source = owner.file(declaring_module).map_err(|error| vec![*error])?;
+    let declaring_syntax = owner.ast(declaring_module).map_err(|error| vec![*error])?;
+    let Some(declaration) = declaring_syntax
+        .functions
+        .iter()
+        .find(|function| function.name == target)
+    else {
+        return Ok(None);
+    };
+    let header =
+        declaring_source.text_at(declaring_source.span(target.start, declaration.result.span.end));
+    if header.len() > 8192 {
+        return Ok(None);
+    }
+    let parameters: Vec<_> = declaration
+        .params
+        .iter()
+        .map(|param| {
+            declaring_source
+                .text_at(declaring_source.span(param.name.start, param.ty.span.end))
+                .into()
+        })
+        .collect();
+
+    let mut argument_index = 0;
+    for argument in arguments.iter().take(arguments.len().saturating_sub(1)) {
+        let span = match argument {
+            ast::Argument::Value(id) => syntax.expressions[id.0].span,
+            ast::Argument::Borrow { span, .. } => *span,
+        };
+        let after_argument = syntax
+            .tokens
+            .partition_point(|token| token.span.end <= span.end);
+        let separator = syntax.tokens[after_argument..]
+            .iter()
+            .find(|token| token.kind != Kind::Trivia);
+        if !separator.is_some_and(|token| token.kind == Kind::Comma && token.span.end <= offset) {
+            break;
+        }
+        argument_index += 1;
+    }
+    let active_parameter = parameters
+        .len()
+        .checked_sub(1)
+        .map(|last| last.min(argument_index));
+    Ok(Some(EditorSignature {
+        label: format!("fn {header}"),
+        parameters,
+        active_parameter,
+    }))
 }
 
 fn declared_name_at(syntax: &ast::Program, offset: usize) -> Option<Span> {
@@ -586,6 +708,128 @@ pub(in crate::frontend) fn declaration_text(owner: SourceOwner<'_>, name: Span) 
     None
 }
 
+struct LocalBinding {
+    name: Span,
+    start: usize,
+    end: usize,
+}
+
+fn local_bindings(
+    source: &super::super::source::SourceFile,
+    syntax: &ast::Program,
+    function: &ast::Function,
+    name: Span,
+) -> Vec<LocalBinding> {
+    let mut bindings = Vec::new();
+    let spelling = source.text_at(name);
+    let mut add = |name, start, end| {
+        if source.text_at(name) == spelling {
+            bindings.push(LocalBinding { name, start, end });
+        }
+    };
+    if let Some(body) = function.blocks.get(function.body.0) {
+        for parameter in &function.params {
+            add(parameter.name, body.span.start, body.end.end);
+        }
+    }
+    for block in &function.blocks {
+        for statement in &block.body {
+            match &statement.kind {
+                ast::StmtKind::Let { name, init, .. } => {
+                    if let Some(init) = syntax.expressions.get(init.0) {
+                        add(*name, init.span.end, block.end.end);
+                    }
+                }
+                ast::StmtKind::DestructureRecord { fields, init, .. } => {
+                    if let Some(init) = syntax.expressions.get(init.0) {
+                        for field in fields {
+                            add(field.binding, init.span.end, block.end.end);
+                        }
+                    }
+                }
+                ast::StmtKind::ForRange { name, body, .. } => {
+                    if let Some(body) = function.blocks.get(body.0) {
+                        add(*name, body.span.start, body.end.end);
+                    }
+                }
+                ast::StmtKind::Match { arms, .. } => {
+                    for arm in arms {
+                        if let (Some(name), Some(body)) =
+                            (arm.binding, function.blocks.get(arm.body.0))
+                        {
+                            add(name, body.span.start, body.end.end);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    bindings
+}
+
+fn visible_local(bindings: &[LocalBinding], name: Span) -> Option<Span> {
+    bindings
+        .iter()
+        .filter(|binding| binding.start <= name.start && name.start < binding.end)
+        .max_by_key(|binding| binding.name.start)
+        .map(|binding| binding.name)
+}
+
+fn local_uses<'a>(
+    syntax: &'a ast::Program,
+    function: &'a ast::Function,
+) -> impl Iterator<Item = Span> + 'a {
+    let body_start = function
+        .blocks
+        .get(function.body.0)
+        .map_or(function.end.end, |body| body.span.start);
+    let expressions = syntax
+        .expressions
+        .iter()
+        .filter(move |expression| {
+            expression.span.start >= body_start && expression.span.end <= function.end.end
+        })
+        .flat_map(move |expression| {
+            let (direct, arguments): (_, &[_]) = match &expression.kind {
+                ast::ExprKind::Name(name)
+                | ast::ExprKind::Borrow { name, .. }
+                | ast::ExprKind::BorrowElement { name, .. } => (Some(*name), &[]),
+                ast::ExprKind::FieldRead { base, .. }
+                | ast::ExprKind::IndexRead { base, .. }
+                | ast::ExprKind::ArrayLength { base } => (Some(*base), &[]),
+                ast::ExprKind::Call { args, .. }
+                | ast::ExprKind::QualifiedValue {
+                    args: Some(args), ..
+                }
+                | ast::ExprKind::GenericVariant {
+                    args: Some(args), ..
+                } => (None, args),
+                _ => (None, &[]),
+            };
+            direct
+                .into_iter()
+                .chain(arguments.iter().filter_map(borrow_path))
+                .filter_map(|name| path_root(syntax, name))
+        });
+    let statements = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.body)
+        .filter_map(move |statement| {
+            let name = match &statement.kind {
+                ast::StmtKind::Assign { name, .. }
+                | ast::StmtKind::FieldAssign { base: name, .. }
+                | ast::StmtKind::Match {
+                    scrutinee: name, ..
+                } => *name,
+                _ => return None,
+            };
+            path_root(syntax, name)
+        });
+    expressions.chain(statements)
+}
+
 fn local_definition(
     source: &super::super::source::SourceFile,
     syntax: &ast::Program,
@@ -593,89 +837,80 @@ fn local_definition(
     offset: usize,
 ) -> Option<Span> {
     let body = function.blocks.get(function.body.0)?;
-    if offset < body.span.start || offset > function.end.end {
+    if offset < body.span.start || offset >= function.end.end {
         return None;
     }
-    let name = syntax
-        .expressions
+    let name = local_uses(syntax, function).find(|name| contains(*name, offset))?;
+    visible_local(&local_bindings(source, syntax, function, name), name)
+}
+
+fn local_references(
+    source: &super::super::source::SourceFile,
+    syntax: &ast::Program,
+    offset: usize,
+    include_declaration: bool,
+) -> Result<Option<Vec<Span>>, Vec<Diagnostic>> {
+    let Some(function) = syntax
+        .functions
         .iter()
-        .find_map(|expression| match expression.kind {
-            ast::ExprKind::Name(name) if contains(name, offset) => Some(name),
-            ast::ExprKind::Borrow { name, .. } | ast::ExprKind::BorrowElement { name, .. }
-                if contains(name, offset) =>
-            {
-                path_root(syntax, name).filter(|root| contains(*root, offset))
-            }
-            ast::ExprKind::FieldRead { base, .. }
-            | ast::ExprKind::IndexRead { base, .. }
-            | ast::ExprKind::ArrayLength { base }
-                if contains(base, offset) =>
-            {
-                Some(base)
-            }
-            ast::ExprKind::Call { ref args, .. }
-            | ast::ExprKind::QualifiedValue {
-                args: Some(ref args),
-                ..
-            }
-            | ast::ExprKind::GenericVariant {
-                args: Some(ref args),
-                ..
-            } => args.iter().find_map(|argument| {
-                let path = borrow_path(argument).filter(|path| contains(*path, offset))?;
-                path_root(syntax, path).filter(|root| contains(*root, offset))
-            }),
-            _ => None,
+        .find(|function| function.name.start <= offset && offset < function.end.end)
+    else {
+        return Ok(None);
+    };
+    let token = syntax.tokens.get(
+        syntax
+            .tokens
+            .partition_point(|token| token.span.end <= offset),
+    );
+    let Some(name) = token
+        .filter(|token| {
+            token.kind == crate::frontend::lexer::Kind::Ident && contains(token.span, offset)
         })
-        .or_else(|| {
-            function
-                .blocks
-                .iter()
-                .flat_map(|block| &block.body)
-                .find_map(|statement| match statement.kind {
-                    ast::StmtKind::Assign { name, .. } if contains(name, offset) => Some(name),
-                    ast::StmtKind::FieldAssign { base, .. } if contains(base, offset) => Some(base),
-                    _ => None,
-                })
-        })?;
-    for parameter in &function.params {
-        if source.text_at(parameter.name) == source.text_at(name) {
-            return Some(parameter.name);
-        }
+        .map(|token| token.span)
+    else {
+        return Ok(None);
+    };
+    let bindings = local_bindings(source, syntax, function, name);
+    if bindings.is_empty() {
+        return Ok(None);
     }
-    let mut found = None;
-    for block in &function.blocks {
-        if offset < block.span.start || offset > block.end.end {
+    let target = if bindings.iter().any(|binding| binding.name == name) {
+        Some(name)
+    } else if local_uses(syntax, function).any(|site| site == name) {
+        visible_local(&bindings, name)
+    } else {
+        None
+    };
+    let Some(target) = target else {
+        return Ok(None);
+    };
+
+    let work = WorkMeter::default();
+    let mut references = Vec::new();
+    if include_declaration {
+        references.push(target);
+    }
+    for site in local_uses(syntax, function) {
+        if source.text_at(site) != source.text_at(name) {
             continue;
         }
-        for statement in &block.body {
-            match statement.kind {
-                ast::StmtKind::Let {
-                    name: declaration,
-                    init,
-                    ..
-                } if syntax.expressions.get(init.0)?.span.end <= name.start
-                    && source.text_at(declaration) == source.text_at(name) =>
-                {
-                    if found.is_none_or(|prior: Span| prior.start < declaration.start) {
-                        found = Some(declaration);
-                    }
-                }
-                ast::StmtKind::ForRange {
-                    name: declaration,
-                    body,
-                    ..
-                } if source.text_at(declaration) == source.text_at(name) => {
-                    let scope = function.blocks.get(body.0)?;
-                    if offset >= scope.span.start && offset < scope.end.end {
-                        found = Some(declaration);
-                    }
-                }
-                _ => {}
+        work.debit(bindings.len() as u64, site, "local references")
+            .map_err(|error| vec![*error])?;
+        if visible_local(&bindings, site) == Some(target) {
+            if references.len() >= MAX_REFERENCES {
+                return Err(vec![*Diagnostic::new(
+                    "E0400",
+                    "editor",
+                    "local references exceed the result limit",
+                    Some(target),
+                )]);
             }
+            references.push(site);
         }
     }
-    found
+    references.sort_unstable_by_key(|span| (span.start, span.end));
+    references.dedup();
+    Ok(Some(references))
 }
 
 pub(in crate::frontend) fn symbols(

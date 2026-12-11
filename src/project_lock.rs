@@ -1516,15 +1516,19 @@ pub(crate) fn registry_trust(
 }
 
 impl Snapshot {
+    pub(crate) fn registry_pins(&self) -> impl Iterator<Item = &crate::project_registry::Pin> {
+        self.packages
+            .iter()
+            .filter_map(|package| package.registry.as_deref())
+    }
+
     pub(crate) fn registry_pin(
         &self,
         source: &str,
         name: &str,
         version: &str,
     ) -> Option<&crate::project_registry::Pin> {
-        self.packages
-            .iter()
-            .filter_map(|package| package.registry.as_deref())
+        self.registry_pins()
             .find(|pin| pin.source == source && pin.name == name && pin.version == version)
     }
 

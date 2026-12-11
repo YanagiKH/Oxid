@@ -131,6 +131,39 @@ jobs:
             ${{ steps.windows_paths.outputs.source || github.workspace }}/dist/${{ matrix.asset }}.sigstore.json
           if-no-files-found: error
 
+  verify-dry-run-distribution:
+    name: Verify the complete dry-run distribution
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: oxid-*
+          path: dist
+          merge-multiple: true
+      - name: Verify the signed archives and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/verify_release_provenance.py --distribution dist --report "$RUNNER_TEMP/oxid-release-verification.json"
+
+      - name: Retain release verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oxid-release-verification.json
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -167,7 +200,14 @@ jobs:
       - name: Verify downloaded release archives before publishing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -B scripts/verify_release_provenance.py --distribution dist
+        run: python -B scripts/verify_release_provenance.py --distribution dist --report "$RUNNER_TEMP/oxid-release-verification.json"
+
+      - name: Retain release verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oxid-release-verification.json
+          if-no-files-found: error
 
       - name: Publish checksummed standalone binaries
         uses: softprops/action-gh-release@v2

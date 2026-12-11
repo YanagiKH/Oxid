@@ -715,6 +715,169 @@ fn function_references_use_import_identity_and_unsaved_utf16_positions() {
 }
 
 #[test]
+fn local_references_distinguish_lexical_and_pattern_bindings() {
+    let project = Project::new();
+    let saved = "fn main()->i32{return 0;}";
+    let edited = r#"fn calculate(limit:i32)->i32 {
+    let mut result=0;
+    if limit > 0 { let note='🦀'; let part=1; result=part + 2; }
+    else { let part=2; result=part + 3; }
+    for part in 0..limit { result=part + 4; }
+    return result;
+}
+struct Pair { first:i32, second:i32 }
+enum Choice { Count(i32), Empty }
+fn from_pattern(pair:Pair)->i32 {
+    let Pair { first: changed, second: unused } = pair;
+    let wrapped=Choice::Count(changed);
+    match wrapped { Choice::Count(payload)=>{return payload;}, Choice::Empty=>{return 0;} }
+}
+fn main()->i32 {let part=0; return part;}
+"#;
+    project.package("", "local-references", "", saved);
+    let uri = project.uri("src/main.ox");
+    let mut client = Client::spawn(&project, false);
+    client.initialize(&project);
+    client.open(&uri, saved);
+    client.change(&uri, 2, json!([{"text":edited}]));
+
+    for (selection, include, width, expected) in [
+        ("part=1", true, 4, &["part=1", "part + 2"][..]),
+        ("part + 3", false, 4, &["part + 3"][..]),
+        ("part in", true, 4, &["part in", "part + 4"][..]),
+        ("changed,", true, 7, &["changed,", "changed);"][..]),
+        ("payload;", true, 7, &["payload)", "payload;"][..]),
+        ("wrapped {", false, 7, &["wrapped {"][..]),
+        (
+            "limit:i32",
+            true,
+            5,
+            &["limit:i32", "limit > 0", "limit {"][..],
+        ),
+        (
+            "result=0",
+            false,
+            6,
+            &[
+                "result=part + 2",
+                "result=part + 3",
+                "result=part + 4",
+                "result;",
+            ][..],
+        ),
+    ] {
+        let response = client.request(
+            "textDocument/references",
+            json!({"textDocument":{"uri":uri},"position":position_at(edited,selection),
+                "context":{"includeDeclaration":include}}),
+        );
+        let locations: Vec<_> = expected
+            .iter()
+            .map(|needle| {
+                let start = position_at(edited, needle);
+                let mut end = start.clone();
+                end["character"] = json!(start["character"].as_u64().unwrap() + width);
+                json!({"uri":uri,"range":{"start":start,"end":end}})
+            })
+            .collect();
+        assert_eq!(
+            response["result"],
+            json!(locations),
+            "{selection}: {response}"
+        );
+    }
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(project.0.join("src/main.ox")).unwrap(),
+        saved
+    );
+    project.unchanged();
+}
+
+#[test]
+fn signature_help_tracks_imported_nested_and_new_arguments_in_unsaved_buffers() {
+    let project = Project::new();
+    let source = r#"mod math;
+use crate::math::combine as mix;
+fn one(value:i32)->i32 { return value; }
+fn default_value()->i32 { return 0; }
+fn main()->i32 {
+    let data=[20, 22];
+    let note='🦀'; let result=mix(one(1), /* second */ &data);
+    let other=crate::math::combine(1, &data);
+    return result+other+default_value();
+}
+"#;
+    let original = "pub fn combine(count:i32, data:&[i32])->i32 { return count+data[0]; }";
+    let edited =
+        "pub fn combine(amount: i32, /* 🦀 */ values: &[i32]) -> i32 { return amount+values[0]; }";
+    project.package("", "signature-help", "", source);
+    project.write("src/math.ox", original);
+    let main = project.uri("src/main.ox");
+    let math = project.uri("src/math.ox");
+    let mut client = Client::spawn(&project, false);
+    client.initialize(&project);
+    client.open(&main, source);
+    client.open(&math, edited);
+    let label = "fn combine(amount: i32, /* 🦀 */ values: &[i32]) -> i32";
+    let combine = json!([{"label":"amount: i32"},{"label":"values: &[i32]"}]);
+    for (needle, active, label, parameters) in [
+        ("one(1)", Some(0), label, combine.clone()),
+        (
+            "1), /* second */",
+            Some(0),
+            "fn one(value:i32)->i32",
+            json!([{"label":"value:i32"}]),
+        ),
+        ("/* second */", Some(1), label, combine.clone()),
+        ("&data);\n    return", Some(1), label, combine.clone()),
+        (");\n}", None, "fn default_value()->i32", json!([])),
+    ] {
+        let response = client.request(
+            "textDocument/signatureHelp",
+            json!({"textDocument":{"uri":main},"position":position_at(source, needle)}),
+        );
+        assert_eq!(
+            response["result"]["signatures"],
+            json!([{"label":label,"parameters":parameters}]),
+            "{response}"
+        );
+        assert_eq!(
+            response["result"]["activeParameter"],
+            json!(active),
+            "{response}"
+        );
+    }
+    let outside = client.request(
+        "textDocument/signatureHelp",
+        json!({"textDocument":{"uri":main},"position":position_at(source, "let note")}),
+    );
+    assert_eq!(outside.get("result"), Some(&Value::Null), "{outside}");
+
+    let pending = source.replace("mix(one(1), /* second */ &data)", "mix(one(1),  )");
+    client.change(&main, 2, json!([{"text":pending}]));
+    let response = client.request(
+        "textDocument/signatureHelp",
+        json!({"textDocument":{"uri":main},"position":position_at(&pending, " );")}),
+    );
+    assert_eq!(response["result"]["activeParameter"], 1, "{response}");
+    assert_eq!(
+        response["result"]["signatures"],
+        json!([{"label":label,"parameters":combine}])
+    );
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(project.0.join("src/math.ox")).unwrap(),
+        original
+    );
+    assert_eq!(
+        fs::read_to_string(project.0.join("src/main.ox")).unwrap(),
+        source
+    );
+    project.unchanged();
+}
+
+#[test]
 fn hover_shows_declarations_from_unsaved_sources() {
     let p = Project::new();
     let source = "mod math;\nuse crate::math::twice as compute;\nstruct Counter{value:i32}\nfn main()->i32{let note='🦀';let total:i32=compute(21);let count=Counter{value:total};return count.value;}";

@@ -155,17 +155,25 @@ Hover over a function call to see its signature, or over a parameter, local
 binding or record field to see its declaration. Hover reads unsaved changes in
 open project files.
 
+When calling a function in your project, use your editor’s signature help to
+see its parameter names and types. The editor highlights the parameter at your cursor.
+
 Use Find References on a function or one of its calls to see calls and imports
 that resolve to the same declaration, including calls through import aliases.
+Use it on a parameter, local variable or pattern binding to see where that
+binding is used in its function.
 
 ## Inspect a Rust project before porting it
 
 With the project's Cargo toolchain installed, run `oxid migrate rust`. You can also
 pass a project directory or its `Cargo.toml`. The report lists workspace members,
-targets and direct dependencies, and flags build scripts, procedural macros and
-native library interfaces for review. Add `--message-format=json` to save the
-details for another tool. The command reads Cargo metadata offline. It leaves
-the project files unchanged and does not build Rust code.
+targets and direct dependencies. It flags build scripts, procedural macros and
+native library interfaces, and gives file and line locations for constructs
+such as unsafe blocks, traits and async functions. It reads target source files
+and their local modules. Review generated code alongside the report. Add
+`--message-format=json` to save the details for another tool. The command reads
+Cargo metadata offline. It leaves the project files unchanged and does not
+build Rust code.
 
 ## Generate API documentation
 
@@ -226,9 +234,9 @@ ready. Pass a timeout in milliseconds. It returns true after a notification and
 false when the wait expires. A zero timeout polls immediately. Negative timeouts
 and calls before enabling notifications return false immediately.
 
-On Linux and macOS, enable notifications before using `std::process::wait_for_stdin(1000)` to
-wait up to one second for input. It returns true when a read can proceed,
-including when the input stream closes. A timeout, termination notification,
+Enable notifications before using `std::process::wait_for_stdin(1000)` to wait
+up to one second for input. On Windows x64, redirect input from a file or pipe.
+The wait returns true when a read can proceed, including when the input closes. A timeout, termination notification,
 or unavailable input returns false. Check `termination_requested()` to decide
 when to exit. Pass zero to check immediately.
 
@@ -493,6 +501,10 @@ checksum recorded in `oxid.lock` and replaces the cached copy after verification
 oxid registry repair-cache file:///home/me/oxid-registry math 1.2.0
 oxid run --frozen
 ```
+
+To restore every locked release from the same registry, use
+`oxid registry repair-cache file:///home/me/oxid-registry --all`. Each release
+is checked against `oxid.lock` before its replacement is installed.
 
 If the file registry has moved or is unavailable, pass its HTTPS mirror to
 `repair-cache`. Use the original file registry URI from `oxid.lock`.

@@ -887,9 +887,11 @@ jobs:
           mkdir "$tools"
           ln -s "$llvm_bin/clang" "$tools/clang"
           ln -s "$llvm_bin/opt" "$tools/opt"
+          ln -s "$llvm_bin/llvm-ar" "$tools/llvm-ar"
           ln -s "$lld_bin/ld64.lld" "$tools/ld64.lld"
           "$tools/clang" --version
           "$tools/opt" --version
+          "$tools/llvm-ar" --version
           "$tools/ld64.lld" --version
           oxid_sdkroot="$(xcrun --sdk macosx --show-sdk-path)"
           test -n "$oxid_sdkroot"

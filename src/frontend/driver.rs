@@ -330,18 +330,21 @@ pub(super) fn editor_navigation(
     };
     let sources = prepared.project().sources();
     let diagnose = |errors: Vec<Diagnostic>| super::editor::diagnostics(sources, &errors);
-    let (locations, preview) = match request {
+    let (locations, preview, signature) = match request {
         NavigationRequest::References {
             include_declaration,
         } => {
-            let references =
-                navigation::function_references(owner, path, offset, include_declaration)
-                    .map_err(diagnose)?;
+            let references = navigation::references(owner, path, offset, include_declaration)
+                .map_err(diagnose)?;
             let locations = references
                 .into_iter()
                 .filter_map(|span| super::editor::location(sources, span))
                 .collect();
-            (locations, None)
+            (locations, None, None)
+        }
+        NavigationRequest::SignatureHelp => {
+            let signature = navigation::signature_help(owner, path, offset).map_err(diagnose)?;
+            (Vec::new(), None, signature)
         }
         NavigationRequest::Definition | NavigationRequest::Hover => {
             let hover = matches!(request, NavigationRequest::Hover);
@@ -352,19 +355,21 @@ pub(super) fn editor_navigation(
                 (
                     Vec::new(),
                     target.and_then(|span| navigation::declaration_text(owner, span)),
+                    None,
                 )
             } else {
                 let locations = target
                     .and_then(|span| super::editor::location(sources, span))
                     .into_iter()
                     .collect();
-                (locations, None)
+                (locations, None, None)
             }
         }
     };
     Ok(super::editor::EditorNavigation {
         locations,
         preview,
+        signature,
         files: sources.files().len(),
         bytes: sources
             .files()

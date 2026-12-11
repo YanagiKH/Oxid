@@ -38,6 +38,146 @@ pub fn empty() -> Tensor { return Tensor { rows: 0, columns: 0, data: new() }; }
 pub fn row_count(value: &Tensor) -> i32 { return value.rows; }
 pub fn column_count(value: &Tensor) -> i32 { return value.columns; }
 
+pub fn reshape(value: &mut Tensor, rows: i32, columns: i32) -> TensorResult<()> {
+    if rows < 0 || columns < 0 { return TensorResult::<()>::Err(Error::NegativeShape); }
+    if rows != 0 && columns > 268435455 / rows { return TensorResult::<()>::Err(Error::SizeOverflow); }
+    if !valid(&*value) { return TensorResult::<()>::Err(Error::InvalidStorage); }
+    if rows * columns != value.rows * value.columns { return TensorResult::<()>::Err(Error::ShapeMismatch); }
+    value.rows = rows;
+    value.columns = columns;
+    return TensorResult::Ok(());
+}
+
+pub fn transpose(value: &Tensor) -> TensorResult<Tensor> {
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    let rows = value.rows;
+    let columns = value.columns;
+    let made = filled(columns, rows, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            if rows != 0 && columns != 0 { transpose_values(&*value.data, &mut output.data, rows, columns); }
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
+fn transpose_values(source: &[u8], target: &mut [u8], rows: i32, columns: i32) -> () {
+    for row in 0..rows {
+        for column in 0..columns {
+            let number = crate::codec::load(&*source, row * columns + column);
+            crate::codec::store(&mut *target, column * rows + row, number);
+        }
+    }
+    return;
+}
+
+pub fn broadcast_to(value: &Tensor, rows: i32, columns: i32) -> TensorResult<Tensor> {
+    if rows < 0 || columns < 0 { return TensorResult::<Tensor>::Err(Error::NegativeShape); }
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    let source_rows = value.rows;
+    let source_columns = value.columns;
+    if (source_rows != rows && source_rows != 1) || (source_columns != columns && source_columns != 1) {
+        return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
+    }
+    let made = filled(rows, columns, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            if rows != 0 && columns != 0 {
+                broadcast_values(&*value.data, &mut output.data, source_rows, source_columns, rows, columns);
+            }
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
+fn broadcast_values(source: &[u8], target: &mut [u8], source_rows: i32, source_columns: i32, rows: i32, columns: i32) -> () {
+    for row in 0..rows {
+        let mut source_row = row;
+        if source_rows == 1 { source_row = 0; }
+        for column in 0..columns {
+            let mut source_column = column;
+            if source_columns == 1 { source_column = 0; }
+            let number = crate::codec::load(&*source, source_row * source_columns + source_column);
+            crate::codec::store(&mut *target, row * columns + column, number);
+        }
+    }
+    return;
+}
+
+pub fn slice_rows(value: &Tensor, start: i32, end: i32) -> TensorResult<Tensor> {
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    if start < 0 || end < start || end > value.rows { return TensorResult::<Tensor>::Err(Error::Bounds); }
+    let columns = value.columns;
+    let made = filled(end - start, columns, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            let first_byte = start * columns * 8;
+            let end_byte = end * columns * 8;
+            copy_bytes(&*value.data[first_byte..end_byte], &mut output.data);
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
+pub fn concat_rows(first: &Tensor, second: &Tensor) -> TensorResult<Tensor> {
+    if !valid(&*first) || !valid(&*second) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    if first.columns != second.columns { return TensorResult::<Tensor>::Err(Error::ShapeMismatch); }
+    if first.rows > 2147483647 - second.rows { return TensorResult::<Tensor>::Err(Error::SizeOverflow); }
+    let made = filled(first.rows + second.rows, first.columns, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            let split = len(&*first.data);
+            let bytes = len(&output.data);
+            copy_bytes(&*first.data, &mut output.data[0..split]);
+            copy_bytes(&*second.data, &mut output.data[split..bytes]);
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
+fn sum_strided(bytes: &[u8], start: i32, stride: i32, count: i32) -> f64 {
+    let mut sum = 0.0;
+    for element in 0..count { sum = sum + crate::codec::load(&*bytes, start + element * stride); }
+    return sum;
+}
+
+pub fn sum_axis(value: &Tensor, axis: i32) -> TensorResult<Tensor> {
+    if axis < 0 || axis > 1 { return TensorResult::<Tensor>::Err(Error::Bounds); }
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    let rows = value.rows;
+    let columns = value.columns;
+    let mut output_rows = rows;
+    let mut output_columns = columns;
+    if axis == 0 { output_rows = 1; } else { output_columns = 1; }
+    let made = filled(output_rows, output_columns, 0.0);
+    match made {
+        TensorResult::Ok(tensor) => {
+            let mut output = tensor;
+            if axis == 0 {
+                for column in 0..columns {
+                    let total = sum_strided(&*value.data, column, columns, rows);
+                    crate::codec::store(&mut output.data, column, total);
+                }
+            } else {
+                for row in 0..rows {
+                    let total = sum_strided(&*value.data, row * columns, 1, columns);
+                    crate::codec::store(&mut output.data, row, total);
+                }
+            }
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+    }
+}
+
 pub fn from_slice(rows: i32, columns: i32, values: &[f64]) -> TensorResult<Tensor>{
     if rows < 0 || columns < 0 { return TensorResult::<Tensor>:: Err(Error::NegativeShape); }
     if rows != 0 {

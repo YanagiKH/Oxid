@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = "ea15c432f30cfa77af136d3301a35339e53338cf"
-REVIEWED_PARENTS = ("5c5b278a0a9c561e273e08909c4c078e59fa6109",)
-REVIEWED_TREE = "9dd860c4a8cd3747a675074f16ea087cc640ff0b"
+REVIEWED_SOURCE = "b2fc49e3a2c739bc5040ee3432b8e289d7044a6b"
+REVIEWED_PARENTS = ("9accf030fb9a9183c87113136756599e528d47a6",)
+REVIEWED_TREE = "5ae7dbd2edebc714d88a948adbd3d5f72bf34a57"
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
@@ -34,7 +34,7 @@ PUBLIC_VECTOR_UPDATES = {
     "packages/owned_vec/src/lib.ox",
 }
 PUBLIC_TEXT_UPDATES = {"packages/utf8_text/src/lib.ox"}
-PUBLIC_BUILD_UPDATES = {"build.rs"}
+PUBLIC_BUILD_UPDATES = {"build.rs", "Cargo.toml", "Cargo.lock"}
 SOURCE_ROOTS = ("src", "native")
 RESOURCE_ADAPTER = "scripts/process_termination_resource_adapter.py"
 RESOURCE_ADAPTER_PIN = (3196, "d6b3bcd1bd0c958e4a2164d66425a231c086ba1f767657ea9c6ac360473aad0d")
@@ -80,11 +80,11 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 357, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 365, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 40 and len(modified) == 138 and not added & modified,
+    require(len(added) == 41 and len(modified) == 141 and not added & modified,
             "wrong reviewed compiler delta membership")
     updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
     require(PUBLIC_TESTS <= added and updates <= modified
@@ -112,7 +112,7 @@ def capture_sources(repo, baseline, parent):
                 path = Path(directory) / name
                 require(not path.is_symlink(), "symlink compiler input")
                 (directories if name in dirs else actual).add(path.relative_to(repo).as_posix())
-    require(actual == compiler and directories == expected_dirs and len(compiler) == 528,
+    require(actual == compiler and directories == expected_dirs and len(compiler) == 529,
             "wrong compiler source membership")
     inputs = {name: regular(repo, name) for name in sorted(expected)}
     for name, body in inputs.items():
@@ -197,7 +197,7 @@ def run(args):
             retained = json.loads(body)
             require(retained.get("status") == ("prepared" if args.prepare_only else "passed")
                     and retained.get("semantic_pass") is (not args.prepare_only)
-                    and retained.get("current_input_members") == 643
+                    and retained.get("current_input_members") == 644
                     and retained.get("historical_results_apply_to_current") is False
                     and context.get("output") == delegated.output, "incomplete retained compiler results")
             if not args.prepare_only:
