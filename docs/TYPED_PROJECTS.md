@@ -85,6 +85,18 @@ Use `oxid test --filter smoke` to run tests with `smoke` in their name.
 In a workspace, `--filter apps/server::smoke` selects by member path and test name.
 Combine `--list` with `--filter` to see the matching tests before running them.
 
+To test that Oxid rejects an invalid program, declare the test with its expected
+diagnostic code in `oxid.toml`.
+
+```toml
+[tests]
+use_after_move = { path = "tests/use_after_move.ox", compile-error = "E0310" }
+```
+
+`oxid test` checks this source without running it. The test passes when the
+compiler reports exactly the expected name resolution, type or ownership error
+in the declared file. Missing files and syntax errors still fail the test.
+
 The commands find `oxid.toml` above the current directory. Build failures preserve
 the previous executable. `fmt` with a file path prints its result to stdout.
 Use `oxid build --timings --workspace` to measure a workspace build.

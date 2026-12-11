@@ -107,9 +107,9 @@ fn append(
     graph: PackageGraph,
     manifest: &runtime::ProjectManifest,
 ) -> Result<(), String> {
-    for path in manifest.tests.values() {
+    for test in manifest.tests.values() {
         graphs.push(EditorProject {
-            entry: Some(local_source(&graph.specs[0].root, path)?),
+            entry: Some(local_source(&graph.specs[0].root, &test.path)?),
             packages: graph.specs.clone(),
         });
         budget(graphs)?;
