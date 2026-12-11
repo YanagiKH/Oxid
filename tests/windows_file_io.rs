@@ -262,10 +262,22 @@ fn windows_file_vm_seek_uses_real_signed64_positions() {
 #[test]
 #[ignore = "requires actual Windows MSVC SDK and LLVM 19.1.7"]
 fn windows_file_native_profiles_execute_after_source_and_cache_removal() {
-    for profile in ["dev", "release"] {
+    for (profile, policy) in [
+        ("dev", "bounded"),
+        ("release", "bounded"),
+        ("dev", "hosted"),
+        ("release", "hosted"),
+    ] {
         let project = Project::new();
+        let manifest = project.0.join("oxid.toml");
+        let original = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            manifest,
+            original.replace("policy=\"bounded\"", &format!("policy=\"{policy}\"")),
+        )
+        .unwrap();
         let built = project.invoke(&["build", "--profile", profile]);
-        assert!(built.status.success(), "{built:?}");
+        assert!(built.status.success(), "{profile} {policy}: {built:?}");
         assert!(!project.bytes().exists());
         let native = project.0.join("standalone.exe");
         fs::copy(project.0.join(".oxid/bin/file-copy.exe"), &native).unwrap();
