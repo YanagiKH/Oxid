@@ -795,6 +795,107 @@ fn main()->i32 {let part=0; return part;}
 }
 
 #[test]
+fn rename_locals_checks_unsaved_scopes_and_preserves_shorthand_fields() {
+    let project = Project::new();
+    let saved = "fn main()->i32{return 0;}";
+    let edited = r#"struct Pair { size:i32 }
+fn adjust(initial:i32)->i32 {
+    let Pair { size } = Pair { size:initial };
+    let spare=3;
+    if initial>0 {let amount=5; return size+amount;}
+    let note='🦀'; return size+spare;
+}
+fn main()->i32{return adjust(1);}
+"#;
+    project.package("", "local-rename", "", saved);
+    let uri = project.uri("src/main.ox");
+    let mut client = Client::spawn(&project, false);
+    let initialized = client.request(
+        "initialize",
+        json!({"rootUri":project.uri(""),
+        "capabilities":{"workspace":{"workspaceEdit":{"documentChanges":true}}}}),
+    );
+    assert_eq!(
+        initialized["result"]["capabilities"]["renameProvider"]["prepareProvider"],
+        true
+    );
+    client.open(&uri, saved);
+    client.change(&uri, 2, json!([{"text":edited}]));
+    client.clean(&uri);
+
+    let span = |needle, width| {
+        let start = position_at(edited, needle);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + width);
+        json!({"start":start,"end":end})
+    };
+    let prepare = |position| json!({"textDocument":{"uri":uri},"position":position});
+    let rename = |name| {
+        json!({"textDocument":{"uri":uri},
+        "position":position_at(edited,"size+spare"),"newName":name})
+    };
+    let response = client.request(
+        "textDocument/prepareRename",
+        prepare(position_at(edited, "size+spare")),
+    );
+    assert_eq!(
+        response["result"],
+        json!({"range":span("size+spare", 4),"placeholder":"size"})
+    );
+    let response = client.request(
+        "textDocument/prepareRename",
+        prepare(position_at(edited, "size:i32")),
+    );
+    assert_eq!(response["result"], Value::Null);
+    for bad in ["amount", "spare", "while", "two words", "1name"] {
+        let response = client.request("textDocument/rename", rename(bad));
+        assert_eq!(response["error"]["code"], -32803, "{bad}: {response}");
+        assert!(response.get("result").is_none());
+    }
+    let response = client.request("textDocument/rename", rename("total"));
+    assert_eq!(
+        response["result"],
+        json!({"documentChanges":[{
+            "textDocument":{"uri":uri,"version":2},"edits":[
+                {"range":span("size }", 4),"newText":"size: total"},
+                {"range":span("size+amount", 4),"newText":"total"},
+                {"range":span("size+spare", 4),"newText":"total"}
+            ]
+        }]})
+    );
+    let applied = edited
+        .replace("{ size }", "{ size: total }")
+        .replace("size+amount", "total+amount")
+        .replace("size+spare", "total+spare");
+    client.change(&uri, 3, json!([{"text":applied}]));
+    client.clean(&uri);
+    client.finish();
+
+    let mut client = Client::spawn(&project, false);
+    client.initialize(&project);
+    client.open(&uri, edited);
+    let response = client.request(
+        "textDocument/rename",
+        json!({"textDocument":{"uri":uri},
+        "position":position_at(edited,"initial>0"),"newName":"input"}),
+    );
+    assert_eq!(
+        response["result"],
+        json!({"changes":{(uri.clone()):[
+            {"range":span("initial:i32", 7),"newText":"input"},
+            {"range":span("initial };", 7),"newText":"input"},
+            {"range":span("initial>0", 7),"newText":"input"}
+        ]}})
+    );
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(project.0.join("src/main.ox")).unwrap(),
+        saved
+    );
+    project.unchanged();
+}
+
+#[test]
 fn signature_help_tracks_imported_nested_and_new_arguments_in_unsaved_buffers() {
     let project = Project::new();
     let source = r#"mod math;

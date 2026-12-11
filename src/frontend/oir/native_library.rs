@@ -3,6 +3,7 @@
 use super::*;
 use crate::frontend::{
     declaration_index::{IndexLimits, WorkMeter},
+    native_library::ScalarResult,
     project::budget::Allocator,
 };
 use std::mem::size_of;
@@ -65,7 +66,8 @@ struct CompilerBank {
     node_ids: [usize; 16],
     arithmetic: [Option<usize>; 8],
     returned: [Result<String, Box<Diagnostic>>; 3],
-    scalar_names: [&'static str; 4],
+    scalar_names: [&'static str; 6],
+    scalar_results: [ScalarResult; 3],
     operand: [Operand; 3],
     call_inputs: [(&'static Function, &'static str, usize, usize); 2],
     node_inputs: [(&'static mut Sink<'static>, Span); 2],
@@ -374,16 +376,17 @@ pub(in crate::frontend::oir) fn module_with_limits(
         .get(entry.0)
         .filter(|f| f.id == entry)
         .ok_or_else(|| error("invalid sealed library export"))?;
-    if root.result != hir::Ty::I32
-        || root
-            .locals
-            .iter()
-            .take(root.param_count)
-            .any(|p| p.ty != hir::Ty::I32)
+    let result = ScalarResult::from_type(root.result)
+        .ok_or_else(|| error("library export requires an authenticated scalar signature"))?;
+    if root
+        .locals
+        .iter()
+        .take(root.param_count)
+        .any(|p| p.ty != hir::Ty::I32)
         || !sources.is_valid_span(root.span)
     {
         return Err(error(
-            "library export requires an authenticated i32 signature",
+            "library export requires an authenticated scalar signature",
         ));
     }
     let retained = usize::try_from(limits.retained.min(IndexLimits::default().retained))
@@ -405,11 +408,11 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let result = emit_library(&witness.program, entry, fuel, &mut count);
+    let emitted = emit_library(&witness.program, entry, result, fuel, &mut count);
     if let Some(e) = count.failure {
         return Err(e);
     }
-    result.map_err(|_| error("library count emission failed"))?;
+    emitted.map_err(|_| error("library count emission failed"))?;
     let expected = count.length;
     let mut text = String::new();
     allocator
@@ -431,11 +434,11 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let result = emit_library(&witness.program, entry, fuel, &mut render);
+    let emitted = emit_library(&witness.program, entry, result, fuel, &mut render);
     if let Some(e) = render.failure {
         return Err(e);
     }
-    result.map_err(|_| error("library render emission failed"))?;
+    emitted.map_err(|_| error("library render emission failed"))?;
     if render.length != expected {
         return Err(error("library count/render mismatch"));
     }
@@ -638,6 +641,7 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
 fn emit_library(
     program: &Program,
     entry: hir::DefId,
+    result: ScalarResult,
     fuel: usize,
     out: &mut Sink<'_>,
 ) -> std::fmt::Result {
@@ -647,18 +651,36 @@ fn emit_library(
         function(out, program, f)?;
     }
     let root = &program.functions[entry.0];
-    out.write_str("define i32 @oxid_library_abi_version() {\nentry:\n  ret i32 1\n}\ndefine i32 @oxid_library_call_v1(")?;
+    let symbol = result.symbol();
+    let result_type = ty(root.result);
+    write!(
+        out,
+        "define i32 @oxid_library_abi_version() {{\nentry:\n  ret i32 1\n}}\ndefine i32 @{symbol}("
+    )?;
     for i in 0..root.param_count {
         write!(out, "i32 %arg{i}, ")?;
     }
-    out.write_str("ptr %out) {\nentry:\n  %null = icmp eq ptr %out, null\n  %address = ptrtoint ptr %out to i64\n  %low_bits = and i64 %address, 3\n  %misaligned = icmp ne i64 %low_bits, 0\n  %invalid = or i1 %null, %misaligned\n  br i1 %invalid, label %invalid_output, label %begin\ninvalid_output:\n  ret i32 4\nbegin:\n")?;
-    writeln!(out, "  %fuel = alloca i64, align 8\n  store i64 {fuel}, ptr %fuel, align 8\n  %root_ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {})\n  br i1 %root_ready, label %invoke, label %exhausted\nexhausted:\n  ret i32 {FUEL}\ninvoke:\n  %answer = call {{ i32, i32 }} @__oxid_library_fn_{}(ptr %fuel", 1 + root.slot_count(), entry.0)?;
-    // Continue the call started above, without introducing another return ABI.
-    // The newline is LLVM whitespace, including before each argument comma.
+    out.write_str("ptr %out) {\nentry:\n  %null = icmp eq ptr %out, null\n")?;
+    let invalid = match result {
+        ScalarResult::I32 => {
+            out.write_str("  %address = ptrtoint ptr %out to i64\n  %low_bits = and i64 %address, 3\n  %misaligned = icmp ne i64 %low_bits, 0\n  %invalid = or i1 %null, %misaligned\n")?;
+            "%invalid"
+        }
+        ScalarResult::Bool => "%null",
+    };
+    writeln!(out, "  br i1 {invalid}, label %invalid_output, label %begin\ninvalid_output:\n  ret i32 4\nbegin:")?;
+    writeln!(out, "  %fuel = alloca i64, align 8\n  store i64 {fuel}, ptr %fuel, align 8\n  %root_ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {})\n  br i1 %root_ready, label %invoke, label %exhausted\nexhausted:\n  ret i32 {FUEL}\ninvoke:\n  %answer = call {{ i32, {result_type} }} @__oxid_library_fn_{}(ptr %fuel", 1 + root.slot_count(), entry.0)?;
     for i in 0..root.param_count {
         write!(out, ", i32 %arg{i}")?;
     }
-    out.write_str(")\n  %status = extractvalue { i32, i32 } %answer, 0\n  %ok = icmp eq i32 %status, 0\n  br i1 %ok, label %publish, label %failed\nfailed:\n  ret i32 %status\npublish:\n  %value = extractvalue { i32, i32 } %answer, 1\n  store i32 %value, ptr %out, align 4\n  ret i32 0\n}\n")
+    writeln!(out, ")\n  %status = extractvalue {{ i32, {result_type} }} %answer, 0\n  %ok = icmp eq i32 %status, 0\n  br i1 %ok, label %publish, label %failed\nfailed:\n  ret i32 %status\npublish:\n  %value = extractvalue {{ i32, {result_type} }} %answer, 1")?;
+    match result {
+        ScalarResult::I32 => out.write_str("  store i32 %value, ptr %out, align 4\n")?,
+        ScalarResult::Bool => {
+            out.write_str("  %byte = zext i1 %value to i8\n  store i8 %byte, ptr %out, align 1\n")?
+        }
+    }
+    out.write_str("  ret i32 0\n}\n")
 }
 
 const DEBIT: &str = "define internal i1 @__oxid_library_debit(ptr %fuel, i64 %cost) {\nentry:\n  %remaining = load i64, ptr %fuel, align 8\n  %ready = icmp uge i64 %remaining, %cost\n  br i1 %ready, label %charge, label %failed\nfailed:\n  ret i1 false\ncharge:\n  %next = sub i64 %remaining, %cost\n  store i64 %next, ptr %fuel, align 8\n  ret i1 true\n}\n";

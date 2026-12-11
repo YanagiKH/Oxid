@@ -18,6 +18,14 @@ arrays. Nodes give the byte range and kind of each value. `append_key` and
 `append_value` copy those bytes into your buffer. On error, `parse` returns the
 input buffer with the diagnostic.
 
+Call `find_member(&document, object_index, &key)` to look up a direct object
+member by its UTF-8 name. Escapes are decoded when comparing names. If two
+members have the same decoded name, it returns `Duplicate`.
+
+Use `integer(&document, index)` to read a signed 64-bit integer. It reports
+`OutOfRange` for overflow and `NotInteger` for values with a fraction or
+exponent. Both lookups use the parsed document without allocating.
+
 Try the [example](../../examples/typed-json) from the repository root.
 
 ```sh

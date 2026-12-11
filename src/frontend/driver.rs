@@ -299,12 +299,7 @@ pub(super) fn editor_complete(
                 ))
             }
         };
-    let owner = match &prepared.sources {
-        PreparedSources::Single(project) => super::declaration_index::SourceOwner::project(project),
-        PreparedSources::Packages(package) => {
-            super::declaration_index::SourceOwner::packaged(package)
-        }
-    };
+    let owner = prepared.source_owner();
     let sources = prepared.project().sources();
     super::editor::completion::complete(owner, sources, path, offset)
         .map_err(|errors| super::editor::diagnostics(sources, &errors))
@@ -322,12 +317,7 @@ pub(super) fn editor_navigation(
     let prepared =
         prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
-    let owner = match &prepared.sources {
-        PreparedSources::Single(project) => super::declaration_index::SourceOwner::project(project),
-        PreparedSources::Packages(package) => {
-            super::declaration_index::SourceOwner::packaged(package)
-        }
-    };
+    let owner = prepared.source_owner();
     let sources = prepared.project().sources();
     let diagnose = |errors: Vec<Diagnostic>| super::editor::diagnostics(sources, &errors);
     let (locations, preview, signature) = match request {
@@ -379,6 +369,115 @@ pub(super) fn editor_navigation(
     })
 }
 
+pub(super) fn editor_rename_local(
+    packages: &[PackageSpec],
+    entry: Option<&Path>,
+    overlay: &super::editor::SourceOverlay<'_>,
+    path: &Path,
+    offset: usize,
+    replacement: Option<&str>,
+) -> Result<Option<super::editor::EditorLocalRename>, String> {
+    use super::editor::{location, navigation, EditorLocalRename};
+
+    let prepared =
+        prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+            .map_err(|error| editor_rename_error(&error.diagnostics))?;
+    let Some(local) = navigation::local_at(prepared.source_owner(), path, offset)
+        .map_err(|errors| editor_rename_error(&errors))?
+    else {
+        return Ok(None);
+    };
+    let sources = prepared.project().sources();
+    let source = sources.get(local.declaration.file);
+    let name = source.text_at(local.declaration);
+    let mut result = EditorLocalRename {
+        selection: location(sources, local.name).ok_or("cannot locate this identifier")?,
+        name: name.to_owned(),
+        edits: Vec::new(),
+    };
+    let Some(replacement) = replacement.filter(|&replacement| replacement != name) else {
+        return Ok(Some(result));
+    };
+    let mut bytes = replacement.bytes();
+    if replacement.len() > super::lexer::MAX_TOKEN_BYTES
+        || !matches!(bytes.next(), Some(b'A'..=b'Z' | b'a'..=b'z' | b'_'))
+        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err("the new name must be an Oxid identifier".into());
+    }
+    let prefix = if local.shorthand { name.len() + 2 } else { 0 };
+    let text = source.text();
+    let length = text.len()
+        - local
+            .references
+            .iter()
+            .map(|span| span.end - span.start)
+            .sum::<usize>()
+        + replacement.len() * local.references.len()
+        + prefix;
+    if length > super::source::MAX_SOURCE_BYTES {
+        return Err("the renamed source exceeds its size limit".into());
+    }
+    let mut edited = String::with_capacity(length);
+    let mut expected = Vec::with_capacity(local.references.len());
+    let mut declaration = None;
+    let mut cursor = 0;
+    for span in local.references {
+        edited.push_str(&text[cursor..span.start]);
+        let new_text = if span == local.declaration && local.shorthand {
+            format!("{name}: {replacement}")
+        } else {
+            replacement.to_owned()
+        };
+        let start = edited.len() + new_text.len() - replacement.len();
+        if span == local.declaration {
+            declaration = Some(start);
+        }
+        edited.push_str(&new_text);
+        expected.push((start, edited.len()));
+        let location =
+            location(sources, span).ok_or("cannot locate a reference to this identifier")?;
+        result.edits.push((location, new_text));
+        cursor = span.end;
+    }
+    edited.push_str(&text[cursor..]);
+    drop(prepared);
+
+    let entries = overlay.replacing(path, &edited);
+    let candidate_overlay = super::editor::SourceOverlay::new(&entries)?;
+    let candidate = prepare_package_with_editor(
+        packages,
+        entry,
+        ProjectLimits::default(),
+        Some(&candidate_overlay),
+    )
+    .map_err(|error| editor_rename_error(&error.diagnostics))?;
+    let declaration = declaration.ok_or("cannot locate the renamed declaration")?;
+    let renamed = navigation::local_at(candidate.source_owner(), path, declaration)
+        .map_err(|errors| editor_rename_error(&errors))?;
+    if !renamed.is_some_and(|renamed| {
+        renamed.declaration.start == declaration
+            && renamed
+                .references
+                .into_iter()
+                .map(|span| (span.start, span.end))
+                .eq(expected)
+    }) {
+        return Err("the new name would change which declaration a reference uses".into());
+    }
+    candidate
+        .checked()
+        .map_err(|errors| editor_rename_error(&errors))?;
+    Ok(Some(result))
+}
+
+fn editor_rename_error(errors: &[Diagnostic]) -> String {
+    errors.first().map_or_else(
+        || "cannot check the renamed source".into(),
+        |error| error.message.clone(),
+    )
+}
+
 pub(super) fn editor_symbols(
     packages: &[PackageSpec],
     entry: Option<&Path>,
@@ -389,12 +488,7 @@ pub(super) fn editor_symbols(
     let prepared =
         prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
-    let owner = match &prepared.sources {
-        PreparedSources::Single(project) => super::declaration_index::SourceOwner::project(project),
-        PreparedSources::Packages(package) => {
-            super::declaration_index::SourceOwner::packaged(package)
-        }
-    };
+    let owner = prepared.source_owner();
     super::editor::navigation::symbols(owner, prepared.project().sources(), path, query)
         .map_err(|errors| super::editor::diagnostics(prepared.project().sources(), &errors))
 }
@@ -844,6 +938,17 @@ impl PreparedPackageProject<'_> {
         super::documentation::fragment(self.project(), modules, name, version, maximum)
     }
 
+    fn source_owner(&self) -> super::declaration_index::SourceOwner<'_> {
+        match &self.sources {
+            PreparedSources::Single(project) => {
+                super::declaration_index::SourceOwner::project(project)
+            }
+            PreparedSources::Packages(package) => {
+                super::declaration_index::SourceOwner::packaged(package)
+            }
+        }
+    }
+
     fn checked(&self) -> Result<oir::CheckedSourceProgram<'_>, Vec<Diagnostic>> {
         match &self.sources {
             PreparedSources::Single(project) => check_loaded_project(project),
@@ -1276,9 +1381,10 @@ fn process_library(options: &super::native_library::Options) -> i32 {
         let module = library
             .native_module(options.fuel, &work, &mut allocator)
             .map_err(|e| vec![*e])?;
-        let header = super::native_library::header(library.parameters(), &mut allocator)
-            .map_err(|e| vec![*e])?;
-        super::native::library::compile(&module, &header, &project, library.parameters(), options)
+        let signature = library.signature();
+        let header =
+            super::native_library::header(signature, &mut allocator).map_err(|e| vec![*e])?;
+        super::native::library::compile(&module, &header, &project, signature, options)
             .map_err(|e| vec![*e])?;
         Ok(Summary::Compile(Some(options.output.clone())))
     })();

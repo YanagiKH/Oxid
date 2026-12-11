@@ -1,4 +1,5 @@
 use alloc::bytes::GrowStatus;
+use alloc::bytes::ByteBuf;
 use alloc::bytes::new;
 use alloc::bytes::len;
 use alloc::bytes::try_resize;
@@ -23,6 +24,10 @@ use crate::json::first_child;
 use crate::json::next_sibling;
 use crate::json::append_key;
 use crate::json::append_value;
+use crate::json::MemberLookup;
+use crate::json::find_member;
+use crate::json::IntegerRead;
+use crate::json::integer;
 use crate::types::option::Option;
 use crate::types::option::unwrap_or;
 
@@ -338,6 +343,110 @@ fn parse_memory_failure() -> i32 {
     }
 }
 
+fn index_of(document: &Document, key: &[u8]) -> i32 {
+    let result = find_member(&*document, 0, &*key);
+    match result {
+        MemberLookup::Found(index) => { return index; },
+        MemberLookup::Missing => { return -1; },
+        MemberLookup::NotObject => { return -2; },
+        MemberLookup::Duplicate => { return -3; },
+        MemberLookup::InvalidUtf8(offset) => { return -4; },
+    }
+}
+
+fn integer_value(result: IntegerRead, expected: i64) -> bool {
+    match result {
+        IntegerRead::Value(value) => { return value == expected; },
+        IntegerRead::Missing => { return false; },
+        IntegerRead::NotInteger => { return false; },
+        IntegerRead::OutOfRange => { return false; },
+    }
+}
+
+fn integer_status(result: IntegerRead) -> i32 {
+    match result {
+        IntegerRead::Missing => { return 1; },
+        IntegerRead::NotInteger => { return 2; },
+        IntegerRead::OutOfRange => { return 3; },
+        IntegerRead::Value(value) => { return 0; },
+    }
+}
+
+fn found_values(document: &Document) -> i32 {
+    let escaped = b"é雪🦀\x00\n\"\\/";
+    if !integer_value(integer(&*document, index_of(&*document, &escaped)), -9223372036854775808i64) { return 101; }
+    let upper = b"upper";
+    if !integer_value(integer(&*document, index_of(&*document, &upper)), 9223372036854775807i64) { return 102; }
+    let empty = b"";
+    if !integer_value(integer(&*document, index_of(&*document, &empty)), 0i64) { return 103; }
+    let overflowing = b"overflow";
+    if integer_status(integer(&*document, index_of(&*document, &overflowing))) != 3 { return 104; }
+    let underflowing = b"underflow";
+    if integer_status(integer(&*document, index_of(&*document, &underflowing))) != 3 { return 105; }
+    let exponential = b"exponent";
+    let decimal = b"decimal";
+    if integer_status(integer(&*document, index_of(&*document, &exponential))) != 2
+        || integer_status(integer(&*document, index_of(&*document, &decimal))) != 2 { return 106; }
+    let absent = b"absent";
+    let case = b"Upper";
+    let prefix = b"uppermore";
+    if index_of(&*document, &absent) != -1 || index_of(&*document, &case) != -1
+        || index_of(&*document, &prefix) != -1 { return 107; }
+    let duplicate = b"dup";
+    let surrogate_pair = b"🦀";
+    if index_of(&*document, &duplicate) != -3 || index_of(&*document, &surrogate_pair) != -3 {
+        return 108;
+    }
+    let root = b"nested";
+    let parent = index_of(&*document, &root);
+    if parent < 0 { return 109; }
+    let within = find_member(&*document, parent, &duplicate);
+    match within {
+        MemberLookup::Found(index) => {
+            if !integer_value(integer(&*document, index), 74i64) { return 110; }
+            let scalar = find_member(&*document, index, &absent);
+            match scalar {
+                MemberLookup::NotObject => {},
+                MemberLookup::Found(other) => { return 111; },
+                MemberLookup::Missing => { return 111; },
+                MemberLookup::InvalidUtf8(offset) => { return 111; },
+                MemberLookup::Duplicate => { return 111; },
+            }
+        },
+        MemberLookup::Missing => { return 112; },
+        MemberLookup::NotObject => { return 112; },
+        MemberLookup::InvalidUtf8(offset) => { return 112; },
+        MemberLookup::Duplicate => { return 112; },
+    }
+    let invalid = b"first\xff";
+    let result = find_member(&*document, 0, &invalid);
+    match result {
+        MemberLookup::Found(index) => { return 113; },
+        MemberLookup::Missing => { return 113; },
+        MemberLookup::NotObject => { return 113; },
+        MemberLookup::Duplicate => { return 113; },
+        MemberLookup::InvalidUtf8(offset) => { if offset != 5 { return 114; } },
+    }
+    if integer_status(integer(&*document, -1)) != 1 || integer_status(integer(&*document, 0)) != 2 { return 115; }
+    return 0;
+}
+
+fn finish_lookup_input(output: &mut ByteBuf) -> bool {
+    let rest = b"\"exponent\":92233720368547758080000e-99,\"decimal\":5.0,\"dup\":false,\"d\\u0075p\":[],\"🦀\":1,\"\\uD83e\\uDD80\":2,\"nested\":{\"dup\":74}}";
+    return resize_ok(try_extend(&mut *output, &rest));
+}
+
+fn object_lookup() -> i32 {
+    let first = b"{\"\\u00e9\\u96EA\\uD83e\\udd80\\u0000\\n\\\"\\\\\\/\":-9223372036854775808,\"upper\":9223372036854775807,\"\":-0,\"overflow\":9223372036854775808,\"underflow\":-9223372036854775809,";
+    let mut bytes = new();
+    if !resize_ok(try_extend(&mut bytes, &first)) || !finish_lookup_input(&mut bytes) { return 116; }
+    let result = parse(bytes);
+    match result {
+        ParseResult::Parsed(document) => { return found_values(&document); },
+        ParseResult::Error(error) => { return 117; },
+    }
+}
+
 fn main() -> i32 {
     let passed = accepted();
     if passed != 0 { return passed; }
@@ -353,5 +462,7 @@ fn main() -> i32 {
     if decoded != 0 { return decoded; }
     let bad_json = parse_syntax_failure();
     if bad_json != 0 { return bad_json; }
-    return parse_memory_failure();
+    let memory = parse_memory_failure();
+    if memory != 0 { return memory; }
+    return object_lookup();
 }

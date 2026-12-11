@@ -47,6 +47,10 @@ pub enum ParseResult { Parsed(Document), Error(ParseFailure) }
 
 pub enum CopyResult { Copied, Missing, Error(GrowStatus) }
 
+pub enum MemberLookup { Found(i32), Missing, NotObject, Duplicate, InvalidUtf8(i32) }
+
+pub enum IntegerRead { Value(i64), Missing, NotInteger, OutOfRange }
+
 enum WriteOutcome { Written, Failed(Validation) }
 enum ScanOutcome { Complete, Failed(Validation) }
 
@@ -368,6 +372,113 @@ fn sibling(nodes: &Vec<Node>, index: i32) -> Option<i32> {
 
 pub fn next_sibling(document: &Document, index: i32) -> Option<i32> {
     return sibling(&*document.nodes, index);
+}
+
+fn match_scalar(key: &[u8], offset: i32, codepoint: i32) -> i32 {
+    if offset >= key.len() { return 0; }
+    // The lookup caller validates UTF-8 once. Read the next complete scalar.
+    let lead_byte = key[offset];
+    let lead = lead_byte.to_i32();
+    if lead < 128 {
+        if lead == codepoint { return 1; }
+        return 0;
+    }
+    let mut width = 2;
+    let mut value = lead - 192;
+    if lead >= 240 {
+        width = 4;
+        value = lead - 240;
+    } else if lead >= 224 {
+        width = 3;
+        value = lead - 224;
+    }
+    for index in 1..width {
+        let byte = key[offset + index];
+        value = value * 64 + byte.to_i32() - 128;
+    }
+    if value == codepoint { return width; }
+    return 0;
+}
+
+fn key_matches(input: &[u8], start: i32, end: i32, key: &[u8]) -> bool {
+    let mut cursor = Cursor { offset: start + 1 };
+    let closing_quote = end - 1;
+    let mut index = 0;
+    while cursor.offset < closing_quote && index < key.len() {
+        let byte = input[cursor.offset];
+        cursor.offset = cursor.offset + 1;
+        if byte == 92u8 {
+            let codepoint = escape(&*input, &mut cursor);
+            let width = match_scalar(&*key, index, codepoint);
+            if width == 0 { return false; }
+            index = index + width;
+        } else {
+            if key[index] != byte { return false; }
+            index = index + 1;
+        }
+    }
+    return cursor.offset == closing_quote && index == key.len();
+}
+
+pub fn find_member(document: &Document, index: i32, key: &[u8]) -> MemberLookup {
+    let selected = node(&*document, index);
+    match selected {
+        Option::None => { return MemberLookup::Missing; },
+        Option::Some(parent) => {
+            if parent.marker != '{' { return MemberLookup::NotObject; }
+            let valid = validate_utf8(&*key);
+            match valid {
+                Utf8Validation::Invalid(offset) => { return MemberLookup::InvalidUtf8(offset); },
+                Utf8Validation::Valid => {},
+            }
+            let nodes = &*document.nodes;
+            let mut member = index + 1;
+            let mut found = -1;
+            while member < parent.after {
+                let value = nodes[member];
+                if key_matches(&*document.input, value.key_start, value.key_end, &*key) {
+                    if found >= 0 { return MemberLookup::Duplicate; }
+                    found = member;
+                }
+                member = value.after;
+            }
+            if found >= 0 { return MemberLookup::Found(found); }
+            return MemberLookup::Missing;
+        },
+    }
+}
+
+fn read_integer(input: &[u8], item: Node) -> IntegerRead {
+    let mut offset = item.start;
+    let negative = input[offset] == 45u8;
+    if negative { offset = offset + 1; }
+    // Accumulate negatively so the minimum i64 can be represented.
+    let mut limit = -9223372036854775807i64;
+    if negative { limit = -9223372036854775808i64; }
+    let mut value = 0i64;
+    let mut overflow = false;
+    while offset < item.end {
+        let byte = input[offset];
+        if byte < 48u8 || byte > 57u8 { return IntegerRead::NotInteger; }
+        let digit_value = byte.to_i64_checked() - 48i64;
+        if value < (limit + digit_value) / 10i64 { overflow = true; }
+        if !overflow { value = value * 10i64 - digit_value; }
+        offset = offset + 1;
+    }
+    if overflow { return IntegerRead::OutOfRange; }
+    if negative { return IntegerRead::Value(value); }
+    return IntegerRead::Value(-value);
+}
+
+pub fn integer(document: &Document, index: i32) -> IntegerRead {
+    let selected = node(&*document, index);
+    match selected {
+        Option::None => { return IntegerRead::Missing; },
+        Option::Some(item) => {
+            if item.marker != '-' && !digit(item.marker) { return IntegerRead::NotInteger; }
+            return read_integer(&*document.input, item);
+        },
+    }
 }
 
 fn append_span(input: &[u8], start: i32, end: i32, output: &mut ByteBuf) -> CopyResult {

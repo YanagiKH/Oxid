@@ -20,6 +20,10 @@ Use `tensor::slice_rows(&matrix, start, end)` to copy rows from the inclusive
 start to the exclusive end. Use `tensor::concat_rows(&first, &second)` to
 join two matrices with the same number of columns.
 
+`set_row_from_le_bytes(&mut tensor, row, &bytes)` loads one row of finite
+little-endian f64 values. The input must contain eight bytes per column. The
+row updates after every value passes validation.
+
 ## Automatic differentiation
 
 Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `sum_axis`, `mean` or `mse`. Variables belong to the graph that created them. Using a variable with a different graph returns `InvalidNode`.

@@ -69,6 +69,19 @@ Each epoch reads selected rows in file order. Pass a seed to shuffle them for tr
 
 The seed is an integer from 0 to 4,294,967,295. The trainer reads up to eight batches at a time and shuffles rows within that group. Memory use depends on the batch size and row width. Use the same seed, dataset and batch size to repeat the row order. If you pass a starting row, put it before `--shuffle`.
 
+## Stop at a target loss
+
+Use `--target-loss` to stop when the mean squared error on the training dataset
+reaches a target. Write the target as a nonnegative decimal, such as `0.02`.
+
+```sh
+.oxid/bin/streaming-training data/sample.oxds 100 4 --target-loss 0.02
+```
+
+The trainer checks the loss before training and after each epoch. It stops
+after at most the number of epochs you specify. Put this option after
+`--shuffle` and before `--checkpoint` or `--resume` when using them.
+
 ## Resume training
 
 Add `--checkpoint` with a new filename prefix to save the initial model and each completed epoch. Use `--resume` with the same prefix, dataset, batch size, starting row and shuffle settings. The epoch argument on resume specifies how many additional epochs to run.
@@ -128,3 +141,16 @@ Add the [reader package](reader/README.md) and [tensor package](../cpu-training/
 A failed batch does not advance `position`. It closes the file and leaves the reader poisoned; later calls return `Error::Poisoned`. The final batch checks end-of-file and closes the file before it is returned. Further calls return `Error::End`. Dropping a reader also closes its file.
 
 Run the reader test with `oxid test`.
+
+## Compare training performance
+
+From the repository root on Linux or macOS, build and time the Oxid and Rust
+trainers on the same datasets and loss targets.
+
+```sh
+python3 scripts/benchmark_streaming_training.py --oxid "$(command -v oxid)" \
+  --llvm-bin "$OXID_LLVM_BIN" --output training-benchmark.json
+```
+
+The report includes epochs to target, final loss, elapsed time and peak memory.
+Use `--time-bin` if the system's `time` utility is outside `/usr/bin/time`.

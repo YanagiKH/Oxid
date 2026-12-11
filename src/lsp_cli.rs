@@ -109,6 +109,7 @@ pub(crate) fn dispatch(args: &[String]) -> Option<i32> {
 struct Server {
     explicit_typed: bool,
     initialized: bool,
+    versioned_edits: bool,
     shutdown: bool,
     roots: BTreeMap<String, PathBuf>,
     documents: Documents,
@@ -149,6 +150,7 @@ impl Server {
         Self {
             explicit_typed,
             initialized: false,
+            versioned_edits: false,
             shutdown: false,
             roots: BTreeMap::new(),
             documents: Documents::default(),
@@ -221,7 +223,7 @@ impl Server {
                         Ok(()) => response(
                             writer,
                             id,
-                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"hoverProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"referencesProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
+                            json!({"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},"documentFormattingProvider":true,"completionProvider":{"resolveProvider":false,"triggerCharacters":[":","."]},"definitionProvider":true,"hoverProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"referencesProvider":true,"renameProvider":{"prepareProvider":true},"documentSymbolProvider":true,"workspaceSymbolProvider":true,"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true}}},"serverInfo":{"name":"Oxid","version":env!("CARGO_PKG_VERSION")}}),
                         )?,
                         Err(message) => error(writer, id, -32602, &message)?,
                     }
@@ -265,6 +267,15 @@ impl Server {
                 match self.complete(params) {
                     Ok(value) => response(writer, id, value)?,
                     Err(message) => error(writer, id, -32803, &message)?,
+                }
+            }
+            return Ok(None);
+        }
+        if matches!(method, "textDocument/prepareRename" | "textDocument/rename") {
+            if let Some(id) = id {
+                match self.rename(params, method == "textDocument/prepareRename") {
+                    Ok(value) => response(writer, id, value)?,
+                    Err(message) => error(writer, id, -32803, bounded(&message, 8192))?,
                 }
             }
             return Ok(None);
@@ -373,6 +384,10 @@ impl Server {
             roots.insert(uri::encode(&root)?, root);
         }
         self.roots = roots;
+        self.versioned_edits = params["capabilities"]["workspace"]["workspaceEdit"]
+            ["documentChanges"]
+            .as_bool()
+            .unwrap_or(false);
         self.initialized = true;
         Ok(())
     }
@@ -528,6 +543,74 @@ impl Server {
             }
         }
         Ok(json!({"isIncomplete":incomplete,"items":items}))
+    }
+    fn rename(&self, params: &Value, prepare: bool) -> Result<Value, String> {
+        let document = self
+            .documents
+            .find(string(&params["textDocument"], "uri")?)
+            .ok_or("source is not open")?;
+        if self
+            .documents
+            .files
+            .values()
+            .any(|document| !document.synchronized)
+        {
+            return Err(
+                "reopen the unsynchronized document or send its full text before renaming".into(),
+            );
+        }
+        let offset = documents::position(&document.text, &params["position"])?;
+        let replacement = if prepare {
+            None
+        } else {
+            Some(string(params, "newName")?)
+        };
+        let entries: Vec<_> = self
+            .documents
+            .files
+            .values()
+            .map(|document| (document.path.as_path(), document.text.as_str()))
+            .collect();
+        let overlay = frontend::editor::SourceOverlay::new(&entries)?;
+        let graphs = project_cli::editor_project_graphs(&document.path, self.explicit_typed)?;
+        for graph in graphs {
+            if !graph
+                .packages
+                .iter()
+                .any(|package| document.path.starts_with(&package.root))
+            {
+                continue;
+            }
+            let Some(result) = frontend::editor::rename_local(
+                &graph.packages,
+                graph.entry.as_deref(),
+                &overlay,
+                &document.path,
+                offset,
+                replacement,
+            )?
+            else {
+                continue;
+            };
+            if prepare {
+                return Ok(
+                    json!({"range":range(result.selection.start, result.selection.end),"placeholder":result.name}),
+                );
+            }
+            let edits: Vec<_> = result.edits.into_iter()
+                .map(|(location, text)| json!({"range":range(location.start, location.end),"newText":text})).collect();
+            if self.versioned_edits {
+                return Ok(
+                    json!({"documentChanges":[{"textDocument":{"uri":document.uri,"version":document.version},"edits":edits}]}),
+                );
+            }
+            return Ok(json!({"changes":{(document.uri.clone()):edits}}));
+        }
+        if prepare {
+            Ok(Value::Null)
+        } else {
+            Err("choose a local variable, parameter or pattern binding to rename".into())
+        }
     }
     fn navigation(&self, params: &Value, request: NavigationRequest) -> Result<Value, String> {
         let document = self

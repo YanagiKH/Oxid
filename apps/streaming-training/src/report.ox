@@ -81,12 +81,13 @@ pub fn evaluation(value: &crate::training::EvaluationSummary) -> i32 {
     return 0;
 }
 
-fn help_usage() -> bool { let text = b"Train a model from dataset batches.\n\n  streaming-training <dataset> <epochs> <batch-size> [start-row] [--shuffle SEED]\n\n"; return write(&text); }
+fn help_usage() -> bool { let text = b"Train a model from dataset batches.\n\n  streaming-training <dataset> <epochs> <batch-size> [start-row] [--shuffle SEED] [--target-loss MSE]\n\n"; return write(&text); }
 fn help_evaluation() -> bool { let text = b"  streaming-training --evaluate PREFIX <dataset> <batch-size> [start-row]\n\n"; return write(&text); }
 fn help_rows() -> bool { let text = b"Epochs: 1 to 1000000. Each epoch reads the selected rows.\nThe optional zero-based start row defaults to 0; skipped rows are not validated.\n"; return write(&text); }
 fn help_shuffle() -> bool { let text = b"--shuffle SEED shuffles up to eight batches at a time. SEED is an unsigned 32-bit number.\n"; return write(&text); }
+fn help_target() -> bool { let text = b"--target-loss MSE stops when training loss reaches the given decimal value.\n"; return write(&text); }
 fn help_checkpoint() -> bool { let text = b"Add --checkpoint PREFIX to save each epoch or --resume PREFIX to continue. Put this option last.\n"; return write(&text); }
 fn help_format() -> bool { let text = b"The dataset contains little-endian f64 input and target rows.\n"; return write(&text); }
-pub fn help() -> i32 { if !help_usage() || !help_evaluation() || !help_rows() || !help_shuffle() || !help_checkpoint() || !help_format() { return 1; } return 0; }
+pub fn help() -> i32 { if !help_usage() || !help_evaluation() || !help_rows() || !help_shuffle() || !help_target() || !help_checkpoint() || !help_format() { return 1; } return 0; }
 pub fn failure() -> i32 { let text = b"Training failed. Check the dataset, checkpoint settings, memory and file permissions.\n"; write(&text); return 1; }
 pub fn evaluation_failure() -> i32 { let text = b"Evaluation failed. Check the checkpoint prefix, dataset dimensions and file permissions.\n"; write(&text); return 1; }
