@@ -65,6 +65,39 @@ fn publish(root: &Path, uri: &str, version: &str, value: i32) {
 }
 
 #[test]
+fn registry_publication_rechecks_and_keeps_expected_failure_sources() {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let registry = root.join("registry");
+    success(root, &["registry", "init", registry.to_str().unwrap()]);
+    let uri = format!("file://{}", registry.display());
+    let library = root.join("numbers");
+    fs::create_dir_all(library.join("src")).unwrap();
+    fs::create_dir_all(library.join("tests")).unwrap();
+    fs::write(
+        library.join("oxid.toml"),
+        concat!(
+            "[project]\nname=\"numbers\"\nversion=\"1.2.0\"\nedition=\"typed-preview\"\nkind=\"lib\"\n",
+            "[tests]\nbad_return={path=\"tests/return.ox\",compile-error=\"E0300\"}\n",
+        ),
+    ).unwrap();
+    fs::write(library.join("src/lib.ox"), "pub fn value() -> i32 { return 42; }\n").unwrap();
+    let test = library.join("tests/return.ox");
+    fs::write(&test, "fn main() -> i32 { return 0; }\n").unwrap();
+    success(&library, &["lock"]);
+    let rejected = oxid(&library, &["publish", "--registry", &uri]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("the test source passed checking"));
+    let archive = registry.join("packages/numbers/1.2.0/artifact.tar");
+    assert!(!archive.exists());
+    let body = "fn main() -> i32 { return true; }\n";
+    fs::write(&test, body).unwrap();
+    success(&library, &["publish", "--registry", &uri]);
+    let stored = fs::read(archive).unwrap();
+    assert!(stored.windows(body.len()).any(|bytes| bytes == body.as_bytes()));
+}
+
+#[test]
 fn compatible_registry_version_updates_explicitly_and_runs_offline() {
     let project = Fixture::new();
     let root = &project.0;

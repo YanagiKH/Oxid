@@ -257,7 +257,8 @@ pub(super) fn manifest_bound(raw: &[u8]) -> Result<usize, String> {
         // Descriptor field copies, URI decode temporary, and owned alias keys.
         inline_bytes * 3 + inline * size_of::<(String, Dependency)>(),
         size_of::<Declarations>() + 2 * size_of::<usize>(),
-        table::<(String, String)>(fields)? * 3,
+        table::<(String, String)>(fields)? * 2,
+        table::<(String, runtime::ProjectTest)>(fields)?,
         table::<(String, bool)>(fields)?,
         2 * 64 * size_of::<String>(),
     ] {
@@ -298,8 +299,18 @@ fn manifest_capacity_kind(
     {
         add(&mut bytes, value.capacity())?;
     }
-    for map in [&manifest.scripts, &manifest.dependencies, &manifest.tests] {
+    for map in [&manifest.scripts, &manifest.dependencies] {
         add(&mut bytes, string_map_capacity(map)?)?;
+    }
+    add(
+        &mut bytes,
+        table_capacity::<(String, runtime::ProjectTest)>(manifest.tests.capacity())?,
+    )?;
+    for (name, test) in &manifest.tests {
+        add(&mut bytes, name.capacity() + test.path.capacity())?;
+        if let Some(expected) = &test.compile_error {
+            add(&mut bytes, expected.capacity())?;
+        }
     }
     add(
         &mut bytes,
