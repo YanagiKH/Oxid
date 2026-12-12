@@ -587,7 +587,12 @@ impl Workspace {
                 options.command()
             ));
         }
-        if options.command() == "test" && options.test_filter.is_some() {
+        if options.test_doc {
+            selected.retain(|&index| self.members[index].library());
+            if selected.is_empty() {
+                return Err("oxid test --doc requires a library package".into());
+            }
+        } else if options.command() == "test" && options.test_filter.is_some() {
             selected.retain(|&index| {
                 let member = &self.members[index];
                 member
@@ -643,7 +648,7 @@ impl Workspace {
             &scope,
             options.requires_lock(),
             options.offline || options.frozen,
-            options.command() == "doc",
+            options.command() == "doc" || options.test_doc,
             options.update,
             registry_budget,
         )?;
@@ -656,6 +661,7 @@ impl Workspace {
         for (slot, &index) in scope.iter().enumerate() {
             let member = &self.members[index];
             let select_test_entry = (options.command() == "test"
+                && !options.test_doc
                 && (options.test_filter.is_none() || selected.contains(&index)))
                 || (test_child && (options.test_filter.is_none() || selected == [index]));
             let entry =
@@ -679,10 +685,10 @@ impl Workspace {
                                 .iter()
                                 .filter(|(name, _)| options.test_matches(Some(&member.path), name))
                                 .min_by_key(|(name, _)| *name)
-                                .map(|(_, path)| path),
+                                .map(|(_, test)| test),
                         };
                     declared
-                        .map(|entry| local_source(&member.root, entry))
+                        .map(|test| local_source(&member.root, &test.path))
                         .transpose()?
                 } else {
                     None
@@ -724,6 +730,22 @@ impl Workspace {
             return Ok(0);
         }
         project_lock::verify(&expected, existing.as_ref())?;
+        if options.test_doc {
+            return test_runner::documentation(
+                options,
+                selected.iter().map(|&index| {
+                    let slot = scope
+                        .iter()
+                        .position(|&candidate| candidate == index)
+                        .expect("selected library");
+                    (
+                        Some(self.members[index].path.as_str()),
+                        &graphs[slot],
+                        &prepared[slot],
+                    )
+                }),
+            );
+        }
         if options.command() == "doc" {
             let mut pages = Vec::new();
             let mut remaining = documentation::remaining();
@@ -748,26 +770,28 @@ impl Workspace {
                 .expect("selected session");
             let member = &self.members[index];
             let name = options.project_test.as_ref().expect("test child");
-            let path = member
+            let test = member
                 .snapshot
                 .manifest
                 .tests
                 .get(name)
                 .ok_or_else(|| format!("unknown declared project test `{name}`"))?;
-            let entry = local_source(&member.root, path)?;
+            let entry = local_source(&member.root, &test.path)?;
             let execution = execution_policy(&member.snapshot.manifest)?;
-            if !member.library() {
-                return Ok(prepared[slot].execute_with_execution(
-                    frontend::PackageCommand::Run,
-                    false,
-                    true,
-                    execution,
-                ));
+            let library_test;
+            let session = if member.library() {
+                library_test = frontend::prepare_package_project(&graphs[slot].specs, Some(&entry))
+                    .map_err(|error| error.message())?;
+                graphs[slot].verify_registries(&library_test)?;
+                verify_test_dependencies(&prepared[slot], &library_test)?;
+                &library_test
+            } else {
+                &prepared[slot]
+            };
+            if let Some(expected) = &test.compile_error {
+                session.expect_check_error(expected)?;
+                return Ok(0);
             }
-            let session = frontend::prepare_package_project(&graphs[slot].specs, Some(&entry))
-                .map_err(|error| error.message())?;
-            graphs[slot].verify_registries(&session)?;
-            verify_test_dependencies(&prepared[slot], &session)?;
             return Ok(session.execute_with_execution(
                 frontend::PackageCommand::Run,
                 false,
@@ -914,22 +938,24 @@ impl Workspace {
                 .filter(|(name, _)| options.test_matches(Some(&member.path), name))
                 .collect::<Vec<_>>();
             declared.sort_by_key(|(name, _)| *name);
-            for (name, path) in declared {
+            for (name, test) in declared {
                 if name.len() > 255 || name.is_empty() || name.chars().any(char::is_control) {
                     return Err("workspace test names must be nonempty bounded text without control characters".into());
                 }
                 if tests.len() == 256 {
                     return Err("workspace exceeds the 256-test limit".into());
                 }
-                let entry = local_source(&member.root, path)?;
+                let entry = local_source(&member.root, &test.path)?;
                 let session = frontend::prepare_package_project(&graphs[slot].specs, Some(&entry))
                     .map_err(|error| error.message())?;
                 graphs[slot].verify_registries(&session)?;
                 add_usage(&session, &mut files, &mut bytes)?;
                 verify_test_dependencies(&prepared[slot], &session)?;
-                let status = session.workspace_preflight(options.json(), true, false, false);
-                if status != 0 {
-                    return Ok(status);
+                if test.compile_error.is_none() {
+                    let status = session.workspace_preflight(options.json(), true, false, false);
+                    if status != 0 {
+                        return Ok(status);
+                    }
                 }
                 sessions.push(session);
                 tests.push(test_runner::TestRun {

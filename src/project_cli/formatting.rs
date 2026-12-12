@@ -52,8 +52,8 @@ pub(super) fn execute<'a>(
             frontend::prepare_package_project(&package, None).map_err(|error| error.message())?;
         main.visit_format_changes(root, &mut checked, &mut visit)?;
         drop(main);
-        for path in manifest.tests.values() {
-            let entry = local_source(root, path)?;
+        for test in manifest.tests.values() {
+            let entry = local_source(root, &test.path)?;
             let test = frontend::prepare_package_project(&package, Some(&entry))
                 .map_err(|error| error.message())?;
             test.visit_format_changes(root, &mut checked, &mut visit)?;

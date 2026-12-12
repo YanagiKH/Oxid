@@ -15,7 +15,7 @@ const WINDOWS_SCALAR_NATIVE: bool = cfg!(all(
     target_env = "msvc"
 ));
 const WINDOWS_SCOPE: &str =
-    "Windows native builds support bounded bool/i32/unit functions with result or process entry";
+    "Windows native builds support bool/i32/unit functions with result or process entry";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Case(PathBuf);
 impl Case {
