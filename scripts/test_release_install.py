@@ -11,6 +11,36 @@ from unittest.mock import patch
 
 import package_release
 import verify_release_install as installer
+import verify_source_upgrade as upgrade
+
+
+class SourceUpgradeTests(unittest.TestCase):
+    def test_latest_strictly_older_source(self):
+        self.assertEqual(upgrade.previous_source("0.9.0"), "0.8.0")
+        self.assertEqual(upgrade.previous_source("1.0.0-rc.1"), "0.9.0")
+        self.assertEqual(upgrade.previous_source("1.0.0"), "0.9.0")
+        with self.assertRaisesRegex(ValueError, "no earlier"):
+            upgrade.previous_source("0.8.0")
+
+    def test_changed_tag_is_rejected_before_checkout_or_build(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(upgrade.subprocess, "run") as run:
+            run.return_value.stdout = b"0" * 40 + b"\n"
+            with self.assertRaisesRegex(ValueError, "pinned commit"):
+                upgrade.build_previous(Path(work), "0.8.0", "oxid-linux-aarch64.tar.gz")
+        commands = [call.args[0][:2] for call in run.call_args_list]
+        self.assertEqual(commands, [("git", "init"), ("git", "fetch"), ("git", "rev-parse")])
+
+    def test_arm64_checks_fresh_install_and_source_rollback_before_signing(self):
+        workflows = installer.ROOT / ".github/workflows"
+        arm = (workflows / "ci.yml").read_text().split("\n  linux-arm64-native:\n", 1)[1]
+        self.assertLess(arm.index("scripts/verify_release_install.py --binary target/release/oxid --published-previous auto"),
+                        arm.index("scripts/verify_source_upgrade.py --binary target/release/oxid"))
+        package = (workflows / "release.yml").read_text().split("\n  package:\n", 1)[1]
+        step = ("        if: matrix.asset == 'oxid-linux-aarch64.tar.gz'\n"
+                "        run: python -B scripts/verify_source_upgrade.py --archive dist/oxid-linux-aarch64.tar.gz\n")
+        self.assertEqual(package.count(step), 1)
+        self.assertLess(package.index("scripts/verify_release_install.py"), package.index(step))
+        self.assertLess(package.index(step), package.index("uses: actions/attest-build-provenance@"))
 
 
 class CompilerIdentityTests(unittest.TestCase):
