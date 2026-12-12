@@ -341,6 +341,126 @@ pub(super) fn fragment(
     Ok(html)
 }
 
+pub(crate) struct Example {
+    pub(super) code: String,
+    file: super::source::SourceFileId,
+    // Byte offsets for the same line in extracted code and in the doc comment.
+    lines: Vec<(usize, usize)>,
+}
+
+impl Example {
+    pub(super) fn location<'a>(
+        &self,
+        project: &'a ProjectSources,
+        offset: usize,
+    ) -> Result<(&'a str, usize, usize), fmt::Error> {
+        let source = project.sources().get(self.file);
+        let index = self.lines.partition_point(|&(start, _)| start <= offset);
+        let &(start, original) = self
+            .lines
+            .get(index.checked_sub(1).ok_or(fmt::Error)?)
+            .ok_or(fmt::Error)?;
+        let (line, column) = source.location(original + offset - start);
+        Ok((source.path(), line, column))
+    }
+}
+
+/// Read only actual line comments from the compiler's token tape. A sample
+/// embedded in a block comment or a literal is never executable documentation.
+pub(super) fn examples(
+    project: &ProjectSources,
+    modules: Range<usize>,
+    root: &std::path::Path,
+) -> Result<Vec<(String, Example)>, String> {
+    let mut tests = Vec::new();
+    let first = modules.start;
+    for module in modules {
+        if !module_visible(project, first, module) {
+            continue;
+        }
+        let header = &project.modules()[module];
+        let source = project.sources().get(header.file);
+        let ast = project
+            .try_file_ast(header.file)
+            .ok_or("missing library syntax")?;
+        if module == first
+            && ast
+                .functions
+                .iter()
+                .any(|f| project.try_text(f.name) == Some("main"))
+        {
+            return Err("documentation tests require a library without a main function".into());
+        }
+        let path = header
+            .canonical_path
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(source.path()))
+            .strip_prefix(root)
+            .map_err(|_| "documentation source outside package")?;
+        let mut previous = 0;
+        let mut prefix = "";
+        let mut active: Option<(String, Example)> = None;
+        for token in &ast.tokens {
+            if token.kind != super::lexer::Kind::Trivia {
+                continue;
+            }
+            let text = project.try_text(token.span).ok_or("missing comment text")?;
+            let marker = if text.starts_with("///") && !text.starts_with("////") {
+                "///"
+            } else if text.starts_with("//!") {
+                "//!"
+            } else {
+                continue;
+            };
+            if !source.text()[..token.span.start]
+                .rsplit_once('\n')
+                .map_or(&source.text()[..token.span.start], |(_, prefix)| prefix)
+                .trim()
+                .is_empty()
+            {
+                continue;
+            }
+            let line = source.line_number(token.span.start);
+            let body = text[3..].trim_end_matches('\r');
+            let body = body.strip_prefix(' ').unwrap_or(body);
+            if let Some((name, code)) = &mut active {
+                if line != previous + 1 || marker != prefix {
+                    return Err(format!("unclosed documentation test at {name}"));
+                }
+                if body.trim() == "```" {
+                    if code.code.trim().is_empty() {
+                        return Err(format!("empty documentation test at {name}"));
+                    }
+                    tests.push(active.take().expect("active example"));
+                } else {
+                    let start = token.span.start + text.trim_end_matches('\r').len() - body.len();
+                    code.lines.push((code.code.len(), start));
+                    code.code.push_str(body);
+                    code.code.push('\n');
+                }
+            } else if body.trim() == "```oxid,test" {
+                if tests.len() >= 256 {
+                    return Err("a library may contain up to 256 documentation tests".into());
+                }
+                active = Some((
+                    format!("{}:{line}", path.display()),
+                    Example {
+                        code: String::new(),
+                        file: header.file,
+                        lines: Vec::new(),
+                    },
+                ));
+                prefix = marker;
+            }
+            previous = line;
+        }
+        if let Some((name, _)) = active {
+            return Err(format!("unclosed documentation test at {name}"));
+        }
+    }
+    Ok(tests)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

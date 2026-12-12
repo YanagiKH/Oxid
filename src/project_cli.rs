@@ -49,6 +49,7 @@ struct Options {
     test_filter: Option<String>,
     invalid_test_filter: bool,
     test_list: bool,
+    test_doc: bool,
     words: Vec<String>,
     invalid: bool,
 }
@@ -181,6 +182,7 @@ impl Options {
                 "--workspace" => Some(&mut result.workspace),
                 "--versioned" if result.command() == "doc" => Some(&mut result.versioned_docs),
                 "--timings" if result.command() == "build" => Some(&mut result.build_timings),
+                "--doc" if result.command() == "test" => Some(&mut result.test_doc),
                 "--list" if result.command() == "test" => Some(&mut result.test_list),
                 _ => None,
             };
@@ -1738,6 +1740,24 @@ fn test(
         } else {
             "oxid test accepts --jobs, --filter, --list, edition, message format and locking options."
         }.into());
+    }
+    if options.test_doc {
+        if manifest.kind.as_deref() != Some("lib") {
+            return Err("oxid test --doc requires a library package".into());
+        }
+        let (existing, graph) = project_operation_graph(
+            root,
+            snapshot,
+            options.requires_lock(),
+            options.requires_lock(),
+            options.offline || options.frozen,
+            true,
+            false,
+        )?;
+        let prepared = frontend::prepare_package_project(&graph.specs, None)
+            .map_err(|error| error.message())?;
+        project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
+        return test_runner::documentation(options, [(None, &graph, &prepared)]);
     }
     if manifest.tests.is_empty() {
         return Err(

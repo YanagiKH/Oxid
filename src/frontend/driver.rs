@@ -95,6 +95,15 @@ impl PackagePreparationError {
 }
 
 fn preparation_message(sources: &SourceMap, diagnostics: &[Diagnostic]) -> String {
+    bounded_message(diagnostics, |error, mut out| {
+        error.write_human(sources, &mut out)
+    })
+}
+
+fn bounded_message(
+    diagnostics: &[Diagnostic],
+    render: impl FnOnce(&Diagnostic, &mut dyn std::fmt::Write) -> std::fmt::Result,
+) -> String {
     struct Bounded(String);
     impl std::fmt::Write for Bounded {
         fn write_str(&mut self, text: &str) -> std::fmt::Result {
@@ -113,7 +122,7 @@ fn preparation_message(sources: &SourceMap, diagnostics: &[Diagnostic]) -> Strin
     }
     let mut out = Bounded(String::with_capacity(2048));
     if let Some(error) = diagnostics.first() {
-        let _ = error.write_human(sources, &mut out);
+        let _ = render(error, &mut out);
     } else {
         out.0.push_str("package source preparation failed");
     }
@@ -945,17 +954,7 @@ impl PreparedPackageProject<'_> {
         }
     }
 
-    /// API output consumes only the checked session's retained source bytes.
-    /// Dependencies are checked but documented only when selected themselves.
-    pub(crate) fn documentation(
-        &self,
-        name: &str,
-        version: Option<&str>,
-        maximum: usize,
-    ) -> Result<String, String> {
-        let _checked = self
-            .checked()
-            .map_err(|errors| preparation_message(self.project().sources(), &errors))?;
+    fn documentation_modules(&self) -> Result<std::ops::Range<usize>, String> {
         let modules = match &self.sources {
             PreparedSources::Single(project) => 0..project.modules().len(),
             PreparedSources::Packages(packages) => {
@@ -971,6 +970,94 @@ impl PreparedPackageProject<'_> {
                 start..end
             }
         };
+        Ok(modules)
+    }
+
+    pub(crate) fn documentation_tests(
+        &self,
+        root: &PackageSpec,
+    ) -> Result<Vec<(String, super::documentation::Example)>, String> {
+        self.source_package_preflight(None)?;
+        super::documentation::examples(self.project(), self.documentation_modules()?, &root.root)
+    }
+
+    pub(crate) fn run_documentation_test(
+        &self,
+        specs: &[PackageSpec],
+        example: &super::documentation::Example,
+    ) -> Result<i32, String> {
+        let project = self.project();
+        let root = &project.modules()[self.documentation_modules()?.start];
+        let original = project.sources().get(root.file);
+        let entry = format!("{}\n{}", original.text(), example.code);
+        let diagnostic = |sources: &SourceMap, errors: &[Diagnostic]| {
+            bounded_message(errors, |error, mut out| {
+                error.write_human_with_locations(&mut out, |span| {
+                    let source = sources.get(span.file);
+                    if span.file == root.file
+                        && source.text() == entry
+                        && span.start > original.text().len()
+                    {
+                        return example.location(project, span.start - original.text().len() - 1);
+                    }
+                    let (line, column) = source.location(span.start);
+                    Ok((source.path(), line, column))
+                })
+            })
+        };
+        let inputs = [(specs[0].entry.as_path(), entry.as_str())];
+        let overlay = super::project::editor_sources::SourceOverlay::new(&inputs)?;
+        let test =
+            prepare_package_with_editor(specs, None, ProjectLimits::default(), Some(&overlay))
+                .map_err(|error| diagnostic(&error.sources, &error.diagnostics))?;
+        // A documentation example may only extend the admitted library entry.
+        // Never execute a new module or a changed dependency under an old lock.
+        let before = project.sources().files();
+        let after = test.project().sources().files();
+        if self.dependencies != test.dependencies
+            || before.len() != after.len()
+            || before
+                .iter()
+                .zip(after)
+                .enumerate()
+                .any(|(index, (old, new))| {
+                    let expected = if index == root.file.0 {
+                        entry.as_str()
+                    } else {
+                        old.text()
+                    };
+                    old.path() != new.path() || new.text() != expected
+                })
+        {
+            return Err(
+                "documentation test changed the set of source files or their contents".into(),
+            );
+        }
+        let sources = test.project().sources();
+        let checked = test
+            .checked()
+            .map_err(|errors| diagnostic(sources, &errors))?;
+        if NativeBuildSettings::windows_msvc_host() {
+            super::windows_native::test_preflight(test.project(), ExecutionPolicy::Bounded)
+                .map_err(|error| diagnostic(sources, &[*error]))?;
+        }
+        checked
+            .run_test_i32()
+            .map_err(|error| diagnostic(sources, &[*error]))
+    }
+
+    /// API output consumes only the checked session's retained source bytes.
+    /// Dependencies are checked but documented only when selected themselves.
+    pub(crate) fn documentation(
+        &self,
+        name: &str,
+        version: Option<&str>,
+        maximum: usize,
+    ) -> Result<String, String> {
+        let _checked = self
+            .checked()
+            .map_err(|errors| preparation_message(self.project().sources(), &errors))?;
+        let modules = self.documentation_modules()?;
         super::documentation::fragment(self.project(), modules, name, version, maximum)
     }
 

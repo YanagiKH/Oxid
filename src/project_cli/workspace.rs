@@ -587,7 +587,12 @@ impl Workspace {
                 options.command()
             ));
         }
-        if options.command() == "test" && options.test_filter.is_some() {
+        if options.test_doc {
+            selected.retain(|&index| self.members[index].library());
+            if selected.is_empty() {
+                return Err("oxid test --doc requires a library package".into());
+            }
+        } else if options.command() == "test" && options.test_filter.is_some() {
             selected.retain(|&index| {
                 let member = &self.members[index];
                 member
@@ -643,7 +648,7 @@ impl Workspace {
             &scope,
             options.requires_lock(),
             options.offline || options.frozen,
-            options.command() == "doc",
+            options.command() == "doc" || options.test_doc,
             options.update,
             registry_budget,
         )?;
@@ -656,6 +661,7 @@ impl Workspace {
         for (slot, &index) in scope.iter().enumerate() {
             let member = &self.members[index];
             let select_test_entry = (options.command() == "test"
+                && !options.test_doc
                 && (options.test_filter.is_none() || selected.contains(&index)))
                 || (test_child && (options.test_filter.is_none() || selected == [index]));
             let entry =
@@ -724,6 +730,22 @@ impl Workspace {
             return Ok(0);
         }
         project_lock::verify(&expected, existing.as_ref())?;
+        if options.test_doc {
+            return test_runner::documentation(
+                options,
+                selected.iter().map(|&index| {
+                    let slot = scope
+                        .iter()
+                        .position(|&candidate| candidate == index)
+                        .expect("selected library");
+                    (
+                        Some(self.members[index].path.as_str()),
+                        &graphs[slot],
+                        &prepared[slot],
+                    )
+                }),
+            );
+        }
         if options.command() == "doc" {
             let mut pages = Vec::new();
             let mut remaining = documentation::remaining();

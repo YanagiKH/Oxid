@@ -3225,6 +3225,7 @@ fn help() {
     println!("  oxid new <name> --edition typed-preview");
     println!("  oxid check                       Check types and ownership");
     println!("  oxid run                         Run the project entry point");
+    println!("  oxid test --doc                  Run examples in library documentation");
     println!("  oxid test --list                 List declared tests without running them");
     println!("  oxid build --profile dev          Build without optimization");
     println!("  oxid build --profile release      Build with optimization");

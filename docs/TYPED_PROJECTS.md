@@ -68,6 +68,7 @@ for source limits and path rules.
 | `oxid check` | Check the project without running it. |
 | `oxid run` | Run its entry point. |
 | `oxid test [--filter NAME] [--jobs N]` | Run tests declared in `oxid.toml`. |
+| `oxid test --doc` | Run examples in library documentation. |
 | `oxid test --list` | List selected test names without running them. |
 | `oxid build` | Build an executable under `.oxid/bin/` using project settings. |
 | `oxid build --profile release` | Build with native optimization enabled. |
@@ -212,6 +213,32 @@ Use `oxid doc --versioned --frozen` to keep a separate HTML page for the
 package version in `oxid.toml`. For a workspace member, run
 `oxid doc --versioned --package math --frozen`. Open or share
 `.oxid/doc/versions/math/1.2.3/index.html`, using your package name and version.
+
+### Test library examples
+
+In `src/lib.ox`, mark a runnable example with `oxid,test` and return zero
+from `main` when the example succeeds.
+
+````oxid
+/// Double an integer.
+/// ```oxid,test
+/// fn main() -> i32 {
+///     if double(21) == 42 { return 0; }
+///     return 1;
+/// }
+/// ```
+pub fn double(value: i32) -> i32 { return value * 2; }
+````
+
+Run `oxid test --doc` in the library, or `oxid test --doc --workspace` to
+check every library in a workspace. Use `--list` to see file names and line
+numbers, then `--filter lib.ox` to select examples. Add `--frozen` to verify
+the locked dependencies offline.
+
+Each example runs separately in the library root with a step limit. Use
+`///` or `//!` on every line in the library or its public modules. Keep
+`main` inside the example and use the library's existing modules. Ordinary
+`oxid` blocks are for display only. Generating API pages never runs examples.
 
 ## Project settings
 
