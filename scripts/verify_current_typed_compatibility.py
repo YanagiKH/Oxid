@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = 'a2e6bcb4a6f4678264764840b00f5ecbea12c76e'
-REVIEWED_PARENTS = ('c561e087dfbfc3cd6082cb34dfd6fb74e75e684a',)
-REVIEWED_TREE = 'f21d047d5bb8da1194ffa4f41086c535c619bbea'
+REVIEWED_SOURCE = '4035d34e0742c2dbae723c7219f58566e3d9f188'
+REVIEWED_PARENTS = ('a2e6bcb4a6f4678264764840b00f5ecbea12c76e',)
+REVIEWED_TREE = '909979d65c4c83c0bb7d7f25b77190bb636c4b2a'
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
