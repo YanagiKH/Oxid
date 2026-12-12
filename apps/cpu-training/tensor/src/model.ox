@@ -251,18 +251,33 @@ pub fn initialize(inputs: i32, hidden: i32, outputs: i32, seed: u32) -> TensorRe
     return TensorResult::Ok(Model { weights1: weights1, bias1: bias1, weights2: weights2, bias2: bias2, rng: state.state, updates: 0u64 });
 }
 
-fn dense(input: &Tensor, weights: &Tensor, bias: &Tensor) -> TensorResult<Tensor>{
-    let product = crate::matmul(&*input, &*weights);
-    match product {
+fn dense_into(inputs: &[f64], weights: &[f64], bias: &[f64], output: &mut [f64], rows: i32, inner: i32, columns: i32, rectify: bool) -> () {
+    for row in 0..rows {
+        for column in 0..columns {
+            let mut sum = 0.0;
+            for index in 0..inner {
+                sum = sum + inputs[row * inner + index] * weights[index * columns + column];
+            }
+            let mut value = sum + bias[column];
+            if rectify && value < 0.0 { value = 0.0; }
+            output[row * columns + column] = value;
+        }
+    }
+    return;
+}
+
+fn dense(input: &Tensor, weights: &Tensor, bias: &Tensor, rectify: bool) -> TensorResult<Tensor>{
+    if !crate::valid(&*input) || !crate::valid(&*weights) || !crate::valid(&*bias) {
+        return TensorResult::<Tensor>::Err(Error::InvalidStorage);
+    }
+    if input.columns != weights.rows || bias.rows != 1 || bias.columns != weights.columns {
+        return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
+    }
+    let made = crate::filled(input.rows, weights.columns, 0.0);
+    match made {
         TensorResult::Ok(tensor) => {
             let mut output = tensor;
-            if !crate::valid(&*bias) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
-            if bias.rows != 1 || bias.columns != output.columns {
-                return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
-            }
-            let columns = output.columns;
-            let elements = output.rows * columns;
-            crate::add_rows_into(&mut output.data, &*bias.data, elements, columns);
+            dense_into(&*input.data, &*weights.data, &*bias.data, &mut output.data, input.rows, input.columns, weights.columns, rectify);
             return TensorResult::Ok(output);
         },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
@@ -270,14 +285,9 @@ fn dense(input: &Tensor, weights: &Tensor, bias: &Tensor) -> TensorResult<Tensor
 }
 
 pub fn predict(model: &Model, input: &Tensor) -> TensorResult<Tensor>{
-    let first = dense(&*input, &*model.weights1, &*model.bias1);
+    let first = dense(&*input, &*model.weights1, &*model.bias1, true);
     match first {
-        TensorResult::Ok(tensor) => {
-            let mut hidden = tensor;
-            let elements = hidden.rows * hidden.columns;
-            crate::relu_into(&mut hidden.data, elements);
-            return dense(&hidden, &*model.weights2, &*model.bias2);
-        },
+        TensorResult::Ok(hidden) => { return dense(&hidden, &*model.weights2, &*model.bias2, false); },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
     }
 }

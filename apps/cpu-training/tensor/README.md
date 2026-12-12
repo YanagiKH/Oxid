@@ -28,6 +28,11 @@ join two matrices with the same number of columns.
 little-endian f64 values. The input must contain eight bytes per column. The
 row updates after every value passes validation.
 
+Use `data::set_batch_rows(&mut inputs, &mut targets, start, count, &bytes)`
+to load complete rows into two matrices with the same height. Each row stores
+its input values followed by its targets as little-endian f64 values. If the
+range, length or a value is invalid, both matrices stay unchanged.
+
 ## Automatic differentiation
 
 Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `sum_axis`, `mean` or `mse`. Variables belong to the graph that created them. Using a variable with a different graph returns `InvalidNode`.

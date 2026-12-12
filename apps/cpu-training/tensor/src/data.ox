@@ -195,3 +195,37 @@ pub fn train_next(model: &mut crate::model::Model, state: &mut crate::optimizer:
         TensorResult::Err(error) => { return TensorResult::<f64>:: Err(error); }
     }
 }
+
+fn unpack_rows(bytes: &[u8], features: i32, targets: i32, count: i32, inputs: &mut [f64], outputs: &mut [f64]) -> () {
+    for row in 0..count {
+        let base = row * (features + targets);
+        for column in 0..features {
+            inputs[row * features + column] = crate::codec::load(&*bytes, base + column);
+        }
+        for column in 0..targets {
+            outputs[row * targets + column] = crate::codec::load(&*bytes, base + features + column);
+        }
+    }
+    return;
+}
+
+pub fn set_batch_rows(inputs: &mut Tensor, targets: &mut Tensor, start: i32, count: i32, bytes: &[u8]) -> TensorResult<()> {
+    if !crate::valid(&*inputs) || !crate::valid(&*targets) { return TensorResult::<()>::Err(Error::InvalidStorage); }
+    if inputs.rows != targets.rows { return TensorResult::<()>::Err(Error::ShapeMismatch); }
+    if start < 0 || start > inputs.rows || count < 0 || count > inputs.rows - start { return TensorResult::<()>::Err(Error::Bounds); }
+    let features = inputs.columns;
+    let labels = targets.columns;
+    let size = count * features + count * labels;
+    if size > 268435455 { return TensorResult::<()>::Err(Error::SizeOverflow); }
+    if bytes.len() != size * 8 { return TensorResult::<()>::Err(Error::ShapeMismatch); }
+    if size == 0 { return TensorResult::Ok(()); }
+    for index in 0..size {
+        let offset = index * 8;
+        if (bytes[offset + 6] & 240u8) == 240u8 && (bytes[offset + 7] & 127u8) == 127u8 {
+            return TensorResult::<()>::Err(Error::NonFinite);
+        }
+    }
+    let end = start + count;
+    unpack_rows(&*bytes, features, labels, count, &mut *inputs.data[start * features..end * features], &mut *targets.data[start * labels..end * labels]);
+    return TensorResult::Ok(());
+}
