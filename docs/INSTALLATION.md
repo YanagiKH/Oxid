@@ -21,6 +21,8 @@ Choose the archive for your system. Older releases may not provide every asset:
 
 A release binary includes the interpreter and project tools. Python, Java, Go, and other external process adapters still need their respective runtimes or toolchains.
 
+If your archive contains `VERSION`, extract it to a new directory to read the [offline guide](OFFLINE.md) and use the included installers. Keep the archive and checksum together to reinstall that version without a network connection.
+
 ## Linux and macOS installer
 
 The repository installer downloads a release, checks its SHA-256 checksum, and installs it in `$HOME/.local/bin` by default. Review [install.sh](../install.sh) before running it:

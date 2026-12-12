@@ -9,6 +9,7 @@ import zipfile
 import unittest
 from unittest.mock import patch
 
+import package_release
 import verify_release_install as installer
 
 
@@ -34,6 +35,34 @@ class CompilerIdentityTests(unittest.TestCase):
         binary.write_bytes(b"compiler build B")
         with self.assertRaisesRegex(ValueError, "differs"):
             installer.check_installed_binary(binary, expected)
+
+    def test_offline_material_matches_the_candidate_before_installation(self):
+        compiler = self.root / "binary"
+        compiler.write_bytes(b"candidate")
+        version = self.root / "VERSION"
+        version.write_bytes(b"1.0.0-rc.2\n")
+        guide = self.root / "modified"
+        original = (installer.ROOT / "docs/OFFLINE.md").read_bytes()
+        guide.write_bytes(b"!" + original[1:])
+        sources = [(installer.ROOT / path if path.parts[0] != ".oxid" else compiler, path.as_posix())
+                   for path in package_release.PACKAGE_FILES]
+        for name, binary, writer in (("oxid.zip", "oxid.exe", package_release.write_zip),
+                                     ("oxid.tar.gz", "oxid", package_release.write_tar_gz)):
+            archive = self.root / name
+            files = [(compiler, binary), (version, "VERSION"), *sources]
+            writer(archive, files)
+            installer.check_offline_files(archive, "1.0.0-rc.2")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                installer.check_offline_files(archive, "1.0.0-rc.1")
+            for case, members in (
+                ("missing", [row for row in files if row[1] != "install.sh"]),
+                ("changed", [(guide if key == "docs/OFFLINE.md" else path, key) for path, key in files]),
+                ("extra", files + [(compiler, "other")]),
+            ):
+                with self.subTest(archive=name, case=case):
+                    writer(archive, members)
+                    with self.assertRaises(ValueError):
+                        installer.check_offline_files(archive, "1.0.0-rc.2")
 
     def test_tar_rejects_duplicate_missing_or_linked_compilers(self):
         archive = self.root / "unix.tar.gz"
