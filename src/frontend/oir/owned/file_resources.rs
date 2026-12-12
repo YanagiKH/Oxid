@@ -47,6 +47,7 @@ impl FileDescriptor {
 pub(in crate::frontend::oir::owned) enum FileOpenMode {
     Read,
     ReadRegular,
+    Locked,
     Create,
     CreateNew,
     Append,
@@ -166,6 +167,11 @@ struct RegularFileCarriers {
     metadata: std::mem::MaybeUninit<libc::stat>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     file_mode: libc::mode_t,
+    lock_mode: FileOpenMode,
+    lock_result: std::result::Result<(), i32>,
+    lock_arguments: (i32, i32),
+    #[cfg(target_os = "windows")]
+    lock_windows: (isize, u32, u32, u32, u32, u32),
     #[cfg(target_os = "windows")]
     os_handle: isize,
     #[cfg(target_os = "windows")]
@@ -387,6 +393,7 @@ impl Heap {
                 | libc::O_NOCTTY
                 | match mode {
                     FileOpenMode::Read => libc::O_RDONLY,
+                    FileOpenMode::Locked => libc::O_RDWR | libc::O_NONBLOCK | libc::O_CREAT,
                     FileOpenMode::ReadRegular => libc::O_RDONLY | libc::O_NONBLOCK,
                     FileOpenMode::Create => libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
                     FileOpenMode::CreateNew => libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
@@ -428,8 +435,8 @@ impl Heap {
                 }
             };
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if matches!(mode, FileOpenMode::ReadRegular) {
-                if let Err(error) = require_regular(fd) {
+            if matches!(mode, FileOpenMode::ReadRegular | FileOpenMode::Locked) {
+                if let Err(error) = require_regular(fd).and_then(|()| lock_if_requested(fd, mode)) {
                     // SAFETY: This descriptor has not entered the registry.
                     let _ = unsafe { libc::close(fd) };
                     self.unlink(node);
@@ -603,6 +610,22 @@ fn require_regular(fd: i32) -> std::result::Result<(), i32> {
         libc::S_IFDIR => Err(libc::EISDIR),
         _ => Err(libc::EINVAL),
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn lock_if_requested(fd: i32, mode: FileOpenMode) -> std::result::Result<(), i32> {
+    if matches!(mode, FileOpenMode::Locked) {
+        // SAFETY: fd is a live regular file. Its owner releases the lock on close.
+        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = errno();
+            return Err(if error == libc::EWOULDBLOCK {
+                11
+            } else {
+                error
+            });
+        }
+    }
+    Ok(())
 }
 
 fn errno() -> i32 {
