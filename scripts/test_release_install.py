@@ -1,9 +1,60 @@
 """Regression tests for choosing an offline upgrade baseline."""
+import hashlib
+import io
 from pathlib import Path
+import stat
+import tarfile
+import tempfile
+import zipfile
 import unittest
 from unittest.mock import patch
 
 import verify_release_install as installer
+
+
+class CompilerIdentityTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_both_archives_bind_installed_bytes_even_with_the_same_version(self):
+        binary = self.root / "oxid"
+        binary.write_bytes(b"compiler build A")
+        expected = hashlib.sha256(binary.read_bytes()).hexdigest()
+        tar = self.root / "unix.tar.gz"
+        with tarfile.open(tar, "w:gz") as package:
+            package.add(binary, arcname="oxid")
+        zip_path = self.root / "windows.zip"
+        with zipfile.ZipFile(zip_path, "w") as package:
+            package.write(binary, "oxid.exe")
+        for archive in (tar, zip_path):
+            self.assertEqual(installer.archived_executable_digest(archive), expected)
+        installer.check_installed_binary(binary, expected)
+        binary.write_bytes(b"compiler build B")
+        with self.assertRaisesRegex(ValueError, "differs"):
+            installer.check_installed_binary(binary, expected)
+
+    def test_tar_rejects_duplicate_missing_or_linked_compilers(self):
+        archive = self.root / "unix.tar.gz"
+        for types in ([], [tarfile.REGTYPE, tarfile.REGTYPE], [tarfile.SYMTYPE]):
+            with self.subTest(types=types), tarfile.open(archive, "w:gz") as package:
+                for kind in types:
+                    member = tarfile.TarInfo("oxid")
+                    member.type = kind
+                    package.addfile(member, io.BytesIO())
+            with self.assertRaisesRegex(ValueError, "regular root oxid"):
+                installer.archived_executable_digest(archive)
+
+    def test_zip_rejects_nested_or_linked_compilers(self):
+        archive = self.root / "windows.zip"
+        for name in ("nested/oxid.exe", "oxid.exe"):
+            with self.subTest(name=name), zipfile.ZipFile(archive, "w") as package:
+                item = zipfile.ZipInfo(name)
+                item.external_attr = (stat.S_IFLNK if name == "oxid.exe" else stat.S_IFREG) << 16
+                package.writestr(item, b"other")
+            with self.assertRaisesRegex(ValueError, "root oxid.exe"):
+                installer.archived_executable_digest(archive)
 
 
 class PublishedUpgradeTests(unittest.TestCase):
