@@ -16,7 +16,7 @@ pub struct Batch { pub inputs: Tensor, pub targets: Tensor }
 
 fn finite(number: f64) -> bool { return ((number.to_bits() >> 52) & 2047u64) != 2047u64; }
 fn finite_tensor(value: &Tensor) -> bool {
-    for index in 0..value.rows * value.columns { if !finite(crate::codec::load(&*value.data, index)) { return false; } }
+    for index in 0..value.rows * value.columns { if !finite(value.data[index]) { return false; } }
     return true;
 }
 
@@ -134,8 +134,8 @@ fn gather(source: &Tensor, sampler: &Sampler, target: &mut Tensor) -> () {
         let bits = crate::codec::get32(&*sampler.order, (sampler.cursor + row) * 4);
         let index = bits.to_i32_checked();
         for column in 0..columns {
-            let value = crate::codec::load(&*source.data, index * source.columns + column);
-            crate::codec::store(&mut *target.data, row * columns + column, value);
+            let value = source.data[index * source.columns + column];
+            target.data[row * columns + column] = value;
         }
     }
     return;

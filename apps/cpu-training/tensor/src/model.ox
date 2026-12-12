@@ -40,8 +40,8 @@ pub fn parameter_elements(model: &Model) -> i32 {
 
 fn copy_parameter(source: &Tensor, target: &mut Tensor, start: i32) -> () {
     for index in 0..source.rows * source.columns {
-        let value = crate::codec::load(&*source.data, index);
-        crate::codec::store(&mut *target.data, start + index, value);
+        let value = source.data[index];
+        target.data[start + index] = value;
     }
     return;
 }
@@ -68,8 +68,8 @@ pub fn parameters(model: &Model) -> TensorResult<Tensor>{
 
 fn restore_parameter(source: &Tensor, target: &mut Tensor, start: i32) -> () {
     for index in 0..target.rows * target.columns {
-        let value = crate::codec::load(&*source.data, start + index);
-        crate::codec::store(&mut *target.data, index, value);
+        let value = source.data[start + index];
+        target.data[index] = value;
     }
     return;
 }
@@ -89,7 +89,7 @@ pub fn set_parameters(model: &mut Model, source: &Tensor) -> TensorResult<()>{
     let elements = parameter_elements(&*model);
     if elements < 0 || !crate::valid(&*source) { return TensorResult::<()>:: Err(Error::InvalidStorage); }
     if source.rows != 1 || source.columns != elements { return TensorResult::<()>:: Err(Error::ShapeMismatch); }
-    for index in 0..elements { if !finite(crate::codec::load(&*source.data, index)) { return TensorResult::<()>:: Err(Error::NonFinite); } }
+    for index in 0..elements { if !finite(source.data[index]) { return TensorResult::<()>:: Err(Error::NonFinite); } }
     commit_parameters(&mut *model, &*source);
     return TensorResult::Ok(());
 }
@@ -99,7 +99,7 @@ fn copy_gradient(graph: &Graph, variable: &Variable, rows: i32, columns: i32, ou
         for column in 0..columns {
             let read = crate::graph::gradient_at(&*graph, &*variable, row, column);
             match read {
-                TensorResult::Ok(value) => { crate::codec::store(&mut *output.data, start + row * columns + column, value); },
+                TensorResult::Ok(value) => { output.data[start + row * columns + column] = value; },
                 TensorResult::Err(error) => { return TensorResult::<()>:: Err(error); }
             }
         }
@@ -221,12 +221,12 @@ fn root(number: f64) -> f64 {
     return number.sqrt();
 }
 
-fn initialize_values(bytes: &mut [u8], state: &mut Random, fan_in: i32) -> () {
+fn initialize_values(values: &mut [f64], state: &mut Random, fan_in: i32) -> () {
     let scale = root(6.0 / fan_in.to_f64());
-    for element in 0..bytes.len() / 8 {
+    for element in 0..values.len() {
         let draw = next_random(&mut *state) >> 8;
         let number = (draw.to_f64() / 16777216.0 * 2.0 - 1.0) * scale;
-        crate::codec::store(&mut *bytes, element, number);
+        values[element] = number;
     }
     return;
 }

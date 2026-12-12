@@ -98,16 +98,16 @@ fn append(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, c
     return TensorResult::Ok(Variable { index: index, graph_identity: graph.identity });
 }
 
-fn copy_into_graph(source: &[u8], arena: &mut [f64], start: i32, elements: i32) -> () {
+fn copy_into_graph(source: &[f64], arena: &mut [f64], start: i32, elements: i32) -> () {
     for element in 0..elements {
-        arena[start + element] = crate::codec::load(&*source, element);
+        arena[start + element] = source[element];
     }
     return;
 }
 
-fn copy_out_of_graph(arena: &[f64], target: &mut [u8], start: i32, elements: i32) -> () {
+fn copy_out_of_graph(arena: &[f64], target: &mut [f64], start: i32, elements: i32) -> () {
     for element in 0..elements {
-        crate::codec::store(&mut *target, element, arena[start + element]);
+        target[element] = arena[start + element];
     }
     return;
 }
@@ -687,9 +687,9 @@ pub fn gradient_at(graph: &Graph, variable: &Variable, row: i32, column: i32) ->
     return TensorResult::Ok(graph.arena[start + row * columns + column]);
 }
 
-fn step_valid(parameters: &[u8], gradients: &[f64], start: i32, elements: i32, rate: f64) -> bool {
+fn step_valid(parameters: &[f64], gradients: &[f64], start: i32, elements: i32, rate: f64) -> bool {
     for element in 0..elements {
-        let parameter = crate::codec::load(&*parameters, element);
+        let parameter = parameters[element];
         let derivative = gradients[start + element];
         let candidate = parameter - rate * derivative;
         if !finite(candidate) { return false; }
@@ -697,11 +697,11 @@ fn step_valid(parameters: &[u8], gradients: &[f64], start: i32, elements: i32, r
     return true;
 }
 
-fn step_commit(parameters: &mut [u8], gradients: &[f64], start: i32, elements: i32, rate: f64) -> () {
+fn step_commit(parameters: &mut [f64], gradients: &[f64], start: i32, elements: i32, rate: f64) -> () {
     for element in 0..elements {
-        let parameter = crate::codec::load(&*parameters, element);
+        let parameter = parameters[element];
         let derivative = gradients[start + element];
-        crate::codec::store(&mut *parameters, element, parameter - rate * derivative);
+        parameters[element] = parameter - rate * derivative;
     }
     return;
 }

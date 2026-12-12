@@ -56,3 +56,24 @@ pub fn checksum_update(bytes: &[u8], length: i32, initial: u32) -> u32 {
     }
     return crc;
 }
+
+pub fn encode_values(bytes: &mut [u8], start: i32, values: &[f64]) -> () {
+    for index in 0..values.len() {
+        let value = values[index];
+        put64(&mut *bytes, start + index * 8, value.to_bits());
+    }
+    return;
+}
+
+pub fn decode_values(bytes: &[u8], start: i32, values: &mut [f64]) -> () {
+    for index in 0..values.len() {
+        let bits = get64(&*bytes, start + index * 8);
+        values[index] = f64::from_bits(bits);
+    }
+    return;
+}
+
+pub fn write_magic(bytes: &mut [u8], magic: &[u8]) -> () {
+    for index in 0..magic.len() { bytes[index] = magic[index]; }
+    return;
+}

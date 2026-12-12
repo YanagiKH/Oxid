@@ -125,8 +125,8 @@ pub fn set_base_learning_rate(state: &mut State, rate: f64) -> TensorResult<()>{
     return TensorResult::Ok(());
 }
 
-fn read(value: &Tensor, index: i32) -> f64 { return crate::codec::load(&*value.data, index); }
-fn write(value: &mut Tensor, index: i32, number: f64) -> () { crate::codec::store(&mut *value.data, index, number); return; }
+fn read(value: &Tensor, index: i32) -> f64 { return value.data[index]; }
+fn write(value: &mut Tensor, index: i32, number: f64) -> () { value.data[index] = number; return; }
 
 fn clipping(gradient: &Tensor, maximum: f64) -> TensorResult<Clip>{
     let mut scale = 0.0;
