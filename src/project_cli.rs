@@ -1777,10 +1777,7 @@ fn test(
         false,
     )?;
     if existing.is_some() {
-        let test_entry = local_source(
-            &graph.specs[0].root,
-            &manifest.tests[entries[0].name].path,
-        )?;
+        let test_entry = local_source(&graph.specs[0].root, &manifest.tests[entries[0].name].path)?;
         let prepared = frontend::prepare_package_project(&graph.specs, Some(&test_entry))
             .map_err(|error| error.message())?;
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;

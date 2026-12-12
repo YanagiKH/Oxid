@@ -81,7 +81,11 @@ fn registry_publication_rechecks_and_keeps_expected_failure_sources() {
             "[tests]\nbad_return={path=\"tests/return.ox\",compile-error=\"E0300\"}\n",
         ),
     ).unwrap();
-    fs::write(library.join("src/lib.ox"), "pub fn value() -> i32 { return 42; }\n").unwrap();
+    fs::write(
+        library.join("src/lib.ox"),
+        "pub fn value() -> i32 { return 42; }\n",
+    )
+    .unwrap();
     let test = library.join("tests/return.ox");
     fs::write(&test, "fn main() -> i32 { return 0; }\n").unwrap();
     success(&library, &["lock"]);
@@ -94,7 +98,9 @@ fn registry_publication_rechecks_and_keeps_expected_failure_sources() {
     fs::write(&test, body).unwrap();
     success(&library, &["publish", "--registry", &uri]);
     let stored = fs::read(archive).unwrap();
-    assert!(stored.windows(body.len()).any(|bytes| bytes == body.as_bytes()));
+    assert!(stored
+        .windows(body.len())
+        .any(|bytes| bytes == body.as_bytes()));
 }
 
 #[test]
