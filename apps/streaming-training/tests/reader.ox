@@ -164,7 +164,51 @@ fn row_bytes_are_checked_before_writing() -> bool {
     }
 }
 
+fn contains_value(tensor: &Tensor, row: i32, expected: f64) -> bool {
+    let value = get(&*tensor, row, 0);
+    match value {
+        TensorResult::Ok(number) => { return number.to_bits() == expected.to_bits(); },
+        TensorResult::Err(problem) => { return false; },
+    }
+}
+
+fn check_batch(inputs: &mut Tensor, labels: &mut Tensor) -> bool {
+    let mut bytes = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 128u8,
+                     0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 244u8, 191u8,
+                     0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8,
+                     0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 8u8, 64u8];
+    let copied = crate::tensor::data::set_batch_rows(&mut *inputs, &mut *labels, 1, 2, &bytes);
+    match copied { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return false; } }
+    let invalid = crate::tensor::data::set_batch_rows(&mut *inputs, &mut *labels, 2, 2147483647, &bytes);
+    match invalid { TensorResult::Ok(done) => { return false; }, TensorResult::Err(error) => { if failure_code(Error::Tensor(error)) != 22 { return false; } } }
+    let short = crate::tensor::data::set_batch_rows(&mut *inputs, &mut *labels, 0, 2, &bytes[0..31]);
+    match short { TensorResult::Ok(done) => { return false; }, TensorResult::Err(error) => { if failure_code(Error::Tensor(error)) != 21 { return false; } } }
+    bytes[30] = 248u8;
+    bytes[31] = 127u8;
+    let nan = crate::tensor::data::set_batch_rows(&mut *inputs, &mut *labels, 0, 2, &bytes);
+    match nan { TensorResult::Ok(done) => { return false; }, TensorResult::Err(error) => { if failure_code(Error::Tensor(error)) != 9 { return false; } } }
+    return contains_value(&*inputs, 0, 1.0) && contains_value(&*labels, 0, 1.0)
+        && contains_value(&*inputs, 1, -0.0) && contains_value(&*labels, 1, -1.25)
+        && contains_value(&*inputs, 2, 2.0) && contains_value(&*labels, 2, 3.0);
+}
+
+fn batch_bytes_are_checked_before_writing() -> bool {
+    let first = crate::tensor::filled(3, 1, 1.0);
+    match first {
+        TensorResult::Err(problem) => { return false; },
+        TensorResult::Ok(inputs) => {
+            let mut x = inputs;
+            let second = crate::tensor::filled(3, 1, 1.0);
+            match second {
+                TensorResult::Err(problem) => { return false; },
+                TensorResult::Ok(labels) => { let mut y = labels; return check_batch(&mut x, &mut y); },
+            }
+        },
+    }
+}
+
 fn main() -> i32 {
+    if arg_count() == 1 && !batch_bytes_are_checked_before_writing() { return 112; }
     if arg_count() == 1 && !row_bytes_are_checked_before_writing() { return 111; }
     if arg_count() == 1 && !seek_defaults() { return 109; }
     if arg_count() == 1 && !seek_existing_reader() { return 110; }

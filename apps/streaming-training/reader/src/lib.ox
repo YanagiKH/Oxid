@@ -80,6 +80,28 @@ fn read_row(reader: &mut Reader, target: &mut Tensor, row: i32, columns: i32) ->
     return Result::Ok(());
 }
 
+fn buffered_rows(reader: &mut Reader, inputs: &mut Tensor, targets: &mut Tensor, row: i32, remaining_rows: i32) -> i32 {
+    let width = (reader.features + reader.targets) * 8;
+    let start = reader.offset;
+    let mut count = (reader.available - start) / width;
+    if count > remaining_rows { count = remaining_rows; }
+    if count == 0 { return 0; }
+    let end = start + count * width;
+    let copied = crate::tensor::data::set_batch_rows(&mut *inputs, &mut *targets, row, count, &*reader.scratch[start..end]);
+    match copied {
+        TensorResult::Ok(done) => {
+            if reader.checking {
+                let previous = reader.checksum;
+                reader.checksum = crate::tensor::codec::checksum_update(&*reader.scratch[start..end], end - start, previous);
+            }
+            reader.offset = end;
+            return count;
+        },
+        // Replay the row path to preserve the precise failure and checksum.
+        TensorResult::Err(error) => { return 0; },
+    }
+}
+
 fn reject<T>(reader: &mut Reader, error: Error) -> Result<T>{
     reader.failed = true;
     let closed = close(&mut *reader.file);
@@ -242,13 +264,18 @@ pub fn next(reader: &mut Reader) -> Result<Batch>{
                     let mut second = targets;
                     let mut row = 0;
                     while row < count {
-                        let features = reader.features;
-                        let target_columns = reader.targets;
-                        let read = read_row(&mut *reader, &mut first, row, features);
-                        match read { Result::Ok(done) => {}, Result::Err(error) => { return reject::<Batch>(&mut *reader, error); } }
-                        let target_read = read_row(&mut *reader, &mut second, row, target_columns);
-                        match target_read { Result::Ok(done) => {}, Result::Err(error) => { return reject::<Batch>(&mut *reader, error); } }
-                        row = row + 1;
+                        let copied = buffered_rows(&mut *reader, &mut first, &mut second, row, count - row);
+                        if copied > 0 {
+                            row = row + copied;
+                        } else {
+                            let features = reader.features;
+                            let target_columns = reader.targets;
+                            let read = read_row(&mut *reader, &mut first, row, features);
+                            match read { Result::Ok(done) => {}, Result::Err(error) => { return reject::<Batch>(&mut *reader, error); } }
+                            let target_read = read_row(&mut *reader, &mut second, row, target_columns);
+                            match target_read { Result::Ok(done) => {}, Result::Err(error) => { return reject::<Batch>(&mut *reader, error); } }
+                            row = row + 1;
+                        }
                     }
                     if reader.cursor + count == reader.rows {
                         let ended = finish(&mut *reader);

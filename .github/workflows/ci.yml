@@ -1528,6 +1528,8 @@ jobs:
             --output "$RUNNER_TEMP/current-minibatch-training" --llvm-bin "$OXID_LLVM_BIN"
           python3 -B scripts/verify_streaming_training.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/current-streaming-training" --llvm-bin "$OXID_LLVM_BIN"
+          python3 -B scripts/verify_sequence_training.py target/debug/oxid target/release/oxid \
+            --output "$RUNNER_TEMP/current-sequence-training" --llvm-bin "$OXID_LLVM_BIN"
           python3 -B scripts/verify_seekable_streaming.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/current-seekable-streaming" --llvm-bin "$OXID_LLVM_BIN"
       - name: Check buffer runtime components at O0 and O2 with memory checking
@@ -1623,6 +1625,7 @@ jobs:
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-data-pipeline
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-minibatch-training
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-streaming-training
+            ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-sequence-training
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-seekable-streaming
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-native-libraries
           include-hidden-files: true

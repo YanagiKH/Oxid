@@ -267,8 +267,8 @@ impl ProjectReader for Reader {
         if let Some(entry) = &snapshot.manifest.entry {
             relative_path(entry, false)?;
         }
-        for path in snapshot.manifest.tests.values() {
-            relative_path(path, false)?;
+        for test in snapshot.manifest.tests.values() {
+            relative_path(&test.path, false)?;
         }
         // Reject every portability violation before traversing the first edge.
         for (alias, path) in &snapshot.manifest.dependencies {
@@ -786,8 +786,8 @@ pub(crate) fn package_source_plan(
         let graph = reroot(&graphs[slot], index, &mut reader)?;
         let mut declared = graph.manifests[0].manifest.tests.iter().collect::<Vec<_>>();
         declared.sort_by_key(|(name, _)| *name);
-        for (_, relative) in declared {
-            let entry = reader.source(&graph.specs[0].root, relative)?;
+        for (_, test) in declared {
+            let entry = reader.source(&graph.specs[0].root, &test.path)?;
             let session = frontend::prepare_package_project_bounded(
                 &graph.specs,
                 Some(&entry),
@@ -796,7 +796,7 @@ pub(crate) fn package_source_plan(
             )
             .map_err(|error| error.message())?;
             graph.verify_registries(&session)?;
-            session.source_package_preflight(Some(true))?;
+            session.source_test_preflight(test.compile_error.as_deref())?;
             roster.collect(&session, &graph)?;
         }
     }

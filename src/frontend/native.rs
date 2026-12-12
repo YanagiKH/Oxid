@@ -397,13 +397,6 @@ fn admit_settings(settings: Option<&NativeBuildSettings>) -> Result<(), Box<Diag
             "native builds require Linux or macOS on x86_64 or ARM64, or Windows MSVC x86_64",
         ));
     }
-    if NativeBuildSettings::windows_msvc_host()
-        && settings.is_some_and(|settings| settings.execution().hosted() || settings.debug_info())
-    {
-        return Err(failure(
-            "Windows native builds require bounded execution without debug information",
-        ));
-    }
     if settings.is_some_and(|settings| settings.debug_info())
         && !NativeBuildSettings::debug_info_supported()
     {

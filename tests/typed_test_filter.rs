@@ -70,6 +70,109 @@ impl Drop for Project {
     }
 }
 
+const MOVED_VALUE: &str = concat!(
+    "fn consume(data: [i32; 1]) -> i32 { return data[0]; }\n",
+    "fn main() -> i32 { let data = [7]; let first = consume(data); return first + data[0]; }\n",
+);
+
+#[test]
+fn compile_fail_matches_a_static_error_without_running_the_program() {
+    let project = Project::new();
+    project.write(
+        "app/oxid.toml",
+        concat!(
+            "[project]\nname=\"app\"\nedition=\"typed-preview\"\n",
+            "[dependencies]\nmath=\"../math\"\n",
+            "[tests]\nsmoke=\"tests/smoke.ox\"\n",
+            "moved={ path='tests/moved.ox', compile-error=\"E0310\" } # use after move\n",
+        ),
+    );
+    project.write("app/tests/moved.ox", MOVED_VALUE);
+    project.run("app", &["lock"], 0);
+    let result = project.run(
+        "app",
+        &["test", "--jobs=2", "--frozen", "--message-format=json"],
+        0,
+    );
+    assert!(
+        result.contains("\"name\":\"moved\",\"success\":true"),
+        "{result}"
+    );
+    assert!(result.contains("\"passed\":2"), "{result}");
+
+    project.write("app/tests/moved.ox", "fn main() -> i32 { return 0; }\n");
+    let result = project.run("app", &["test", "--filter=moved", "--frozen"], 1);
+    assert!(
+        result.contains("the test source passed checking"),
+        "{result}"
+    );
+
+    project.write("app/tests/moved.ox", "fn main() -> i32 { return true; }\n");
+    let result = project.run("app", &["test", "--filter=moved", "--frozen"], 1);
+    assert!(
+        result.contains("expected only compiler error E0310"),
+        "{result}"
+    );
+    assert!(result.contains("error[E0300]"), "{result}");
+}
+
+#[test]
+fn compile_fail_requires_the_diagnostic_to_point_into_the_test_entry() {
+    let project = Project::new();
+    project.write(
+        "app/oxid.toml",
+        concat!(
+            "[project]\nname=\"app\"\nedition=\"typed-preview\"\n",
+            "[dependencies]\nmath=\"../math\"\n",
+            "[tests]\nrejected={ compile-error='E0300', path=\"tests/rejected.ox\" }\n",
+        ),
+    );
+    project.write("app/tests/rejected.ox", "fn main() -> i32 { return 0; }\n");
+    project.write(
+        "math/src/lib.ox",
+        "pub fn answer() -> i32 { return true; }\n",
+    );
+    let failure = project.run("app", &["test"], 1);
+    assert!(
+        failure.contains("expected only compiler error E0300 in the test entry"),
+        "{failure}"
+    );
+    assert!(failure.contains("error[E0300]"), "{failure}");
+}
+
+#[test]
+fn frozen_workspace_bundle_includes_compile_fail_sources() {
+    let project = Project::new();
+    project.write(
+        "oxid.toml",
+        "[workspace]\nedition=\"typed-preview\"\nmembers=[\"app\",\"math\"]\n",
+    );
+    project.write(
+        "app/oxid.toml",
+        "[project]\nname=\"app\"\nedition=\"typed-preview\"\n[tests]\nmoved={path=\"tests/moved.ox\",compile-error=\"E0310\"}\n",
+    );
+    project.write("app/tests/moved.ox", MOVED_VALUE);
+    project.run("", &["lock"], 0);
+    assert_eq!(
+        project.run("", &["test", "--list", "--frozen", "--workspace"], 0),
+        "app::moved\n"
+    );
+    project.run("", &["test", "--frozen", "--filter=app::moved"], 0);
+    project.run("", &["package", "--frozen", "--output", "workspace.tar"], 0);
+    project.run(
+        "",
+        &[
+            "package",
+            "--extract",
+            "workspace.tar",
+            "--output",
+            "restored",
+        ],
+        0,
+    );
+    project.run("restored", &["test", "--frozen", "--filter=app::moved"], 0);
+}
+
 #[test]
 fn listing_tests_uses_project_and_workspace_filters_without_running_bodies() {
     let project = Project::new();

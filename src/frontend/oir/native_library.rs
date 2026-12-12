@@ -3,7 +3,7 @@
 use super::*;
 use crate::frontend::{
     declaration_index::{IndexLimits, WorkMeter},
-    native_library::ScalarResult,
+    native_library::{Invocation, ScalarResult, CALLBACK_SYMBOL},
     project::budget::Allocator,
 };
 use std::mem::size_of;
@@ -53,7 +53,7 @@ struct CompilerBank {
         &'static VerifiedProgram,
         hir::DefId,
         &'static SourceMap,
-        usize,
+        Invocation,
         IndexLimits,
         &'static WorkMeter,
         &'static mut Allocator,
@@ -350,7 +350,10 @@ fn module(
         witness,
         entry,
         sources,
-        fuel,
+        Invocation {
+            fuel,
+            callback: false,
+        },
         IndexLimits::default(),
         work,
         allocator,
@@ -361,13 +364,13 @@ pub(in crate::frontend::oir) fn module_with_limits(
     witness: &VerifiedProgram,
     entry: hir::DefId,
     sources: &SourceMap,
-    fuel: usize,
+    invocation: Invocation,
     limits: IndexLimits,
     work: &WorkMeter,
     allocator: &mut Allocator,
 ) -> Result<String, Box<Diagnostic>> {
     crate::frontend::native_library::require_host()?;
-    if fuel > execute::MAX_FUEL {
+    if invocation.fuel > execute::MAX_FUEL {
         return Err(error("library fuel exceeds the existing bounded maximum"));
     }
     let root = witness
@@ -408,7 +411,7 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let emitted = emit_library(&witness.program, entry, result, fuel, &mut count);
+    let emitted = emit_library(&witness.program, entry, result, invocation, &mut count);
     if let Some(e) = count.failure {
         return Err(e);
     }
@@ -434,7 +437,7 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let emitted = emit_library(&witness.program, entry, result, fuel, &mut render);
+    let emitted = emit_library(&witness.program, entry, result, invocation, &mut render);
     if let Some(e) = render.failure {
         return Err(e);
     }
@@ -642,7 +645,7 @@ fn emit_library(
     program: &Program,
     entry: hir::DefId,
     result: ScalarResult,
-    fuel: usize,
+    invocation: Invocation,
     out: &mut Sink<'_>,
 ) -> std::fmt::Result {
     writeln!(out, "; Oxid scalar library ABI 1\nsource_filename = \"oxid-library\"\ntarget triple = \"{}\"\ndeclare {{ i32, i1 }} @llvm.sadd.with.overflow.i32(i32, i32)\ndeclare {{ i32, i1 }} @llvm.ssub.with.overflow.i32(i32, i32)\ndeclare {{ i32, i1 }} @llvm.smul.with.overflow.i32(i32, i32)", crate::frontend::build_config::NativeBuildSettings::new(false).target_triple())?;
@@ -651,7 +654,12 @@ fn emit_library(
         function(out, program, f)?;
     }
     let root = &program.functions[entry.0];
-    let symbol = result.symbol();
+    let Invocation { fuel, callback } = invocation;
+    let symbol = if callback {
+        CALLBACK_SYMBOL
+    } else {
+        result.symbol()
+    };
     let result_type = ty(root.result);
     write!(
         out,
@@ -660,13 +668,18 @@ fn emit_library(
     for i in 0..root.param_count {
         write!(out, "i32 %arg{i}, ")?;
     }
-    out.write_str("ptr %out) {\nentry:\n  %null = icmp eq ptr %out, null\n")?;
-    let invalid = match result {
-        ScalarResult::I32 => {
-            out.write_str("  %address = ptrtoint ptr %out to i64\n  %low_bits = and i64 %address, 3\n  %misaligned = icmp ne i64 %low_bits, 0\n  %invalid = or i1 %null, %misaligned\n")?;
-            "%invalid"
+    let invalid = if callback {
+        out.write_str("ptr %visit, ptr %context) {\nentry:\n  %null = icmp eq ptr %visit, null\n")?;
+        "%null"
+    } else {
+        out.write_str("ptr %out) {\nentry:\n  %null = icmp eq ptr %out, null\n")?;
+        match result {
+            ScalarResult::I32 => {
+                out.write_str("  %address = ptrtoint ptr %out to i64\n  %low_bits = and i64 %address, 3\n  %misaligned = icmp ne i64 %low_bits, 0\n  %invalid = or i1 %null, %misaligned\n")?;
+                "%invalid"
+            }
+            ScalarResult::Bool => "%null",
         }
-        ScalarResult::Bool => "%null",
     };
     writeln!(out, "  br i1 {invalid}, label %invalid_output, label %begin\ninvalid_output:\n  ret i32 4\nbegin:")?;
     writeln!(out, "  %fuel = alloca i64, align 8\n  store i64 {fuel}, ptr %fuel, align 8\n  %root_ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {})\n  br i1 %root_ready, label %invoke, label %exhausted\nexhausted:\n  ret i32 {FUEL}\ninvoke:\n  %answer = call {{ i32, {result_type} }} @__oxid_library_fn_{}(ptr %fuel", 1 + root.slot_count(), entry.0)?;
@@ -674,10 +687,21 @@ fn emit_library(
         write!(out, ", i32 %arg{i}")?;
     }
     writeln!(out, ")\n  %status = extractvalue {{ i32, {result_type} }} %answer, 0\n  %ok = icmp eq i32 %status, 0\n  br i1 %ok, label %publish, label %failed\nfailed:\n  ret i32 %status\npublish:\n  %value = extractvalue {{ i32, {result_type} }} %answer, 1")?;
-    match result {
-        ScalarResult::I32 => out.write_str("  store i32 %value, ptr %out, align 4\n")?,
-        ScalarResult::Bool => {
-            out.write_str("  %byte = zext i1 %value to i8\n  store i8 %byte, ptr %out, align 1\n")?
+    if callback {
+        let value = match result {
+            ScalarResult::I32 => "%value",
+            ScalarResult::Bool => {
+                out.write_str("  %flag = zext i1 %value to i32\n")?;
+                "%flag"
+            }
+        };
+        writeln!(out, "  call void %visit(ptr %context, i32 {value})")?;
+    } else {
+        match result {
+            ScalarResult::I32 => out.write_str("  store i32 %value, ptr %out, align 4\n")?,
+            ScalarResult::Bool => out.write_str(
+                "  %byte = zext i1 %value to i8\n  store i8 %byte, ptr %out, align 1\n",
+            )?,
         }
     }
     out.write_str("  ret i32 0\n}\n")
@@ -857,7 +881,10 @@ mod tests {
             &program,
             hir::DefId(0),
             &sources,
-            4,
+            Invocation {
+                fuel: 4,
+                callback: false,
+            },
             limits,
             &work,
             &mut Allocator::default(),
@@ -885,7 +912,10 @@ mod tests {
                 &program,
                 hir::DefId(0),
                 &sources,
-                4,
+                Invocation {
+                    fuel: 4,
+                    callback: false
+                },
                 lower,
                 &work,
                 &mut allocator

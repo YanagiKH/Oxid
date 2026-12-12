@@ -260,6 +260,204 @@ fn verify_static_clients(llvm: &std::path::Path, rustc: &std::ffi::OsStr) {
         all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
     )
 ))]
+fn verify_callback_clients(
+    llvm: &std::path::Path,
+    rustc: &std::ffi::OsStr,
+    python: &std::ffi::OsStr,
+) {
+    let fixture = Fixture::new(
+        "pub fn ratio(a:i32,b:i32)->i32{return a/b;} pub fn positive(a:i32,b:i32)->bool{return a/b>0;}",
+    );
+    let successful = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{command:?}: {output:?}");
+    };
+    for (directory, export, profile, fuel, kind) in [
+        ("shared", "crate::ratio", "release", "1000000", "shared"),
+        ("predicate", "crate::positive", "dev", "1000000", "shared"),
+        ("exhausted", "crate::ratio", "dev", "0", "shared"),
+        ("archive", "crate::ratio", "dev", "1000000", "static"),
+    ] {
+        successful(
+            fixture
+                .command(export, directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args([
+                    "--callback",
+                    "--profile",
+                    profile,
+                    "--fuel",
+                    fuel,
+                    "--kind",
+                    kind,
+                ]),
+        );
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["symbol"], "oxid_library_visit_v1");
+        assert_eq!(metadata["callback"], "void(void*,int32_t)");
+        assert_eq!(
+            metadata["result"],
+            if directory == "predicate" {
+                "bool"
+            } else {
+                "i32"
+            }
+        );
+        let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
+        assert!(header.contains("oxid_library_visit_v1(int32_t arg0, int32_t arg1, void (*visit)(void *context, int32_t result), void *context);"));
+        assert!(!header.contains("oxid_library_call"));
+    }
+    fs::remove_file(fixture.0.join("input.ox")).unwrap();
+    fs::write(
+        fixture.0.join("visit.c"),
+        r#"
+#include "oxid_library.h"
+#include <assert.h>
+#include <stddef.h>
+struct state { int calls; int32_t value; };
+static void record(void *context, int32_t result) {
+    struct state *s = context;
+    s->calls++;
+    s->value = result;
+}
+static void nested(void *context, int32_t result) {
+    assert(oxid_library_visit_v1(result, -2, record, context) == OXID_LIBRARY_OK);
+}
+int main(void) {
+    struct state s = {0, 71};
+    assert(oxid_library_visit_v1(1, 0, NULL, &s) == OXID_LIBRARY_INVALID_OUTPUT);
+    assert(oxid_library_visit_v1(1, 0, record, &s) == OXID_LIBRARY_DIVISION_BY_ZERO);
+    assert(oxid_library_visit_v1(INT32_MIN, -1, record, &s) == OXID_LIBRARY_OVERFLOW);
+    assert(s.calls == 0 && s.value == 71);
+    assert(oxid_library_visit_v1(21, 2, nested, &s) == OXID_LIBRARY_OK);
+    assert(s.calls == 1 && s.value == -5);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let clang = if cfg!(windows) { "clang.exe" } else { "clang" };
+    let rpath = if cfg!(target_os = "macos") {
+        "-Wl,-rpath,@loader_path"
+    } else {
+        "-Wl,-rpath,$ORIGIN"
+    };
+    for directory in ["shared", "archive"] {
+        let dest = fixture.0.join(directory);
+        let exe = dest.join(if cfg!(windows) {
+            "client.exe"
+        } else {
+            "client"
+        });
+        let mut cc = Command::new(llvm.join(clang));
+        cc.current_dir(&fixture.0).args([
+            "--no-default-config",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            directory,
+            "visit.c",
+        ]);
+        if cfg!(windows) {
+            cc.args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld"])
+                .arg(dest.join("oxid_library.lib"));
+        } else if directory == "archive" {
+            cc.arg(dest.join("liboxid_library.a"));
+        } else {
+            cc.args(["-L", directory, "-loxid_library", rpath]);
+        }
+        successful(cc.arg("-o").arg(&exe));
+        successful(Command::new(exe).current_dir(&dest));
+    }
+    fs::write(fixture.0.join("visit.rs"), r#"
+use std::ffi::c_void;
+#[link(name = "oxid_library")]
+unsafe extern "C" {
+    fn oxid_library_visit_v1(a:i32, b:i32, visit: extern "C" fn(*mut c_void, i32), context:*mut c_void) -> i32;
+}
+extern "C" fn record(context:*mut c_void, value:i32) {
+    let state = unsafe { &mut *context.cast::<(i32,i32)>() };
+    state.0 += 1;
+    state.1 = value;
+}
+fn main() {
+    let workers: Vec<_> = (1..=8).map(|i| std::thread::spawn(move || {
+        for n in 1..=100 {
+            let mut state = Box::new((0i32, 0i32));
+            let context = std::ptr::from_mut(&mut *state).cast();
+            assert_eq!(unsafe { oxid_library_visit_v1(i*n, 0, record, context) }, 2);
+            assert_eq!(unsafe { oxid_library_visit_v1(i*n, -1, record, context) }, 0);
+            assert_eq!(*state, (1, -i*n));
+        }
+    })).collect();
+    for worker in workers { worker.join().unwrap(); }
+}
+"#).unwrap();
+    let exe = fixture.0.join("shared").join(if cfg!(windows) {
+        "rust-client.exe"
+    } else {
+        "rust-client"
+    });
+    let mut build = Command::new(rustc);
+    build
+        .current_dir(&fixture.0)
+        .args(["--edition=2021", "visit.rs", "-L", "native=shared"]);
+    if !cfg!(windows) {
+        build.arg("-C").arg(format!("link-arg={rpath}"));
+    }
+    successful(build.arg("-o").arg(&exe));
+    successful(Command::new(exe).current_dir(&fixture.0));
+    let shared = if cfg!(windows) {
+        "oxid_library.dll"
+    } else if cfg!(target_os = "macos") {
+        "liboxid_library.dylib"
+    } else {
+        "liboxid_library.so"
+    };
+    successful(Command::new(python).current_dir(&fixture.0).args(["-I","-B","-c",r#"
+import ctypes as c
+import sys, threading
+from pathlib import Path
+Visitor = c.CFUNCTYPE(None, c.c_void_p, c.c_int32)
+seen = []
+@Visitor
+def record(context, value):
+    seen.append((context, value, threading.get_ident()))
+for name in ('shared','predicate','exhausted'):
+    lib = c.CDLL(str((Path(name) / sys.argv[1]).resolve()))
+    assert not hasattr(lib, 'oxid_library_call_v1')
+    visit = lib.oxid_library_visit_v1
+    visit.argtypes = [c.c_int32, c.c_int32, Visitor, c.c_void_p]
+    visit.restype = c.c_int32
+    seen.clear()
+    assert visit(14, 2, Visitor(), None) == 4
+    if name == 'exhausted':
+        assert visit(14, 2, record, None) == 3 and not seen
+        continue
+    assert visit(14, 0, record, None) == 2 and not seen
+    value = c.c_int32(73)
+    assert visit(14, 2, record, c.byref(value)) == 0
+    assert visit(14, -2, record, None) == 0
+    a, b = (1, 0) if name == 'predicate' else (7, -7)
+    assert seen == [(c.addressof(value), a, threading.get_ident()), (None, b, threading.get_ident())]
+"#,shared]));
+}
+
+#[cfg(all(
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(
+        all(
+            any(target_os = "linux", target_os = "macos"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+    )
+))]
 fn verify_bool_clients(llvm: &std::path::Path, rustc: &std::ffi::OsStr, python: &std::ffi::OsStr) {
     let fixture = Fixture::new(
         "fn positive(value:i32)->bool{return value>0;}\npub fn eligible(a:i32,b:i32)->bool{return positive((a+1)/b);}",
@@ -428,6 +626,7 @@ fn actual_macos_library_is_called_by_c_rust_and_python() {
     let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python3".into());
     verify_static_clients(&llvm, &rustc);
     verify_bool_clients(&llvm, &rustc, &python);
+    verify_callback_clients(&llvm, &rustc, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -572,6 +771,7 @@ fn actual_windows_library_is_called_by_c_rust_and_python() {
     let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python".into());
     verify_static_clients(&llvm, &rustc);
     verify_bool_clients(&llvm, &rustc, &python);
+    verify_callback_clients(&llvm, &rustc, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -1263,6 +1463,7 @@ mod linux {
         let python = std::env::var_os("OXID_TEST_PYTHON").unwrap_or_else(|| "python3".into());
         verify_static_clients(&llvm, &rustc);
         verify_bool_clients(&llvm, &rustc, &python);
+        verify_callback_clients(&llvm, &rustc, &python);
         for profile in ["dev", "release"] {
             for fuel_only in [false, true] {
                 let fixture = Fixture::new(PRICING);

@@ -4,11 +4,11 @@ pub mod model;
 pub mod optimizer;
 pub mod data;
 
-use alloc::bytes::ByteBuf;
+use alloc::vec::Vec;
 use alloc::bytes::GrowStatus;
-use alloc::bytes::new;
-use alloc::bytes::len;
-use alloc::bytes::try_resize;
+use alloc::vec::new as new_values;
+use alloc::vec::len;
+use alloc::vec::try_resize;
 
 pub enum Error {
     NegativeShape,
@@ -32,9 +32,9 @@ pub enum Error {
 
 pub enum TensorResult<T> { Ok(T), Err(Error) }
 
-pub struct Tensor { rows: i32, columns: i32, data: ByteBuf }
+pub struct Tensor { rows: i32, columns: i32, data: Vec<f64> }
 
-pub fn empty() -> Tensor { return Tensor { rows: 0, columns: 0, data: new() }; }
+pub fn empty() -> Tensor { return Tensor { rows: 0, columns: 0, data: new_values::<f64>() }; }
 pub fn row_count(value: &Tensor) -> i32 { return value.rows; }
 pub fn column_count(value: &Tensor) -> i32 { return value.columns; }
 
@@ -48,29 +48,65 @@ pub fn reshape(value: &mut Tensor, rows: i32, columns: i32) -> TensorResult<()> 
     return TensorResult::Ok(());
 }
 
-pub fn transpose(value: &Tensor) -> TensorResult<Tensor> {
-    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
-    let rows = value.rows;
-    let columns = value.columns;
-    let made = filled(columns, rows, 0.0);
+/// Copy a rectangular region. Offsets and strides count elements.
+/// A negative stride reverses an axis. Zero repeats the same value.
+/// ```oxid,test
+/// fn main() -> i32 {
+///     let source = [1.0, 2.0, 3.0, 4.0];
+///     let made = from_strided_slice(2, 2, &source, 1, 2, -1);
+///     match made {
+///         TensorResult::Ok(matrix) => {
+///             let last = get(&matrix, 1, 1);
+///             match last {
+///                 TensorResult::Ok(number) => { if number == 3.0 { return 0; } return 1; },
+///                 TensorResult::Err(error) => { return 2; },
+///             }
+///         },
+///         TensorResult::Err(error) => { return 3; },
+///     }
+/// }
+/// ```
+pub fn from_strided_slice(rows: i32, columns: i32, values: &[f64], offset: i32, row_stride: i32, column_stride: i32) -> TensorResult<Tensor> {
+    if rows < 0 || columns < 0 { return TensorResult::<Tensor>::Err(Error::NegativeShape); }
+    if rows != 0 && columns > 268435455 / rows { return TensorResult::<Tensor>::Err(Error::SizeOverflow); }
+    if offset < 0 || offset > values.len() { return TensorResult::<Tensor>::Err(Error::Bounds); }
+    if rows == 0 || columns == 0 { return filled(rows, columns, 0.0); }
+
+    // Every reachable index lies between the minimum and maximum corners.
+    // Check those in i64 before allocating or multiplying strides in i32.
+    let origin = offset.to_i64_checked();
+    let limit = values.len();
+    let length = limit.to_i64_checked();
+    let down = rows.to_i64_checked() - 1i64;
+    let across = columns.to_i64_checked() - 1i64;
+    let last_row = origin + down * row_stride.to_i64_checked();
+    let step = across * column_stride.to_i64_checked();
+    let last_column = origin + step;
+    let end = last_row + step;
+    if origin >= length || last_row < 0i64 || last_row >= length || last_column < 0i64 || last_column >= length || end < 0i64 || end >= length {
+        return TensorResult::<Tensor>::Err(Error::Bounds);
+    }
+    let made = filled(rows, columns, 0.0);
     match made {
         TensorResult::Ok(tensor) => {
             let mut output = tensor;
-            if rows != 0 && columns != 0 { transpose_values(&*value.data, &mut output.data, rows, columns); }
+            for row in 0..rows {
+                let start = offset + row * row_stride;
+                for column in 0..columns {
+                    output.data[row * columns + column] = values[start + column * column_stride];
+                }
+            }
             return TensorResult::Ok(output);
         },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
     }
 }
 
-fn transpose_values(source: &[u8], target: &mut [u8], rows: i32, columns: i32) -> () {
-    for row in 0..rows {
-        for column in 0..columns {
-            let number = crate::codec::load(&*source, row * columns + column);
-            crate::codec::store(&mut *target, column * rows + row, number);
-        }
-    }
-    return;
+pub fn transpose(value: &Tensor) -> TensorResult<Tensor> {
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    let rows = value.rows;
+    let columns = value.columns;
+    return from_strided_slice(columns, rows, &*value.data, 0, 1, columns);
 }
 
 pub fn broadcast_to(value: &Tensor, rows: i32, columns: i32) -> TensorResult<Tensor> {
@@ -81,31 +117,11 @@ pub fn broadcast_to(value: &Tensor, rows: i32, columns: i32) -> TensorResult<Ten
     if (source_rows != rows && source_rows != 1) || (source_columns != columns && source_columns != 1) {
         return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
     }
-    let made = filled(rows, columns, 0.0);
-    match made {
-        TensorResult::Ok(tensor) => {
-            let mut output = tensor;
-            if rows != 0 && columns != 0 {
-                broadcast_values(&*value.data, &mut output.data, source_rows, source_columns, rows, columns);
-            }
-            return TensorResult::Ok(output);
-        },
-        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
-    }
-}
-
-fn broadcast_values(source: &[u8], target: &mut [u8], source_rows: i32, source_columns: i32, rows: i32, columns: i32) -> () {
-    for row in 0..rows {
-        let mut source_row = row;
-        if source_rows == 1 { source_row = 0; }
-        for column in 0..columns {
-            let mut source_column = column;
-            if source_columns == 1 { source_column = 0; }
-            let number = crate::codec::load(&*source, source_row * source_columns + source_column);
-            crate::codec::store(&mut *target, row * columns + column, number);
-        }
-    }
-    return;
+    let mut row_stride = source_columns;
+    let mut column_stride = 1;
+    if source_rows == 1 { row_stride = 0; }
+    if source_columns == 1 { column_stride = 0; }
+    return from_strided_slice(rows, columns, &*value.data, 0, row_stride, column_stride);
 }
 
 pub fn slice_rows(value: &Tensor, start: i32, end: i32) -> TensorResult<Tensor> {
@@ -116,9 +132,9 @@ pub fn slice_rows(value: &Tensor, start: i32, end: i32) -> TensorResult<Tensor> 
     match made {
         TensorResult::Ok(tensor) => {
             let mut output = tensor;
-            let first_byte = start * columns * 8;
-            let end_byte = end * columns * 8;
-            copy_bytes(&*value.data[first_byte..end_byte], &mut output.data);
+            let first_element = start * columns;
+            let end_element = end * columns;
+            copy_elements(&*value.data[first_element..end_element], &mut output.data);
             return TensorResult::Ok(output);
         },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
@@ -134,18 +150,18 @@ pub fn concat_rows(first: &Tensor, second: &Tensor) -> TensorResult<Tensor> {
         TensorResult::Ok(tensor) => {
             let mut output = tensor;
             let split = len(&*first.data);
-            let bytes = len(&output.data);
-            copy_bytes(&*first.data, &mut output.data[0..split]);
-            copy_bytes(&*second.data, &mut output.data[split..bytes]);
+            let values = len(&output.data);
+            copy_elements(&*first.data, &mut output.data[0..split]);
+            copy_elements(&*second.data, &mut output.data[split..values]);
             return TensorResult::Ok(output);
         },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
     }
 }
 
-fn sum_strided(bytes: &[u8], start: i32, stride: i32, count: i32) -> f64 {
+fn sum_strided(values: &[f64], start: i32, stride: i32, count: i32) -> f64 {
     let mut sum = 0.0;
-    for element in 0..count { sum = sum + crate::codec::load(&*bytes, start + element * stride); }
+    for element in 0..count { sum = sum + values[start + element * stride]; }
     return sum;
 }
 
@@ -164,12 +180,12 @@ pub fn sum_axis(value: &Tensor, axis: i32) -> TensorResult<Tensor> {
             if axis == 0 {
                 for column in 0..columns {
                     let total = sum_strided(&*value.data, column, columns, rows);
-                    crate::codec::store(&mut output.data, column, total);
+                    output.data[column] = total;
                 }
             } else {
                 for row in 0..rows {
                     let total = sum_strided(&*value.data, row * columns, 1, columns);
-                    crate::codec::store(&mut output.data, row, total);
+                    output.data[row] = total;
                 }
             }
             return TensorResult::Ok(output);
@@ -190,25 +206,15 @@ pub fn from_slice(rows: i32, columns: i32, values: &[f64]) -> TensorResult<Tenso
         TensorResult::Ok(value) => { output = value; },
         TensorResult::Err(error) => { return TensorResult::<Tensor>:: Err(error); }
     }
-    copy_from(&*values, &mut output.data);
+    copy_elements(&*values, &mut output.data);
     return TensorResult::Ok(output);
-}
-
-fn copy_from(values: &[f64], bytes: &mut [u8]) -> () {
-    for element in 0..values.len() { crate::codec::store(&mut *bytes, element, values[element]); }
-    return;
 }
 
 pub fn copy_values(value: &Tensor, target: &mut [f64]) -> TensorResult<()>{
     if !valid(&*value) { return TensorResult::<()>:: Err(Error::InvalidStorage); }
     if target.len() != value.rows * value.columns { return TensorResult::<()>:: Err(Error::ShapeMismatch); }
-    copy_to(&*value.data, &mut *target);
+    copy_elements(&*value.data, &mut *target);
     return TensorResult::Ok(());
-}
-
-fn copy_to(bytes: &[u8], values: &mut [f64]) -> () {
-    for element in 0..values.len() { values[element] = crate::codec::load(&*bytes, element); }
-    return;
 }
 
 pub fn duplicate(value: &Tensor) -> TensorResult<Tensor>{
@@ -219,12 +225,12 @@ pub fn duplicate(value: &Tensor) -> TensorResult<Tensor>{
         TensorResult::Ok(tensor) => { output = tensor; },
         TensorResult::Err(error) => { return TensorResult::<Tensor>:: Err(error); }
     }
-    copy_bytes(&*value.data, &mut output.data);
+    copy_elements(&*value.data, &mut output.data);
     return TensorResult::Ok(output);
 }
 
-fn copy_bytes(source: &[u8], target: &mut [u8]) -> () {
-    for byte in 0..source.len() { target[byte] = source[byte]; }
+fn copy_elements(source: &[f64], target: &mut [f64]) -> () {
+    for index in 0..source.len() { target[index] = source[index]; }
     return;
 }
 
@@ -244,16 +250,16 @@ pub fn matmul(left: &Tensor, right: &Tensor) -> TensorResult<Tensor>{
     return TensorResult::Ok(output);
 }
 
-fn matmul_into(left: &[u8], right: &[u8], output: &mut [u8], rows: i32, inner: i32, columns: i32) -> () {
+fn matmul_into(left: &[f64], right: &[f64], output: &mut [f64], rows: i32, inner: i32, columns: i32) -> () {
     for row in 0..rows {
         for column in 0..columns {
             let mut sum = 0.0;
             for index in 0..inner {
-                let a = crate::codec::load(&*left, row * inner + index);
-                let b = crate::codec::load(&*right, index * columns + column);
+                let a = left[row * inner + index];
+                let b = right[index * columns + column];
                 sum = sum + a * b;
             }
-            crate::codec::store(&mut *output, row * columns + column, sum);
+            output[row * columns + column] = sum;
         }
     }
     return;
@@ -281,13 +287,13 @@ fn pairwise(left: &Tensor, right: &Tensor, operation: i32) -> TensorResult<Tenso
     return TensorResult::Ok(output);
 }
 
-fn pairwise_into(left: &[u8], right: &[u8], output: &mut [u8], elements: i32, operation: i32) -> () {
+fn pairwise_into(left: &[f64], right: &[f64], output: &mut [f64], elements: i32, operation: i32) -> () {
     for element in 0..elements {
-        let a = crate::codec::load(&*left, element);
-        let b = crate::codec::load(&*right, element);
+        let a = left[element];
+        let b = right[element];
         let mut result = a + b;
         if operation == 1 { result = a * b; }
-        crate::codec::store(&mut *output, element, result);
+        output[element] = result;
     }
     return;
 }
@@ -304,10 +310,10 @@ pub fn relu(value: &Tensor) -> TensorResult<Tensor>{
     return TensorResult::Ok(output);
 }
 
-fn relu_into(bytes: &mut [u8], elements: i32) -> () {
+fn relu_into(values: &mut [f64], elements: i32) -> () {
     for element in 0..elements {
-        let value = crate::codec::load(&*bytes, element);
-        if value < 0.0 { crate::codec::store(&mut *bytes, element, 0.0); }
+        let value = values[element];
+        if value < 0.0 { values[element] = 0.0; }
     }
     return;
 }
@@ -316,12 +322,12 @@ pub fn mean(value: &Tensor) -> TensorResult<f64>{
     if !valid(&*value) { return TensorResult::<f64>:: Err(Error::InvalidStorage); }
     let elements = value.rows * value.columns;
     if elements == 0 { return TensorResult::<f64>:: Err(Error::EmptyReduction); }
-    return TensorResult::Ok(mean_bytes(&*value.data, elements));
+    return TensorResult::Ok(mean_values(&*value.data, elements));
 }
 
-fn mean_bytes(bytes: &[u8], elements: i32) -> f64 {
+fn mean_values(values: &[f64], elements: i32) -> f64 {
     let mut sum = 0.0;
-    for element in 0..elements { sum = sum + crate::codec::load(&*bytes, element); }
+    for element in 0..elements { sum = sum + values[element]; }
     return sum / elements.to_f64();
 }
 
@@ -331,21 +337,15 @@ pub fn filled(rows: i32, columns: i32, value: f64) -> TensorResult<Tensor>{
         if columns > 268435455 / rows { return TensorResult::<Tensor>:: Err(Error::SizeOverflow); }
     }
     let elements = rows * columns;
-    let mut data = new();
-    let grown = try_resize(&mut data, elements * 8, 0u8);
+    let mut data = new_values::<f64>();
+    let grown = try_resize(&mut data, elements, value);
     match grown {
         GrowStatus::Ok => {},
         GrowStatus::CapacityOverflow => { return TensorResult::<Tensor>:: Err(Error::SizeOverflow); },
         GrowStatus::AllocationFailed => { return TensorResult::<Tensor>:: Err(Error::AllocationFailed); },
         GrowStatus::MemoryLimit => { return TensorResult::<Tensor>:: Err(Error::MemoryLimit); }
     }
-    if value.to_bits() != 0u64 { fill_values(&mut data, elements, value); }
     return TensorResult::Ok(Tensor { rows: rows, columns: columns, data: data });
-}
-
-fn fill_values(bytes: &mut [u8], elements: i32, value: f64) -> () {
-    for element in 0..elements { crate::codec::store(&mut *bytes, element, value); }
-    return;
 }
 
 pub fn valid(value: &Tensor) -> bool {
@@ -353,7 +353,7 @@ pub fn valid(value: &Tensor) -> bool {
     if value.rows != 0 {
         if value.columns > 268435455 / value.rows { return false; }
     }
-    return len(&*value.data) == value.rows * value.columns * 8;
+    return len(&*value.data) == value.rows * value.columns;
 }
 
 pub fn get(value: &Tensor, row: i32, column: i32) -> TensorResult<f64>{
@@ -361,7 +361,7 @@ pub fn get(value: &Tensor, row: i32, column: i32) -> TensorResult<f64>{
     if row < 0 || row >= value.rows || column < 0 || column >= value.columns {
         return TensorResult::<f64>:: Err(Error::Bounds);
     }
-    return TensorResult::Ok(crate::codec::load(&*value.data, row * value.columns + column));
+    return TensorResult::Ok(value.data[row * value.columns + column]);
 }
 
 pub fn set(value: &mut Tensor, row: i32, column: i32, number: f64) -> TensorResult<()>{
@@ -370,7 +370,7 @@ pub fn set(value: &mut Tensor, row: i32, column: i32, number: f64) -> TensorResu
         return TensorResult::<()>:: Err(Error::Bounds);
     }
     let element = row * value.columns + column;
-    crate::codec::store(&mut *value.data, element, number);
+    value.data[element] = number;
     return TensorResult::Ok(());
 }
 
@@ -386,8 +386,8 @@ pub fn set_row_from_le_bytes(value: &mut Tensor, row: i32, bytes: &[u8]) -> Tens
             return TensorResult::<()>::Err(Error::NonFinite);
         }
     }
-    let offset = row * width;
-    copy_bytes(&*bytes, &mut *value.data[offset..offset + width]);
+    let offset = row * value.columns;
+    crate::codec::decode_values(&*bytes, 0, &mut *value.data[offset..offset + value.columns]);
     return TensorResult::Ok(());
 }
 
@@ -407,11 +407,11 @@ pub fn add_rows(left: &Tensor, bias: &Tensor) -> TensorResult<Tensor>{
     }
 }
 
-fn add_rows_into(target: &mut [u8], bias: &[u8], elements: i32, columns: i32) -> () {
+fn add_rows_into(target: &mut [f64], bias: &[f64], elements: i32, columns: i32) -> () {
     for element in 0..elements {
-        let previous = crate::codec::load(&*target, element);
-        let offset = crate::codec::load(&*bias, element % columns);
-        crate::codec::store(&mut *target, element, previous + offset);
+        let previous = target[element];
+        let offset = bias[element % columns];
+        target[element] = previous + offset;
     }
     return;
 }
@@ -421,13 +421,13 @@ pub fn mean_squared_error(left: &Tensor, right: &Tensor) -> TensorResult<f64>{
     if left.rows != right.rows || left.columns != right.columns { return TensorResult::<f64>:: Err(Error::ShapeMismatch); }
     let elements = left.rows * left.columns;
     if elements == 0 { return TensorResult::<f64>:: Err(Error::EmptyReduction); }
-    return TensorResult::Ok(mse_bytes(&*left.data, &*right.data, elements));
+    return TensorResult::Ok(mse_values(&*left.data, &*right.data, elements));
 }
 
-fn mse_bytes(left: &[u8], right: &[u8], elements: i32) -> f64 {
+fn mse_values(left: &[f64], right: &[f64], elements: i32) -> f64 {
     let mut sum = 0.0;
     for element in 0..elements {
-        let delta = crate::codec::load(&*left, element) - crate::codec::load(&*right, element);
+        let delta = left[element] - right[element];
         sum = sum + delta * delta;
     }
     return sum / elements.to_f64();

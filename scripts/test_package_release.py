@@ -19,6 +19,11 @@ from pathlib import Path, PurePosixPath
 SCRIPT = Path(__file__).resolve().with_name("package_release.py")
 
 RELEASE_FILES = {
+    "LICENSE": b"MIT\n",
+    "LICENSE-APACHE": b"Apache-2.0\n",
+    "docs/OFFLINE.md": b"# Run Oxid offline\n",
+    "install.sh": b"#!/bin/sh\n",
+    "install.ps1": b"# Windows installer\n",
     ".oxid/bootstrap/compiler.oxb": b"OXB\x00\x01synthetic-compiler\xff\xfe\n",
     ".oxid/bootstrap/manifest.json": b'{"synthetic": "manifest", "version": 1}\n',
     "compiler/main.ox": b"// synthetic compiler entry\nfn main() {}\n",
@@ -138,6 +143,7 @@ class PackageReleaseTests(unittest.TestCase):
         self.base = Path(temp.name)
         self.root = self.base / "repo"
         self.root.mkdir()
+        (self.root / "Cargo.toml").write_text('[package]\nversion = "1.2.3-rc.4+test"\n')
         for relative, data in RELEASE_FILES.items():
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -162,7 +168,7 @@ class PackageReleaseTests(unittest.TestCase):
         )
 
     def expected_members(self, staged_name):
-        return {staged_name: BINARY_BYTES, **RELEASE_FILES}
+        return {staged_name: BINARY_BYTES, "VERSION": b"1.2.3-rc.4+test\n", **RELEASE_FILES}
 
     def assert_member_name_safe(self, name):
         self.assertNotIn("\\", name)
@@ -237,7 +243,7 @@ class PackageReleaseTests(unittest.TestCase):
         )
 
         members = reader(asset)
-        self.assertEqual(len(members), 6, sorted(members))
+        self.assertEqual(len(members), 12, sorted(members))
         self.assertEqual(members, self.expected_members(staged_name))
 
         digest = hashlib.sha256(asset.read_bytes()).hexdigest()
@@ -322,6 +328,19 @@ class PackageReleaseTests(unittest.TestCase):
                     self.assert_failure(
                         result, "required release file not found", str(Path(relative))
                     )
+
+    def test_missing_or_invalid_version_cannot_publish(self):
+        for value in (None, "not TOML", "[package]", "[package]\nversion = 4",
+                      '[package]\nversion = ""', '[package]\nversion = "1.2.3\\nextra"'):
+            with self.subTest(value=value):
+                self.make_workspace()
+                manifest = self.root / "Cargo.toml"
+                if value is None:
+                    manifest.unlink()
+                else:
+                    manifest.write_text(value)
+                result = self.run_script(self.fake_binary("oxid-build"), "oxid.tar.gz")
+                self.assert_failure(result, "package version")
 
     def test_asset_name_with_directory(self):
         binary = self.fake_binary("oxid-build")

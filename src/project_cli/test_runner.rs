@@ -119,6 +119,93 @@ fn run_batches<T: Sync, R: Send>(
     Ok(())
 }
 
+pub(super) fn documentation<'a>(
+    options: &Options,
+    libraries: impl IntoIterator<
+        Item = (
+            Option<&'a str>,
+            &'a super::PackageGraph,
+            &'a crate::frontend::PreparedPackageProject<'a>,
+        ),
+    >,
+) -> Result<i32, String> {
+    if options.test_jobs.is_some() {
+        return Err("documentation tests run one at a time. Omit --jobs".into());
+    }
+    let mut examples = Vec::new();
+    for (member, graph, library) in libraries {
+        for (name, code) in library.documentation_tests(&graph.specs[0])? {
+            if options.test_matches(member, &name) {
+                examples.push((member, graph, library, name, code));
+            }
+        }
+    }
+    if examples.is_empty() {
+        return Err(match options.test_filter.as_ref() {
+            Some(filter) => format!("no documentation test matches {filter:?}"),
+            None => {
+                "no documentation tests found. Add a ```oxid,test block in a library doc comment"
+                    .into()
+            }
+        });
+    }
+    if options.test_list {
+        let entries = examples
+            .iter()
+            .map(|(member, graph, _, name, _)| TestRun {
+                member: *member,
+                root: &graph.specs[0].root,
+                name,
+            })
+            .collect::<Vec<_>>();
+        list(&entries, options)?;
+        return Ok(0);
+    }
+    let mut passed = 0;
+    for (member, graph, library, name, code) in &examples {
+        let result = library.run_documentation_test(&graph.specs, code);
+        let success = matches!(result, Ok(0));
+        passed += usize::from(success);
+        let message = match &result {
+            Ok(0) => String::new(),
+            Ok(status) => format!("main returned {status}, expected zero"),
+            Err(error) => error.clone(),
+        };
+        if options.json() {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "schema_version":1,"edition":"typed-preview","kind":"test-result",
+                    "member":member,"name":name,"success":success,
+                    "exit_status":result.ok(),"stdout":"","stderr":message
+                })
+            );
+        } else {
+            let prefix = member.map_or_else(String::new, |m| format!("{m}::"));
+            eprintln!(
+                "test {prefix}{name}: {}",
+                if success { "ok" } else { "FAILED" }
+            );
+            if !success {
+                eprintln!("{message}");
+            }
+        }
+    }
+    let failed = examples.len() - passed;
+    if options.json() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "schema_version":1,"edition":"typed-preview","kind":"test-summary",
+                "success":failed==0,"passed":passed,"failed":failed
+            })
+        );
+    } else {
+        eprintln!("tests: {passed} passed; {failed} failed");
+    }
+    Ok(i32::from(failed != 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

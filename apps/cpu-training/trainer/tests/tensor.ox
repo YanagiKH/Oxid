@@ -388,6 +388,11 @@ fn rejects_foreign(graph: &mut Graph, own: &Variable, foreign: &Variable, sample
         TensorResult::Ok(node) => { return false; },
         TensorResult::Err(error) => { if !invalid_node(error) { return false; } }
     }
+    let projected = crate::tensor::graph::linear(&mut *graph, &*own, &*own, &*foreign);
+    match projected {
+        TensorResult::Ok(node) => { return false; },
+        TensorResult::Err(error) => { if !invalid_node(error) { return false; } }
+    }
     let update = crate::tensor::graph::validate_sgd_update(&*sample, &*graph, &*foreign, 0.1);
     match update {
         TensorResult::Ok(done) => { return false; },
@@ -575,7 +580,156 @@ fn row_slices() -> i32 {
     }
 }
 
+fn graph_value_bits(tensor: &Tensor, column: i32, expected: u64) -> bool {
+    let result = crate::tensor::get(&*tensor, 0, column);
+    match result {
+        TensorResult::Ok(value) => { return value.to_bits() == expected; },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn check_detached_bits(graph: &mut Graph, source: &Variable, zero: u64, nan: u64) -> i32 {
+    let detached = detach(&mut *graph, &*source);
+    match detached {
+        TensorResult::Ok(copy) => {
+            let extracted = crate::tensor::graph::values(&*graph, &copy);
+            match extracted {
+                TensorResult::Ok(output) => {
+                    if !graph_value_bits(&output, 0, zero) || !graph_value_bits(&output, 1, nan) { return 167; }
+                    return 0;
+                },
+                TensorResult::Err(error) => { return 168; },
+            }
+        },
+        TensorResult::Err(error) => { return 169; },
+    }
+}
+
+fn graph_payloads() -> i32 {
+    let zero_bits = 9223372036854775808u64;
+    let nan_bits = 9221120237041090626u64;
+    let values = [f64::from_bits(zero_bits), f64::from_bits(nan_bits)];
+    let sample = crate::tensor::from_slice(1, 2, &values);
+    match sample {
+        TensorResult::Ok(tensor) => {
+            let mut graph = crate::tensor::graph::create();
+            let input = crate::tensor::graph::input(&mut graph, &tensor);
+            match input {
+                TensorResult::Ok(source) => { return check_detached_bits(&mut graph, &source, zero_bits, nan_bits); },
+                TensorResult::Err(error) => { return 170; },
+            }
+        },
+        TensorResult::Err(error) => { return 171; },
+    }
+}
+
+fn check_strided(result: TensorResult<Tensor>, expected: &[f64]) -> bool {
+    match result {
+        TensorResult::Ok(matrix) => { return same_values(&matrix, &*expected); },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn rejected_stride(result: TensorResult<Tensor>) -> bool {
+    match result {
+        TensorResult::Ok(matrix) => { return false; },
+        TensorResult::Err(error) => { return true; },
+    }
+}
+
+fn strided_inputs() -> i32 {
+    let source = [99.0, 1.0, 2.0, 3.0, 99.0, 4.0, 5.0, 6.0];
+    let reversed = [6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
+    let backward = crate::tensor::from_strided_slice(2, 3, &source, 7, -4, -1);
+    if !check_strided(backward, &reversed) { return 172; }
+    let transposed = [4.0, 1.0, 5.0, 2.0, 6.0, 3.0];
+    let rotated = crate::tensor::from_strided_slice(3, 2, &source, 5, 1, -4);
+    if !check_strided(rotated, &transposed) { return 173; }
+    let repeated = [2.0, 2.0, 2.0, 2.0];
+    let same = crate::tensor::from_strided_slice(2, 2, &source, 2, 0, 0);
+    if !check_strided(same, &repeated) { return 174; }
+    // The two single-axis corners fit. Their combination does not.
+    if !rejected_stride(crate::tensor::from_strided_slice(2, 2, &source, 1, 4, 3)) { return 175; }
+    if !rejected_stride(crate::tensor::from_strided_slice(2, 2, &source, 6, -4, -3)) { return 176; }
+    if !rejected_stride(crate::tensor::from_strided_slice(3, 1, &source, 1, 2147483647, 0)) { return 177; }
+    if !rejected_stride(crate::tensor::from_strided_slice(1, 3, &source, 1, 0, -2147483647)) { return 178; }
+    if !rejected_stride(crate::tensor::from_strided_slice(1, 1, &source, 8, 0, 0)) { return 179; }
+    if !rejected_stride(crate::tensor::from_strided_slice(0, 1, &source, -1, 0, 0)) { return 180; }
+    if !rejected_stride(crate::tensor::from_strided_slice(2147483647, 2, &source, 0, 0, 0)) { return 181; }
+    let empty = crate::tensor::from_strided_slice(2147483647, 0, &source, 8, -1, 1);
+    match empty {
+        TensorResult::Ok(matrix) => {
+            if crate::tensor::row_count(&matrix) != 2147483647 || crate::tensor::column_count(&matrix) != 0 { return 182; }
+        },
+        TensorResult::Err(error) => { return 183; },
+    }
+    let bits = 9223372036854775808u64;
+    let filled = crate::tensor::filled(1, 2, f64::from_bits(bits));
+    match filled {
+        TensorResult::Ok(matrix) => {
+            if !graph_value_bits(&matrix, 0, bits) || !graph_value_bits(&matrix, 1, bits) { return 184; }
+        },
+        TensorResult::Err(error) => { return 185; },
+    }
+    return 0;
+}
+
+fn shared_layer(tape: &mut Graph, source: &Variable) -> i32 {
+    // Reuse x for all three inputs. At x = -1, x*x+x is exactly zero.
+    let plain = crate::tensor::graph::linear(&mut *tape, &*source, &*source, &*source);
+    match plain {
+        TensorResult::Ok(output) => {
+            let derived = crate::tensor::graph::backward(&mut *tape, &output);
+            if rejected_shape(derived) { return 188; }
+            let slope = [-1.0];
+            if !matches_gradient(&*tape, &*source, &slope) { return 189; }
+        },
+        TensorResult::Err(error) => { return 190; },
+    }
+    let positive = crate::tensor::graph::linear_relu(&mut *tape, &*source, &*source, &*source);
+    match positive {
+        TensorResult::Ok(output) => {
+            if crate::tensor::graph::count(&*tape) != 3 { return 191; }
+            let derived = crate::tensor::graph::backward(&mut *tape, &output);
+            if rejected_shape(derived) { return 192; }
+            let slope = [0.0];
+            if !matches_gradient(&*tape, &*source, &slope) { return 193; }
+            let wrong = crate::tensor::graph::concat_rows(&mut *tape, &*source, &*source);
+            match wrong {
+                TensorResult::Ok(two_rows) => {
+                    let invalid = crate::tensor::graph::linear(&mut *tape, &*source, &*source, &two_rows);
+                    match invalid {
+                        TensorResult::Ok(node) => { return 194; },
+                        TensorResult::Err(error) => { if !expected_error(error, false) { return 195; } },
+                    }
+                    if crate::tensor::graph::count(&*tape) != 4 { return 196; }
+                },
+                TensorResult::Err(error) => { return 197; },
+            }
+        },
+        TensorResult::Err(error) => { return 198; },
+    }
+    return 0;
+}
+
+fn dense_layers() -> i32 {
+    let made = crate::tensor::filled(1, 1, -1.0);
+    match made {
+        TensorResult::Ok(value) => {
+            let mut tape = crate::tensor::graph::create();
+            let added = crate::tensor::graph::input(&mut tape, &value);
+            match added {
+                TensorResult::Ok(source) => { return shared_layer(&mut tape, &source); },
+                TensorResult::Err(error) => { return 187; },
+            }
+        },
+        TensorResult::Err(error) => { return 186; },
+    }
+}
+
 fn main() -> i32 {
+    let layers = dense_layers(); if layers != 0 { return layers; }
+    let strided = strided_inputs(); if strided != 0 { return strided; }
     let first = matrices(); if first != 0 { return first; }
     let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
     let expanded = broadcasts(); if expanded != 0 { return expanded; }
@@ -584,5 +738,6 @@ fn main() -> i32 {
     let seeded = vector_seed(); if seeded != 0 { return seeded; }
     let handles = graph_handles(); if handles != 0 { return handles; }
     let sliced = row_slices(); if sliced != 0 { return sliced; }
+    let payloads = graph_payloads(); if payloads != 0 { return payloads; }
     return allocation_rollback();
 }

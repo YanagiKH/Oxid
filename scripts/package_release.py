@@ -9,11 +9,21 @@ import stat
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
 
+OFFLINE_FILES = (
+    Path("LICENSE"),
+    Path("LICENSE-APACHE"),
+    Path("docs/OFFLINE.md"),
+    Path("install.sh"),
+    Path("install.ps1"),
+)
+
 PACKAGE_FILES = (
+    *OFFLINE_FILES,
     Path(".oxid/bootstrap/compiler.oxb"),
     Path(".oxid/bootstrap/manifest.json"),
     Path("compiler/main.ox"),
@@ -26,10 +36,23 @@ def required_package_files(root: Path) -> list[tuple[Path, str]]:
     files: list[tuple[Path, str]] = []
     for relative in PACKAGE_FILES:
         source = root / relative
-        if not source.is_file():
+        if source.is_symlink() or not source.is_file():
             raise SystemExit(f"required release file not found: {source}")
         files.append((source, relative.as_posix()))
     return files
+
+
+def version_file(root: Path) -> bytes:
+    try:
+        with (root / "Cargo.toml").open("rb") as manifest:
+            version = tomllib.load(manifest)["package"]["version"]
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        raise SystemExit("cannot read package version from Cargo.toml") from error
+    if not isinstance(version, str) or not version.isascii() or not version or any(
+        char.isspace() or not char.isprintable() for char in version
+    ):
+        raise SystemExit("invalid package version in Cargo.toml")
+    return (version + "\n").encode("ascii")
 
 
 def member_mode(name: str) -> int:
@@ -151,6 +174,7 @@ def main() -> int:
     ensure_replaceable_output(asset)
     ensure_replaceable_output(checksum)
     release_files = required_package_files(Path.cwd())
+    version = version_file(Path.cwd())
     if asset_name.endswith(".zip"):
         write_archive = write_zip
     elif asset_name.endswith(".tar.gz"):
@@ -170,7 +194,9 @@ def main() -> int:
                 staged_name = "oxid.exe" if binary.suffix == ".exe" else "oxid"
                 staged = Path(temp_dir) / staged_name
                 shutil.copyfile(binary, staged)
-                write_archive(new_asset, [(staged, staged_name), *release_files])
+                version_path = Path(temp_dir) / "VERSION"
+                version_path.write_bytes(version)
+                write_archive(new_asset, [(staged, staged_name), (version_path, "VERSION"), *release_files])
             with new_asset.open("rb") as archive:
                 digest = hashlib.file_digest(archive, "sha256").hexdigest()
             new_checksum.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")

@@ -140,8 +140,8 @@ pub(crate) fn registry_release_plan(
         .reserve(&mut tests, manifest.tests.len())?;
     tests.extend(manifest.tests.iter());
     tests.sort_by_key(|(name, _)| *name);
-    for (_, relative) in tests {
-        let entry = publication_entry(root, relative, &budget)?;
+    for (_, test) in tests {
+        let entry = publication_entry(root, &test.path, &budget)?;
         let (files, bytes) = budget.borrow().source_limits();
         let session =
             frontend::prepare_package_project_bounded(&graph.specs, Some(&entry), files, bytes)
@@ -149,7 +149,7 @@ pub(crate) fn registry_release_plan(
         let (files, bytes) = session.input_usage();
         budget.borrow_mut().source_usage(files, bytes)?;
         graph.verify_registries(&session)?;
-        session.source_package_preflight(Some(true))?;
+        session.source_test_preflight(test.compile_error.as_deref())?;
         collector.collect(&session, graph)?;
     }
     collector
@@ -414,18 +414,19 @@ pub(crate) fn registry_recheck_release(
     budget
         .borrow_mut()
         .reserve(&mut entries, manifest.tests.len() + 1)?;
-    entries.push(None);
+    entries.push((None, None));
     let mut tests = Vec::new();
     budget
         .borrow_mut()
         .reserve(&mut tests, manifest.tests.len())?;
     tests.extend(manifest.tests.iter());
     tests.sort_by_key(|(name, _)| *name);
-    for (_, relative) in tests {
-        entries.push(Some(publication_entry(stage, relative, &budget)?));
+    for (_, test) in tests {
+        let entry = publication_entry(stage, &test.path, &budget)?;
+        entries.push((Some(entry), test.compile_error.as_deref()));
     }
     let mut seen = Vec::<String>::new();
-    for entry in entries {
+    for (entry, compile_error) in entries {
         let (files, bytes) = budget.borrow().source_limits();
         let session =
             frontend::prepare_package_project_bounded(&graph.specs, entry.as_deref(), files, bytes)
@@ -433,7 +434,11 @@ pub(crate) fn registry_recheck_release(
         let (files, bytes) = session.input_usage();
         budget.borrow_mut().source_usage(files, bytes)?;
         graph.verify_registries(&session)?;
-        session.source_package_preflight(entry.as_ref().map(|_| true))?;
+        if entry.is_some() {
+            session.source_test_preflight(compile_error)?;
+        } else {
+            session.source_package_preflight(None)?;
+        }
         session.visit_package_sources(
             &graph.specs[0],
             rechecked_source(publication, &budget, &mut seen),

@@ -54,16 +54,6 @@ fn parameter_count(inputs: i32, hidden: i32, outputs: i32) -> i32 {
     return third + outputs;
 }
 
-fn copy_into(target: &mut [u8], start: i32, source: &[u8]) -> () {
-    for index in 0..source.len() { target[start + index] = source[index]; }
-    return;
-}
-
-fn copy_out(source: &[u8], start: i32, target: &mut [u8]) -> () {
-    for index in 0..target.len() { target[index] = source[start + index]; }
-    return;
-}
-
 fn model_valid(model: &Model) -> bool {
     if !crate::valid(&*model.weights1) || !crate::valid(&*model.bias1) || !crate::valid(&*model.weights2) || !crate::valid(&*model.bias2) { return false; }
     let inputs = model.weights1.rows;
@@ -89,7 +79,7 @@ pub fn encode(model: &Model) -> TensorResult<ByteBuf>{
         GrowStatus::MemoryLimit => { return TensorResult::<ByteBuf>:: Err(Error::MemoryLimit); }
     }
     let magic = [79u8, 88u8, 77u8, 68u8, 48u8, 48u8, 48u8, 49u8];
-    copy_into(&mut bytes, 0, &magic);
+    crate::codec::write_magic(&mut bytes, &magic);
     put32(&mut bytes, 8, inputs.to_u32_checked());
     put32(&mut bytes, 12, hidden.to_u32_checked());
     put32(&mut bytes, 16, outputs.to_u32_checked());
@@ -99,10 +89,10 @@ pub fn encode(model: &Model) -> TensorResult<ByteBuf>{
     let second = first + inputs * hidden * 8;
     let third = second + hidden * 8;
     let fourth = third + hidden * outputs * 8;
-    copy_into(&mut bytes, first, &*model.weights1.data);
-    copy_into(&mut bytes, second, &*model.bias1.data);
-    copy_into(&mut bytes, third, &*model.weights2.data);
-    copy_into(&mut bytes, fourth, &*model.bias2.data);
+    crate::codec::encode_values(&mut bytes, first, &*model.weights1.data);
+    crate::codec::encode_values(&mut bytes, second, &*model.bias1.data);
+    crate::codec::encode_values(&mut bytes, third, &*model.weights2.data);
+    crate::codec::encode_values(&mut bytes, fourth, &*model.bias2.data);
     let crc = checksum(&bytes, length - 4);
     put32(&mut bytes, length - 4, crc);
     return TensorResult::Ok(bytes);
@@ -152,9 +142,9 @@ fn materialize(bytes: &[u8], inputs: i32, hidden: i32, outputs: i32) -> TensorRe
     let offset2 = offset1 + inputs * hidden * 8;
     let offset3 = offset2 + hidden * 8;
     let offset4 = offset3 + hidden * outputs * 8;
-    copy_out(&*bytes, offset1, &mut weights1.data);
-    copy_out(&*bytes, offset2, &mut bias1.data);
-    copy_out(&*bytes, offset3, &mut weights2.data);
-    copy_out(&*bytes, offset4, &mut bias2.data);
+    crate::codec::decode_values(&*bytes, offset1, &mut weights1.data);
+    crate::codec::decode_values(&*bytes, offset2, &mut bias1.data);
+    crate::codec::decode_values(&*bytes, offset3, &mut weights2.data);
+    crate::codec::decode_values(&*bytes, offset4, &mut bias2.data);
     return TensorResult::Ok(Model { weights1: weights1, bias1: bias1, weights2: weights2, bias2: bias2, rng: get32(&*bytes, 20), updates: get64(&*bytes, 24) });
 }

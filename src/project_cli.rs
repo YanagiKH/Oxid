@@ -49,6 +49,7 @@ struct Options {
     test_filter: Option<String>,
     invalid_test_filter: bool,
     test_list: bool,
+    test_doc: bool,
     words: Vec<String>,
     invalid: bool,
 }
@@ -181,6 +182,7 @@ impl Options {
                 "--workspace" => Some(&mut result.workspace),
                 "--versioned" if result.command() == "doc" => Some(&mut result.versioned_docs),
                 "--timings" if result.command() == "build" => Some(&mut result.build_timings),
+                "--doc" if result.command() == "test" => Some(&mut result.test_doc),
                 "--list" if result.command() == "test" => Some(&mut result.test_list),
                 _ => None,
             };
@@ -1315,7 +1317,7 @@ fn project_check_run(
                 .manifest
                 .tests
                 .get(name)
-                .map(String::as_str)
+                .map(|test| test.path.as_str())
                 .ok_or_else(|| format!("unknown declared project test `{name}`"))
         })
         .transpose()?;
@@ -1501,8 +1503,17 @@ fn execute_project(
     if existing.is_some() {
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
     }
+    if let Some(expected) = options
+        .project_test
+        .as_ref()
+        .and_then(|name| snapshot.manifest.tests.get(name))
+        .and_then(|test| test.compile_error.as_deref())
+    {
+        prepared.expect_check_error(expected)?;
+        return Ok(0);
+    }
     if pure_test {
-        return Ok(prepared.execute_test(execution_policy(&snapshot.manifest)?));
+        return Ok(prepared.execute_test(frontend::ExecutionPolicy::Bounded));
     }
     if let Some(timings) = &mut timings {
         timings.record("Prepare sources and verify lock");
@@ -1730,6 +1741,24 @@ fn test(
             "oxid test accepts --jobs, --filter, --list, edition, message format and locking options."
         }.into());
     }
+    if options.test_doc {
+        if manifest.kind.as_deref() != Some("lib") {
+            return Err("oxid test --doc requires a library package".into());
+        }
+        let (existing, graph) = project_operation_graph(
+            root,
+            snapshot,
+            options.requires_lock(),
+            options.requires_lock(),
+            options.offline || options.frozen,
+            true,
+            false,
+        )?;
+        let prepared = frontend::prepare_package_project(&graph.specs, None)
+            .map_err(|error| error.message())?;
+        project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
+        return test_runner::documentation(options, [(None, &graph, &prepared)]);
+    }
     if manifest.tests.is_empty() {
         return Err(
             "no typed test entries declared; add name = \"tests/name.ox\" under [tests]".into(),
@@ -1747,8 +1776,8 @@ fn test(
     // Validate every selected path before running the first user test.
     let entries = entries
         .into_iter()
-        .map(|(name, path)| {
-            local_source(root, path)?;
+        .map(|(name, test)| {
+            local_source(root, &test.path)?;
             Ok(test_runner::TestRun {
                 root,
                 member: None,
@@ -1768,7 +1797,7 @@ fn test(
         false,
     )?;
     if existing.is_some() {
-        let test_entry = local_source(&graph.specs[0].root, &manifest.tests[entries[0].name])?;
+        let test_entry = local_source(&graph.specs[0].root, &manifest.tests[entries[0].name].path)?;
         let prepared = frontend::prepare_package_project(&graph.specs, Some(&test_entry))
             .map_err(|error| error.message())?;
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
@@ -1863,7 +1892,7 @@ fn scaffold(options: &Options) -> Result<(), String> {
     write("tests/smoke.ox", "fn double(value: i32) -> i32 {\n    return value * 2;\n}\n\nfn main() -> i32 {\n    if double(21) == 42 {\n        return 0;\n    } else {\n        return 1;\n    }\n}\n")?;
     write(".gitignore", ".oxid/\n")?;
     let readme = if windows_native {
-        format!("# {name}\n\nA native Oxid project.\n\n```bat\noxid check\noxid run\noxid test\noxid build --profile release\n.oxid\\bin\\{name}.exe\n```\n\nRun these commands from this directory. A failed build keeps the previous executable.\nUse Windows 10 or later on x64, Visual Studio 2022 C++ tools with the Windows SDK, and the complete LLVM 19.1.7 toolchain containing clang.exe, opt.exe and lld-link.exe.\nOpen the x64 Native Tools Command Prompt and set OXID_LLVM_BIN to the LLVM bin directory before building.\nThis preview supports bounded result-entry bool, i32 and unit functions, conditions and while loops. Declared tests return i32: zero passes and any other value fails. Process I/O, package dependencies and workspace projects are unavailable on this target.\n")
+        format!("# {name}\n\nA native Oxid project.\n\n```bat\noxid check\noxid run\noxid test\noxid build --profile release\n.oxid\\bin\\{name}.exe\n```\n\nRun these commands from this directory. A failed build keeps the previous executable.\nUse Windows 10 or later on x64, Visual Studio 2022 C++ tools with the Windows SDK, and the complete LLVM 19.1.7 toolchain containing clang.exe, opt.exe and lld-link.exe.\nOpen the x64 Native Tools Command Prompt and set OXID_LLVM_BIN to the LLVM bin directory before building.\nUse `policy = \"hosted\"` under `[execution]` for long-running native programs. Declared tests use the bounded policy. For `fn main() -> i32`, zero passes and any other value fails.\n")
     } else {
         format!("# {name}\n\nA native Oxid project.\n\n```sh\noxid check\noxid run\noxid test\noxid build --profile release\n./.oxid/bin/{name}\n```\n\nRun these commands from this directory. A failed build keeps the previous executable.\nThis experimental workflow requires Linux or macOS on x86_64 or ARM64, and LLVM/Clang/LLD 19.1.7.\nPrograms currently have execution and resource limits.\n")
     };

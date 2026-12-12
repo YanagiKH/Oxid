@@ -17,6 +17,7 @@ pub struct Options {
     pub release: bool,
     pub linkage: Linkage,
     pub fuel: usize,
+    pub callback: bool,
     pub json: bool,
 }
 
@@ -37,6 +38,14 @@ pub(super) enum ScalarResult {
     I32,
     Bool,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct Invocation {
+    pub(super) fuel: usize,
+    pub(super) callback: bool,
+}
+
+pub(super) const CALLBACK_SYMBOL: &str = "oxid_library_visit_v1";
 
 impl ScalarResult {
     pub(super) fn from_type(ty: super::hir::Ty) -> Option<Self> {
@@ -95,7 +104,7 @@ struct DriverBank {
 struct HeaderBank {
     outputs: [String; 2],
     returns: [Result<String, Box<Diagnostic>>; 2],
-    input: [(Signature, &'static mut Allocator); 2],
+    input: [(Signature, bool, &'static mut Allocator); 2],
     formatting: [std::fmt::Arguments<'static>; 3],
     // One decimal argument: two-pointer formatter return/backing and the four
     // borrowed call/constructor transports of the existing scalar model.
@@ -216,11 +225,19 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     let mut profile = None;
     let mut linkage = None;
     let mut fuel = None;
+    let mut callback = false;
     let mut separated = false;
     let mut words = arguments.into_iter().skip(1);
     while let Some(word) = words.next() {
         if word == "--" && !separated {
             separated = true;
+            continue;
+        }
+        if !separated && word == "--callback" {
+            if callback {
+                return invalid("--callback may occur only once", json);
+            }
+            callback = true;
             continue;
         }
         if !separated && word.starts_with('-') {
@@ -328,6 +345,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
         export,
         release,
         linkage,
+        callback,
         fuel,
         json,
     };
@@ -338,15 +356,19 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     }
 }
 
-fn header_bytes(signature: Signature) -> Option<usize> {
+fn header_bytes(signature: Signature, callback: bool) -> Option<usize> {
     let result = signature.result;
-    let mut capacity = HEADER_PREFIX.len()
-        + result.header_contract().len()
-        + HEADER_DECLARATION.len()
-        + result.symbol().len()
-        + "(".len()
-        + 2 * result.c_type().len()
-        + HEADER_SUFFIX.len();
+    let mut capacity = HEADER_PREFIX.len() + HEADER_SUFFIX.len() + 1;
+    capacity += if callback {
+        CALLBACK_DECLARATION.len() + CALLBACK_SYMBOL.len() + CALLBACK_PARAMETERS.len()
+    } else {
+        OUTPUT_CONTRACT.len()
+            + result.header_contract().len()
+            + HEADER_DECLARATION.len()
+            + result.symbol().len()
+            + 2 * result.c_type().len()
+            + OUTPUT_PARAMETER.len()
+    };
     for i in 0..signature.parameters {
         let digits = if i == 0 { 1 } else { i.ilog10() as usize + 1 };
         capacity = capacity.checked_add("int32_t arg, ".len() + digits)?;
@@ -356,19 +378,21 @@ fn header_bytes(signature: Signature) -> Option<usize> {
 
 fn maximum_header_bytes() -> Option<usize> {
     // The boolean contract has the longer comment and symbol, and the same width C type name.
-    header_bytes(Signature {
+    let signature = Signature {
         parameters: super::oir::native_library_max_params(),
         result: ScalarResult::Bool,
-    })
+    };
+    Some(header_bytes(signature, false)?.max(header_bytes(signature, true)?))
 }
 
 pub(super) fn header(
     signature: Signature,
+    callback: bool,
     allocator: &mut Allocator,
 ) -> Result<String, Box<Diagnostic>> {
     let maximum = maximum_header_bytes().expect("bounded header size");
     let capacity = (signature.parameters <= super::oir::native_library_max_params())
-        .then(|| header_bytes(signature))
+        .then(|| header_bytes(signature, callback))
         .flatten()
         .filter(|&n| n <= maximum)
         .ok_or_else(|| {
@@ -401,15 +425,26 @@ pub(super) fn header(
     let result = signature.result;
     let c_type = result.c_type();
     output.push_str(HEADER_PREFIX);
-    output.push_str(c_type);
-    output.push_str(result.header_contract());
-    output.push_str(HEADER_DECLARATION);
-    output.push_str(result.symbol());
+    if callback {
+        output.push_str(CALLBACK_DECLARATION);
+        output.push_str(CALLBACK_SYMBOL);
+    } else {
+        output.push_str(OUTPUT_CONTRACT);
+        output.push_str(c_type);
+        output.push_str(result.header_contract());
+        output.push_str(HEADER_DECLARATION);
+        output.push_str(result.symbol());
+    }
     output.push('(');
     for i in 0..signature.parameters {
         write!(output, "int32_t arg{i}, ").expect("admitted header format");
     }
-    output.push_str(c_type);
+    if callback {
+        output.push_str(CALLBACK_PARAMETERS);
+    } else {
+        output.push_str(c_type);
+        output.push_str(OUTPUT_PARAMETER);
+    }
     output.push_str(HEADER_SUFFIX);
     if output.len() != capacity {
         return Err(Diagnostic::new(
@@ -422,9 +457,13 @@ pub(super) fn header(
     Ok(output)
 }
 
-const HEADER_PREFIX: &str = "#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n/* out must point to caller-owned, writable, naturally aligned ";
+const HEADER_PREFIX: &str = "#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n";
+const OUTPUT_CONTRACT: &str = "/* out must point to caller-owned, writable, naturally aligned ";
 const HEADER_DECLARATION: &str = "\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t ";
-const HEADER_SUFFIX: &str = " *out);\n#ifdef __cplusplus\n}\n#endif\n#endif\n";
+const CALLBACK_DECLARATION: &str = "/* On success visit(context, result) runs once on the calling thread.\n * Boolean results are 0 or 1. Errors never invoke visit. A null visit returns 4.\n * Context may be null. Neither pointer is retained. Do not unwind across C. */\nint32_t ";
+const CALLBACK_PARAMETERS: &str = "void (*visit)(void *context, int32_t result), void *context";
+const OUTPUT_PARAMETER: &str = " *out";
+const HEADER_SUFFIX: &str = ");\n#ifdef __cplusplus\n}\n#endif\n#endif\n";
 
 #[cfg(test)]
 mod tests {
@@ -448,6 +487,7 @@ mod tests {
         };
         assert_eq!(request[0].fuel, MAX_FUEL);
         assert!(!request[0].release);
+        assert!(!request[0].callback);
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<Route>(), 56);
         for words in [
@@ -508,11 +548,53 @@ mod tests {
     }
 
     #[test]
+    fn callback_is_an_explicit_flag_and_accepts_every_supported_arity() {
+        let mut words = args(&[
+            "--edition=typed-preview",
+            "library",
+            "--callback",
+            "--export",
+            "crate::answer",
+            "--output",
+            "new",
+            "entry.ox",
+        ]);
+        let Route::TypedLibrary { request } = super::super::options::route(&words) else {
+            panic!("expected callback library");
+        };
+        assert!(request[0].callback);
+        for invalid in ["--callback", "--callback=true"] {
+            words.push(invalid.into());
+            assert!(matches!(
+                super::super::options::route(&words),
+                Route::Error { .. }
+            ));
+            words.pop();
+        }
+        for parameters in 0..=super::super::oir::native_library_max_params() {
+            for result in [ScalarResult::I32, ScalarResult::Bool] {
+                let output = header(
+                    Signature { parameters, result },
+                    true,
+                    &mut Allocator::default(),
+                )
+                .unwrap();
+                assert!(output.contains("int32_t oxid_library_visit_v1("));
+                assert_eq!(output.matches("int32_t arg").count(), parameters);
+                assert!(output
+                    .contains("void (*visit)(void *context, int32_t result), void *context);"));
+            }
+        }
+    }
+
+    #[test]
     fn max_arity_header_has_independent_decimal_extent_and_transport_payment() {
         let parameters = super::super::oir::native_library_max_params();
         assert_eq!(parameters, 64);
         // 0..9: ten one-digit indices; 10..63: fifty-four two-digit indices.
         let bytes = HEADER_PREFIX.len()
+            + OUTPUT_CONTRACT.len()
+            + OUTPUT_PARAMETER.len()
             + HEADER_DECLARATION.len()
             + HEADER_SUFFIX.len()
             + "int32_t storage.oxid_library_call_v1(int32_t".len()
@@ -525,6 +607,7 @@ mod tests {
                 parameters,
                 result: ScalarResult::I32,
             },
+            false,
             &mut allocator,
         )
         .unwrap();
@@ -539,6 +622,7 @@ mod tests {
             release: false,
             linkage: Linkage::Shared,
             fuel: MAX_FUEL,
+            callback: false,
             json: false,
         };
         let paid = limits(&options).unwrap();

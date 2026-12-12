@@ -12,8 +12,7 @@ fn preflight(
     project: &ProjectSources,
     settings: Option<&NativeBuildSettings>,
 ) -> Result<(), Box<Diagnostic>> {
-    let execution = settings.map_or(ExecutionPolicy::Bounded, |settings| settings.execution());
-    if execution.hosted() || settings.is_some_and(|settings| settings.debug_info()) {
+    if settings.is_some_and(|settings| settings.debug_info()) {
         return Err(reject());
     }
     // All modules and unused declarations participate. These bounded parser
@@ -39,10 +38,8 @@ pub(super) fn preflight_checked(
     let binary_streams = checked.windows_binary_io_candidate();
     let arguments = checked.windows_arguments_candidate();
     if binary_streams || arguments || checked.windows_file_or_time_candidate() {
-        let execution = settings.map_or(ExecutionPolicy::Bounded, |settings| settings.execution());
         if (binary_streams && !process)
             || (process && !binary_streams && !arguments)
-            || execution.hosted()
             || settings.is_some_and(|settings| settings.debug_info())
         {
             return Err(reject());
@@ -83,7 +80,6 @@ struct FileRoutingCarriers {
     selected_body: &'static (),
     candidate_inventory: super::builtin_catalog::termination::Inventory,
     candidate_returns: [bool; 6],
-    execution: ExecutionPolicy,
     scope_arguments: (&'static ProjectSources, bool),
     scope_iterator: std::slice::Iter<'static, super::project::ModuleHeader>,
     selected_module: &'static super::project::ModuleHeader,
@@ -162,7 +158,7 @@ fn outside_scalar_scope(program: &Program, source: &SourceFile) -> bool {
 fn reject() -> Box<Diagnostic> {
     Diagnostic::new(
         "E0700", "native-admission",
-        "Windows native builds support bounded bool/i32/unit functions with result or process entry. Binary streams use process entry. Arguments, file byte I/O and std::time can use result entry. Generics, other owned types and debug information are unavailable",
+        "Windows native builds support bool/i32/unit functions with result or process entry. Binary streams use process entry. Arguments, file byte I/O and std::time can use result entry. Generics, other owned types and debug information are unavailable",
         None,
     )
 }
@@ -188,7 +184,6 @@ mod tests {
                 selected_body,
                 candidate_inventory,
                 candidate_returns,
-                execution,
                 scope_arguments,
                 scope_iterator,
                 selected_module,
@@ -205,7 +200,6 @@ mod tests {
                 selected_body,
                 candidate_inventory,
                 candidate_returns,
-                execution,
                 scope_arguments,
                 scope_iterator,
                 selected_module,

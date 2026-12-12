@@ -2,8 +2,8 @@
 
 Use Oxid's typed mode to check code, test local packages and build native
 executables. Native project builds target Linux and macOS on x86_64 and ARM64.
-Windows MSVC x64 supports bounded process entry with binary streams and binary
-file I/O in result programs.
+Windows MSVC x64 supports process entry with binary streams and binary file I/O
+in result programs. Both entry modes support hosted native builds.
 Native builds require LLVM, Clang and LLD 19.1.7 for the build host;
 Oxid selects that host's native target automatically.
 
@@ -46,8 +46,9 @@ oxid build --profile release
 ```
 
 New Windows projects select result entry. For an existing project, set
-`entry-mode = "result"` under `[build]`. Native programs currently support
-bounded `bool`, `i32` and `()` functions, conditions and `while` loops. Use
+`entry-mode = "result"` under `[build]`. Native programs support `bool`, `i32`
+and `()` functions, conditions and `while` loops. For a long-running native
+program, set `policy = "hosted"` under `[execution]`. Use
 `std::fs::File` with byte arrays or slices for [binary files](../spec/typed-preview.md#native-files).
 Declared tests use bounded pure functions and require a no-argument `fn main() -> i32`:
 zero passes and any other value fails. Checking and reference execution retain
@@ -56,8 +57,7 @@ their existing language scope.
 Use the exact letter case declared by each module. Child modules cannot pass
 through symbolic links or junctions. Network paths, other filesystems,
 multi-package dependencies, workspace projects and source bundles are unsupported.
-Process entry and process I/O, hosted native execution, native debug information
-and native object caching remain unavailable. See [Windows native programs](windows-native.md)
+See [Windows native programs](windows-native.md)
 for tool setup and the [module contract](../spec/typed-preview.md#bounded-typed-projects)
 for source limits and path rules.
 
@@ -68,6 +68,7 @@ for source limits and path rules.
 | `oxid check` | Check the project without running it. |
 | `oxid run` | Run its entry point. |
 | `oxid test [--filter NAME] [--jobs N]` | Run tests declared in `oxid.toml`. |
+| `oxid test --doc` | Run examples in library documentation. |
 | `oxid test --list` | List selected test names without running them. |
 | `oxid build` | Build an executable under `.oxid/bin/` using project settings. |
 | `oxid build --profile release` | Build with native optimization enabled. |
@@ -84,6 +85,18 @@ Use `oxid test --jobs 4` to run up to four tests at a time. The runner reports r
 Use `oxid test --filter smoke` to run tests with `smoke` in their name.
 In a workspace, `--filter apps/server::smoke` selects by member path and test name.
 Combine `--list` with `--filter` to see the matching tests before running them.
+
+To test that Oxid rejects an invalid program, declare the test with its expected
+diagnostic code in `oxid.toml`.
+
+```toml
+[tests]
+use_after_move = { path = "tests/use_after_move.ox", compile-error = "E0310" }
+```
+
+`oxid test` checks this source without running it. The test passes when the
+compiler reports exactly the expected name resolution, type or ownership error
+in the declared file. Missing files and syntax errors still fail the test.
 
 The commands find `oxid.toml` above the current directory. Build failures preserve
 the previous executable. `fmt` with a file path prints its result to stdout.
@@ -201,6 +214,32 @@ package version in `oxid.toml`. For a workspace member, run
 `oxid doc --versioned --package math --frozen`. Open or share
 `.oxid/doc/versions/math/1.2.3/index.html`, using your package name and version.
 
+### Test library examples
+
+In `src/lib.ox`, mark a runnable example with `oxid,test` and return zero
+from `main` when the example succeeds.
+
+````oxid
+/// Double an integer.
+/// ```oxid,test
+/// fn main() -> i32 {
+///     if double(21) == 42 { return 0; }
+///     return 1;
+/// }
+/// ```
+pub fn double(value: i32) -> i32 { return value * 2; }
+````
+
+Run `oxid test --doc` in the library, or `oxid test --doc --workspace` to
+check every library in a workspace. Use `--list` to see file names and line
+numbers, then `--filter lib.ox` to select examples. Add `--frozen` to verify
+the locked dependencies offline.
+
+Each example runs separately in the library root with a step limit. Use
+`///` or `//!` on every line in the library or its public modules. Keep
+`main` inside the example and use the library's existing modules. Ordinary
+`oxid` blocks are for display only. Generating API pages never runs examples.
+
 ## Project settings
 
 ```toml
@@ -277,8 +316,7 @@ To write timestamped JSON events, use the logging package. [Structured logging](
 Use `sleep_millis(100)` from `std::time` to pause the current thread for
 about 100 milliseconds. It returns true when the wait completes. Zero completes
 immediately. A negative duration or a failed wait returns false.
-On Windows, use the default result entry and bounded execution policy to
-build native programs that use these functions.
+On Windows, use the default result entry for native programs that use these functions.
 
 ## Drawing repeatable random numbers
 
