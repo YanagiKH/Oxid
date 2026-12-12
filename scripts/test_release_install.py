@@ -49,12 +49,13 @@ class CompilerIdentityTests(unittest.TestCase):
         for name, binary, writer in (("oxid.zip", "oxid.exe", package_release.write_zip),
                                      ("oxid.tar.gz", "oxid", package_release.write_tar_gz)):
             archive = self.root / name
-            files = [(compiler, binary), (version, "VERSION"), *sources]
+            files = [(compiler, binary), (version, "VERSION"), (compiler, "RUNTIME.json"), *sources]
             writer(archive, files)
-            installer.check_offline_files(archive, "1.0.0-rc.2")
+            self.assertEqual(installer.check_offline_files(archive, "1.0.0-rc.2"), b"candidate")
             with self.assertRaisesRegex(ValueError, "differs"):
                 installer.check_offline_files(archive, "1.0.0-rc.1")
             for case, members in (
+                ("missing runtime", [row for row in files if row[1] != "RUNTIME.json"]),
                 ("missing", [row for row in files if row[1] != "install.sh"]),
                 ("changed", [(guide if key == "docs/OFFLINE.md" else path, key) for path, key in files]),
                 ("extra", files + [(compiler, "other")]),

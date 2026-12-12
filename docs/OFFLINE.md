@@ -2,6 +2,19 @@
 
 The `VERSION` file identifies this build. Verify the archive against a trusted checksum or signature before running anything inside it. Keep the original archive and its matching `.sha256` file together for installation or rollback.
 
+## Check system requirements
+
+Open `RUNTIME.json` in the extracted directory. Check `os` and `architecture`
+against the destination computer. `x86_64` means 64-bit Intel or AMD and
+`aarch64` means 64-bit ARM. The `libraries` list shows the libraries linked
+directly by this executable. The operating system supplies these libraries.
+
+On Linux, compare `getconf GNU_LIBC_VERSION` with
+`highest_required_glibc_symbol_version`. The system must provide that version
+or newer. Also check the dynamic loader at the path in `loader`. On macOS,
+compare `sw_vers -productVersion` with `minimum_macos`. On Windows, use the
+x64 archive on a system with the listed runtime components.
+
 ## Run a script
 
 Extract the archive into a new directory. In that directory, save the following as `hello.ox`.
