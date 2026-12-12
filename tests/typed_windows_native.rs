@@ -664,11 +664,14 @@ fn invalid_test_signatures_scope_and_runtime_errors_never_report_success() {
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
-        text.contains("E0608")
-            && text.contains("require bounded execution")
-            && !text.contains("E0601"),
+        text.contains("E0601") && text.contains("\"passed\":0,\"failed\":1"),
         "{text}"
     );
+    fs::write(fixture.0.join("tests/smoke.ox"), "fn main()->i32{return 0;}").unwrap();
+    let valid = fixture.invoke(&["test", "--message-format=json"]);
+    assert!(valid.status.success(), "{valid:?}");
+    let report = String::from_utf8(valid.stdout).unwrap();
+    assert!(report.contains("\"passed\":1,\"failed\":0"), "{report}");
     fixture.clean();
 }
 
