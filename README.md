@@ -5,7 +5,7 @@
 <h1 align="center">Oxid</h1>
 
 <p align="center">
-  <strong>A compact language for scripts, automation, and tools that work across languages.</strong>
+  <strong>Write scripts, automate everyday work and build native tools with Oxid.</strong>
 </p>
 
 <p align="center">
@@ -19,11 +19,11 @@
 </p>
 
 <p align="center">
-  Write a short <code>.ox</code> file, run it with <code>oxid</code>, or package top-level imports into one <code>.oxb</code> file.<br />
-  One executable includes the interpreter and project tools. Running Oxid programs does not require Rust.
+  Run a <code>.ox</code> file directly or build a standalone executable from a typed project.<br />
+  One download includes the interpreter, compiler and project tools. Running scripts requires no Rust installation.
 </p>
 
-<p align="center"><strong>0.9 · Experimental · Rust-built interpreter</strong></p>
+<p align="center"><strong>v1.0 · Scripts and native projects</strong></p>
 
 ```oxid
 fun double(n) => n * 2;
@@ -50,13 +50,13 @@ oxid run .oxid/bin/hello.oxb
 oxid test
 ```
 
-Both run commands print `Hello from Oxid`. The build produces a serialized-AST artifact that runs on a compatible Oxid runtime.
+Both run commands print `Hello from Oxid`. The build packs the script and its top-level imports into one `.oxb` file.
 
 [Quickstart](docs/QUICKSTART.md) · [Syntax](docs/SYNTAX.md) · [Command reference](docs/COMMANDS.md)
 
 ## What you can do today
 
-Oxid 0.9 includes the following working features. Each guide describes the current behavior and limits.
+Start with a single script. Use a project when you need dependencies, tests or a native executable.
 
 ### Language and data
 
@@ -90,36 +90,35 @@ Oxid 0.9 includes the following working features. Each guide describes the curre
 
 [Syntax](docs/SYNTAX.md) · [Runtime API](docs/API.md) · [Packages](docs/PACKAGES.md) · [Project tools](docs/COMMANDS.md) · [Interop](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
-Try the [examples](examples/) to see these features in use. External adapters need their own runtimes or toolchains. `.oxb` artifacts require a compatible Oxid runtime; they contain a serialized AST, not native machine code.
+Try the [examples](examples/) to see these features in use. To run code in another language, install its runtime or build tools.
 
 ## Know the limits
 
-Oxid 0.9 is useful for experiments and small tools. Its `.oxb` files contain a serialized AST executed by the interpreter. Tasks are lazy and run sequentially when joined; networking has no concurrent scheduler or built-in TLS. The legacy `bootstrap` and `self-host` commands check artifact round-trips, not compiler self-rebuilds.
+Run scripts with `oxid run file.ox`. A packaged `.oxb` file needs a compatible Oxid interpreter. A native executable runs on a compatible system without Oxid.
 
-The long-term direction is a statically checked, native-compiled language. An opt-in [experimental LLVM preview](spec/native-preview.md) now compiles a bounded nonrecursive bool/unit/i32 subset to Linux x86_64 executables. Complete static-core semantics, Rust compatibility, and native AI training remain unavailable. Follow the [roadmap](docs/ROADMAP.md) and [implementation status](docs/architecture/current-baseline.md) for the current boundaries.
+Check the operating system and CPU before distributing a program. See the guides for [Linux and macOS](docs/TYPED_PROJECTS.md) and [Windows x64](docs/windows-native.md).
 
-The opt-in [ownership-foundations extension](spec/typed-preview.md#nominal-owned-structs-and-call-only-borrowing) for `--edition typed-preview` supports move-only scalar-field structs, whole moves/replacement and explicit call-only borrows. The [Batch pilot](fixtures/owned_source/batch.ox) combines those rules with loops and owned helper returns, producing 816; see the [source qualification](docs/architecture/owned-source-validation.md) for exact evidence and limits. Run/native `main` remains zero-argument and scalar; native scope remains Linux x86_64, LLVM 19.1.7 at O0. Legacy dynamic records are unchanged; stored references, heap/destructor safety and v1.0 completion are outside this increment.
+Use `&T` to read a borrowed value and `&mut T` to change it. After moving a value that cannot be copied, use its new owner. See [ownership and borrowing](spec/typed-preview.md).
 
-The experimental [typed project route](spec/typed-preview.md#bounded-typed-projects) adds declaration-only modules, direct imports and visibility. The [three-file Batch example](fixtures/typed-project-batch/README.md) keeps its record fields private and has a source-derived result of 816. Declared-child loading admits Linux; root-only project syntax has no discovery host gate. Exact current qualification is recorded in the [project ledger](docs/architecture/typed-project-unit4-validation.md).
+Set the entry file, dependencies and tests in `oxid.toml`. Split larger programs into modules and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
 
-The experimental [fixed scalar array extension](spec/typed-preview.md#fixed-scalar-arrays) adds move-only bool/i32/unit arrays, checked indexing, `len()` and whole-array call borrows to explicit typed-preview `check`, `run` and `compile`. The [three-module sample](fixtures/typed-array-samples/README.md) returns 5325. See the spec for grammar, platform and stricter native limits; default/legacy arrays are unchanged.
+Use a fixed array for a known number of values. If the collection grows, see the [vector examples](examples/typed-vectors/).
 
-Experimental [call-only borrowed scalar slices](spec/typed-preview.md#call-only-borrowed-scalar-slices) let shared `&[T]` and exclusive `&mut [T]` helpers process whole fixed bool/i32/unit arrays of different lengths through explicit borrows and reborrows. The [three-module slice sample](fixtures/typed-slice-samples/README.md) uses lengths 2, 3 and 0 and returns 515. This is limited to explicit typed-preview `check`, `run` and native `compile`, with the existing Linux module-loading and Linux x86_64 LLVM/Clang/LLD 19.1.7 at O0 native gates. Ranges, subslices and owned unsized values remain unavailable; this is not a stability or milestone-completion claim.
+Pass `&values[1..4]` to read three elements without copying the array. The upper bound is excluded.
 
-A [bounded standalone byte-storage successor](rfcs/0031-bounded-standalone-byte-storage.md) is under current-source qualification: `[u8; N]` owners and whole-array call-only byte slices, explicit checked conversions, i32 indexes/lengths and unchanged resource caps. The [pilot](fixtures/typed-byte-storage/README.md) expects 638. Record byte fields/projections, byte arithmetic, heap buffers and I/O migration remain excluded; independent resource review and exact-head hosted CI are separate gates.
+When reading a file in chunks, a character may span two reads. The [UTF-8 decoder](packages/utf8_stream/README.md) keeps the unfinished bytes for the next read.
 
-The experimental [typed formatter](spec/typed-preview.md#single-file-formatting) supports fixed-array syntax and `oxid fmt --edition typed-preview input.ox` (complete source on stdout) and `--check` (exit 1 for drift). It preserves comments and existing line breaks while normalizing spacing and indentation, without loading modules or writing files. Default legacy formatting is unchanged.
+Use `oxid test --list` to find tests, `oxid test --filter smoke` to select by name and `oxid test --doc` to run examples marked `oxid,test` in library documentation.
 
 Run only trusted programs and review dependencies. Generated C/C++ process adapters require trusted paths. See the [security policy](SECURITY.md) for private vulnerability reporting.
 
 ## Build from source
 
-Development builds also provide an experimental [typed project workflow](docs/TYPED_PROJECTS.md):
-`oxid new hello --edition typed-preview`, followed by manifest-driven
-`check`, `run`, `test`, and native `build`, including local dependency packages
-on Linux. `oxid lock` records local dependency inputs for `--locked` and
-`--frozen` project commands. Native execution targets Linux x86_64 with LLVM 19.1.7 and preserves
-the typed preview's resource limits.
+For a [native project](docs/TYPED_PROJECTS.md), run `oxid new hello --edition typed-preview` and enter the `hello` directory.
+Use `oxid check`, `oxid run` and `oxid test` to check, run and test the project.
+Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs.
+Find the executable in `.oxid/bin`. Native builds require LLVM 19.1.7 and the system development tools.
+See the [offline guide](docs/OFFLINE.md) for installation and rollback.
 
 Requires stable Rust and a C/C++ compiler. Run these commands in a Unix-like shell:
 
@@ -142,18 +141,18 @@ Bug reports with a small runnable example, clearer diagnostics, tests, and docum
 
 Licensed under [MIT](LICENSE) or [Apache-2.0](LICENSE-APACHE).
 
-Experimental [projected array slices](rfcs/0022-projected-array-slices.md) let slice helpers borrow fixed scalar array fields, for example `bump(&mut batch.samples)`. Nested field paths and explicit whole-record-reference reborrows keep whole-root conflicts, privacy and call-only lifetimes. Resource ceilings and native targets remain unchanged.
+The [byte counter](apps/byte-count/README.md) shows how to split a command-line tool into local packages.
 
-Experimental [bounded enums and consuming matches](spec/typed-preview.md#bounded-nominal-enums-and-consuming-match) add nominal move-only values with nullary or single bool/i32/unit payload variants, plus exhaustive statement matches on named owners. Explicit typed-preview check/run/native compile and formatting support this contract. The [two-file scanner](tests/fixtures/bounded_enum_scanner/main.ox) returns 115; enum borrowing, aggregate payloads and match expressions remain outside scope. Current-source qualification and exact-head hosted CI are separate pending gates; this is not a self-hosting claim.
+Read an object's fields with the [JSON library](packages/json/README.md).
 
-Experimental [bounded stdin input](spec/typed-preview.md#bounded-stdin-input) adds only the individual `std::io::read_stdin` and `std::io::ReadStatus` imports, with aliases. It fills an existing exclusive i32 slice with raw bytes, returning `Eof(n)`, `Full` without overreading, or `IoError` without changing the destination; consumed input cannot be rolled back. On Linux x86_64, the [128-byte expression application](fixtures/typed-expression-samples/README.md#bounded-stdin-entry) has returned 39 and 63 from one unchanged ELF in the local 28-case reference/native runner. Full current-source qualification and exact-head hosted CI remain separate gates; general `std`, strings, broader input targets and self-hosting remain outside this increment.
+Use the [file worker](apps/file-worker/README.md) to try job queues, retries and cancellation.
 
-Experimental [bounded stdout and process entry](spec/typed-preview.md#bounded-stdout-and-process-entry) adds `write_stdout` over an existing shared i32 byte view and explicit `--entry-mode=process`, with exact 0..255 statuses and no scalar/JSON output trailer. The [persistent stack component](fixtures/typed-expression-samples/README.md) writes an 80-byte OXS1 artifact that a separate Oxid loader and independent decoder validate; one producer ELF handles both 39 and 63. Runtime support is Linux x86_64. Current-source qualification and hosted CI remain separate gates; Windows Process Run currently fails silently with status 74, and default mode is unchanged.
+Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Use `--batch` to process several rows and release the buffers in a callback.
 
-A separate [bounded typed-preview lexer](fixtures/typed-lexer-samples/README.md), written in Oxid, preserves tokens, trivia and byte spans for up to 128 ASCII source bytes. It compares against the canonical Rust lexer and runs as one native ELF; production provider dispatch and Unicode support are outside this component.
+Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to calculate a list of results in one call.
 
-A separate [bounded scalar typed-preview parser](fixtures/typed-parser-samples/README.md), also written in Oxid, consumes that token interface and covers scalar functions, expressions, calls, bindings and control flow for up to 128 ASCII bytes. Its independent projection compares complete ASTs, byte spans and the first diagnostic against the canonical Rust parser; production provider selection and semantic name/type checking remain outside this component.
+Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model for later use.
 
-A separate [bounded scalar static frontend](fixtures/typed-static-samples/README.md), written in Oxid, validates the exact source and parser AST before resolving names and checking types and flow for up to 128 ASCII bytes. It uses the existing parser and a separate AST1 consumer, with the host only framing and relaying bytes. Local reference/native qualification covers 77 semantic pairs (29 complete typed-fact results and 48 first diagnostics across all 14 kinds); four producer failures/refusals are counted separately. All limits remain unchanged. Integrated current-source qualification and exact-head hosted CI remain pending; production provider selection, compiler-owned TypedProgram/OIR results and self-hosting remain outside this component.
+For larger datasets, [stream batches](apps/streaming-training/README.md) from disk and resume from a saved epoch.
 
-An explicit [source-scale lexical provider](fixtures/typed-streaming-lexer/README.md) now feeds validated Oxid-produced ASCII tokens into the real typed-project parser for every loaded module. It preserves full-width byte spans, exact diagnostics, source binding and per-module receipts, with canonical Rust comparison and no fallback. The target is the complete existing v2 producer projects plus the modular lexer itself. Default routing, semantic/backend authority and resource ceilings remain unchanged; [qualification](docs/architecture/streaming-lexical-provider.md) and self-hosting remain distinct.
+Try a [recurrent network](apps/sequence-training/README.md) that estimates two moving averages from four readings.

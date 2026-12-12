@@ -5,7 +5,7 @@
 <h1 align="center">Oxid</h1>
 
 <p align="center">
-  <strong>用簡潔語法撰寫腳本、自動化工具，串接不同語言。</strong>
+  <strong>用 Oxid 寫腳本、自動化日常工作，也能建置原生工具。</strong>
 </p>
 
 <p align="center">
@@ -19,11 +19,11 @@
 </p>
 
 <p align="center">
-  寫一個 <code>.ox</code> 檔案，就能用 <code>oxid</code> 執行，也能將頂層匯入打包成單一 <code>.oxb</code> 檔案。<br />
-  一個執行檔內含直譯器和專案工具；執行 Oxid 程式不需要安裝 Rust。
+  直接執行 <code>.ox</code> 腳本，或把有型別的專案編譯成獨立執行檔。<br />
+  下載一次就有直譯器、編譯器和專案工具。執行腳本不必安裝 Rust。
 </p>
 
-<p align="center"><strong>0.9 · 實驗階段 · 以 Rust 撰寫的直譯器</strong></p>
+<p align="center"><strong>v1.0 · 腳本與原生專案</strong></p>
 
 ```oxid
 fun double(n) => n * 2;
@@ -50,13 +50,13 @@ oxid run .oxid/bin/hello.oxb
 oxid test
 ```
 
-兩個執行指令都會印出 `Hello from Oxid`。建置產生的是序列化 AST 檔案，需要相容的 Oxid 執行環境才能執行。
+兩次執行都會印出 `Hello from Oxid`。建置時，腳本和最外層匯入的模組會打包成一個 `.oxb` 檔。
 
 [快速入門](docs/QUICKSTART.md) · [語法](docs/SYNTAX.md) · [指令參考](docs/COMMANDS.md)
 
 ## 現在可以做什麼
 
-Oxid 0.9 已提供以下功能。各項指南另有目前行為與限制的說明。
+一個檔案就能開始寫腳本。需要相依套件、測試或原生執行檔時，再建立專案。
 
 ### 語法與資料
 
@@ -90,35 +90,35 @@ Oxid 0.9 已提供以下功能。各項指南另有目前行為與限制的說�
 
 [語法](docs/SYNTAX.md) · [執行環境 API](docs/API.md) · [套件](docs/PACKAGES.md) · [專案工具](docs/COMMANDS.md) · [跨語言串接](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
-可先執行[範例](examples/)了解用法。外部轉接器仍需要對應的執行環境或工具鏈。`.oxb` 需要相容的 Oxid 執行環境；內容是序列化 AST，並非原生機器碼。
+從[範例](examples/)開始試用。若要串接其他語言，請先安裝該語言需要的執行環境或建置工具。
 
 ## 使用前先了解
 
-Oxid 0.9 適合實驗與小型工具。`.oxb` 內含序列化 AST，由直譯器執行。Task 採延遲執行，join 時依序執行；網路功能尚無並行排程器或內建 TLS。沿用的 `bootstrap`、`self-host` 指令驗證的是產物序列化往返，並非編譯器重建自身。
+用 `oxid run file.ox` 執行腳本。打包後的 `.oxb` 檔需要相容的 Oxid 直譯器。原生執行檔可在相容的系統上直接執行，不必安裝 Oxid。
 
-長期方向是具備靜態檢查與原生編譯的語言。可選的[實驗性 LLVM 預覽](spec/native-preview.md)已能將受限、非遞迴的 bool／unit／i32 子集編譯成 Linux x86_64 執行檔。完整靜態核心語意、Rust 相容性與原生 AI 訓練仍未提供。請參考[路線圖](docs/ROADMAP.md)與[實作現況](docs/architecture/current-baseline.md)。
+散布程式前，先確認使用者的系統與處理器。各平台需要的工具和支援功能請看 [Linux 與 macOS](docs/TYPED_PROJECTS.md) 和 [Windows x64](docs/windows-native.md) 指南。
 
-可選的[所有權基礎擴充](spec/typed-preview.md#nominal-owned-structs-and-call-only-borrowing)適用於 `--edition typed-preview`，支援僅含純量欄位、只能移動的 struct、整體移動與替換，以及僅限函式呼叫的顯式借用。[Batch 範例](fixtures/owned_source/batch.ox)結合迴圈與回傳擁有值的輔助函式，結果為 816；實際證據與限制見[原始碼驗證紀錄](docs/architecture/owned-source-validation.md)。執行與原生編譯的 `main` 仍須無參數並回傳純量；原生範圍仍限 Linux x86_64、LLVM 19.1.7、O0。既有動態 record 語意不變；儲存參照、堆積配置與析構安全，以及 v1.0 完成，均不在本次範圍內。
+用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。不可複製的值移動後，請透過新的擁有者存取。詳見[所有權與借用](spec/typed-preview.md)。
 
-實驗性的[型別專案路徑](spec/typed-preview.md#bounded-typed-projects)加入只含宣告的模組、直接匯入與可見性。[三檔案 Batch 範例](fixtures/typed-project-batch/README.md)保留私有欄位，依原始碼推導的結果為 816。載入已宣告子模組目前限 Linux；只使用根檔案的專案語法沒有此探索平台限制。實際驗證範圍見[專案驗證紀錄](docs/architecture/typed-project-unit4-validation.md)。
+在 `oxid.toml` 設定程式入口、相依套件與測試名稱。程式變大時可拆成模組，只公開呼叫端需要的函式。詳見[專案設定](docs/TYPED_PROJECTS.md)。
 
-實驗性的[固定長度純量陣列擴充](spec/typed-preview.md#fixed-scalar-arrays)為明確指定 typed-preview 的 `check`、`run` 與 `compile` 加入只能移動的 bool/i32/unit 陣列、邊界檢查索引、`len()`，以及呼叫期間的整體陣列借用。[三模組範例](fixtures/typed-array-samples/README.md)回傳 5325。語法、平台與更嚴格的原生限制見規格；預設與 legacy 陣列行為不變。
+已知元素個數時使用固定長度陣列。需要動態增加元素時，請看[向量範例](examples/typed-vectors/)。
 
-實驗性的[僅限呼叫期間借用的純量切片](spec/typed-preview.md#call-only-borrowed-scalar-slices)讓接受共享 `&[T]` 或獨佔 `&mut [T]` 的輔助函式，透過顯式借用與再借用處理不同長度的完整 bool/i32/unit 固定長度陣列。[三模組切片範例](fixtures/typed-slice-samples/README.md)使用長度 2、3、0，回傳 515。此功能僅限明確指定 typed-preview 的 `check`、`run` 與原生 `compile`，沿用既有的 Linux 模組載入限制，以及 Linux x86_64、LLVM/Clang/LLD 19.1.7、O0 原生限制。範圍語法、子切片及擁有所有權的不定長度值仍未提供；這不代表穩定性或里程碑已完成。
+用 `&values[1..4]` 傳入切片，就能讀取索引 1、2、3 的元素，不必複製陣列。範圍不含終點。
 
-[有界獨立位元組儲存擴充](rfcs/0031-bounded-standalone-byte-storage.md)正在進行目前原始碼的驗證：`[u8; N]` 擁有者、僅限呼叫期間的整體位元組切片、顯式受檢轉換、i32 索引與長度，資源上限不變。[範例](fixtures/typed-byte-storage/README.md)預期回傳 638。仍不支援記錄中的位元組欄位與投影、位元組算術、堆積緩衝區或 I/O 遷移；獨立資源審查與精確提交的託管 CI 是分開的關卡。
+分段讀檔時，一個字元可能跨越兩次讀取。[UTF-8 解碼器](packages/utf8_stream/README.md) 會保留尚未完整的位元組，等下一段資料接續解碼。
 
-實驗性的[型別格式化工具](spec/typed-preview.md#single-file-formatting)支援固定長度陣列語法及 `oxid fmt --edition typed-preview input.ox`（將完整格式化原始碼寫至標準輸出）及 `--check`（需要格式化時回傳結束碼 1）。它會保留註解和既有換行，調整空白與縮排，不載入模組或寫入檔案。預設的舊版格式化行為不變。
+用 `oxid test --list` 列出測試，用 `oxid test --filter smoke` 依名稱篩選。執行 `oxid test --doc` 可以測試函式庫文件中標為 `oxid,test` 的範例。
 
 只執行可信任的程式，並審查相依套件。產生的 C/C++ 程序轉接器只應接收可信任路徑。私下回報漏洞的方式見[安全政策](SECURITY.md)。
 
 ## 從原始碼建置
 
-開發版本另提供實驗性的 [typed 專案流程](docs/TYPED_PROJECTS.md)：
-執行 `oxid new hello --edition typed-preview`，即可依 manifest 設定使用
-`check`、`run`、`test` 與原生 `build`，並在 Linux 支援本地相依套件。
-`oxid lock` 可記錄依賴來源，供專案命令的 `--locked`／`--frozen` 檢查變動。
-原生執行目前支援 Linux x86_64、LLVM 19.1.7，保留 typed preview 的資源限制。
+建立[原生專案](docs/TYPED_PROJECTS.md)時，執行 `oxid new hello --edition typed-preview`，再進入 `hello` 目錄。
+依序執行 `oxid check`、`oxid run`、`oxid test` 來檢查、執行與測試專案。
+用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。
+原生執行檔位於 `.oxid/bin`。建置時需要 LLVM 19.1.7 和系統開發工具。
+離線安裝與回退方式請看[離線指南](docs/OFFLINE.md)。
 
 需要穩定版 Rust 與 C/C++ 編譯器。以下指令適用於 Unix 類 shell：
 
@@ -141,18 +141,18 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 採用 [MIT](LICENSE) 或 [Apache-2.0](LICENSE-APACHE) 授權。
 
-實驗性的[陣列欄位切片借用](rfcs/0022-projected-array-slices.md)讓切片輔助函式借用固定長度純量陣列欄位，例如 `bump(&mut batch.samples)`。巢狀欄位路徑及透過整筆記錄參照的明確再借用，仍保留整個擁有者的衝突規則、可見性與僅限呼叫的生命週期。資源上限及原生目標不變。
+[位元組計數器](apps/byte-count/README.md) 示範如何把命令列工具拆成本地套件。
 
-實驗性的[有界列舉與消耗式比對](spec/typed-preview.md#bounded-nominal-enums-and-consuming-match)加入具名、只能移動的列舉值；變體可不帶資料，或攜帶一個 bool/i32/unit 值，並以陳述式對具名擁有者進行完整比對。明確指定 typed-preview 的 check/run/原生 compile 與格式化支援此契約。[兩檔案掃描器](tests/fixtures/bounded_enum_scanner/main.ox)回傳 115；列舉借用、聚合型承載資料與比對運算式仍不在範圍內。目前原始碼驗證與精確版本的託管 CI 仍是待完成的獨立關卡；這不代表已實現自我託管。
+用 [JSON 函式庫](packages/json/README.md) 讀取物件欄位。
 
-實驗性的[有界標準輸入](spec/typed-preview.md#bounded-stdin-input)僅加入可使用別名的個別 `std::io::read_stdin` 與 `std::io::ReadStatus` 匯入。它將原始位元組填入既有的獨占 i32 切片，回傳 `Eof(n)`、不多讀資料的 `Full`，或保持目的緩衝區不變的 `IoError`；已消耗的輸入無法還原。在 Linux x86_64 上，[128 位元組運算式程式](fixtures/typed-expression-samples/README.md#bounded-stdin-entry)已在本機 28 案例的參考／原生驗證中，以同一個未變更的 ELF 分別回傳 39 和 63。完整的目前原始碼驗證與精確版本的託管 CI 仍是獨立關卡；一般 `std`、字串、其他輸入執行平台及自我託管仍不在此次範圍內。
+用[檔案工作程序](apps/file-worker/README.md) 試用工作佇列、重試和取消功能。
 
-實驗性的[有界標準輸出與行程入口](spec/typed-preview.md#bounded-stdout-and-process-entry)加入對既有共用 i32 位元組切片的 `write_stdout`，以及明確指定的 `--entry-mode=process`：0..255 直接作為結束狀態，標準輸出不再附加純量或 JSON 結果。[持久化堆疊元件](fixtures/typed-expression-samples/README.md)輸出 80 位元組的 OXS1 成品，由獨立的 Oxid 載入器與外部解碼器驗證；同一個產生器 ELF 可處理結果為 39 與 63 的輸入。目前執行限 Linux x86_64，完整原始碼驗證與託管 CI 仍是獨立關卡；Windows 的 Process Run 暫時以狀態 74 靜默結束，預設模式不變。
+從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。用 `--batch` 一次處理多筆資料，並在回呼函式中釋放緩衝區。
 
-另有以 Oxid 撰寫的[有界 typed-preview 詞法元件](fixtures/typed-lexer-samples/README.md)，保留最多 128 個 ASCII 來源位元組的詞元、空白註解與位元組範圍，並與既有 Rust 詞法器比對，以同一個原生 ELF 執行。此元件不切換正式編譯器供應者，也不宣稱支援 Unicode。
+建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能直接匯入 Oxid 函式。設定 `batch = true` 可一次算出整份清單的結果。
 
-另有以 Oxid 撰寫的[有界純量 typed-preview 語法元件](fixtures/typed-parser-samples/README.md)，使用上述詞元介面，解析最多 128 個 ASCII 位元組的純量函式、運算式、呼叫、綁定與控制流程。獨立投影會與既有 Rust 語法器比對完整 AST、位元組範圍與第一個診斷；正式供應者切換及名稱／型別語意檢查仍在範圍之外。
+用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路，儲存模型供下次使用。
 
-另有以 Oxid 撰寫的[有界純量靜態前端](fixtures/typed-static-samples/README.md)，先完整驗證精確來源與語法器 AST，再對最多 128 個 ASCII 位元組進行名稱解析、型別與流程檢查。它使用既有語法器及獨立的 AST1 消費元件，主機只負責位元組封裝與轉送。本機參考／原生驗證涵蓋 77 組語意比對（29 組完整型別事實、48 組第一個診斷，涵蓋全部 14 種）；產生端的 4 個失敗／範圍外拒絕另行計數。所有限制維持不變。目前原始碼的整合驗證與精確版本的託管 CI 仍待完成；正式供應者切換、編譯器擁有的 TypedProgram／OIR 結果及自我託管不在此元件範圍內。
+資料量較大時，可從磁碟[逐批讀取](apps/streaming-training/README.md)，並從上次存檔的訓練輪次繼續。
 
-明確指定的[來源規模詞法供應者](fixtures/typed-streaming-lexer/README.md)會將經驗證、由 Oxid 產生的 ASCII 詞元送入真正的 typed-project 語法器，涵蓋每個載入模組。它保留完整寬度的位元組範圍、精確診斷、來源綁定與逐模組紀錄，並強制與既有 Rust 詞法器比對；失敗時不回退。驗證目標是完整的既有 v2 產生端專案及模組化詞法器本身。預設路由、語意／後端權限與資源上限不變；[驗證](docs/architecture/streaming-lexical-provider.md)與自我託管仍是不同的關卡。
+試試[循環神經網路](apps/sequence-training/README.md)，用四筆讀數估計兩種移動平均。
