@@ -2,8 +2,8 @@
 
 Use Oxid's typed mode to check code, test local packages and build native
 executables. Native project builds target Linux and macOS on x86_64 and ARM64.
-Windows MSVC x64 supports bounded process entry with binary streams and binary
-file I/O in result programs.
+Windows MSVC x64 supports process entry with binary streams and binary file I/O
+in result programs. Both entry modes support hosted native builds.
 Native builds require LLVM, Clang and LLD 19.1.7 for the build host;
 Oxid selects that host's native target automatically.
 
@@ -46,8 +46,9 @@ oxid build --profile release
 ```
 
 New Windows projects select result entry. For an existing project, set
-`entry-mode = "result"` under `[build]`. Native programs currently support
-bounded `bool`, `i32` and `()` functions, conditions and `while` loops. Use
+`entry-mode = "result"` under `[build]`. Native programs support `bool`, `i32`
+and `()` functions, conditions and `while` loops. For a long-running native
+program, set `policy = "hosted"` under `[execution]`. Use
 `std::fs::File` with byte arrays or slices for [binary files](../spec/typed-preview.md#native-files).
 Declared tests use bounded pure functions and require a no-argument `fn main() -> i32`:
 zero passes and any other value fails. Checking and reference execution retain
@@ -56,8 +57,7 @@ their existing language scope.
 Use the exact letter case declared by each module. Child modules cannot pass
 through symbolic links or junctions. Network paths, other filesystems,
 multi-package dependencies, workspace projects and source bundles are unsupported.
-Process entry and process I/O, hosted native execution, native debug information
-and native object caching remain unavailable. See [Windows native programs](windows-native.md)
+See [Windows native programs](windows-native.md)
 for tool setup and the [module contract](../spec/typed-preview.md#bounded-typed-projects)
 for source limits and path rules.
 
@@ -289,8 +289,7 @@ To write timestamped JSON events, use the logging package. [Structured logging](
 Use `sleep_millis(100)` from `std::time` to pause the current thread for
 about 100 milliseconds. It returns true when the wait completes. Zero completes
 immediately. A negative duration or a failed wait returns false.
-On Windows, use the default result entry and bounded execution policy to
-build native programs that use these functions.
+On Windows, use the default result entry for native programs that use these functions.
 
 ## Drawing repeatable random numbers
 
