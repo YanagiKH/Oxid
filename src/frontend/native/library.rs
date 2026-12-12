@@ -2,7 +2,9 @@
 //! No runtime.c, executable adapter, object cache or source reopening is used.
 use super::*;
 use crate::frontend::{
-    native_library::{Linkage, Options, ScalarResult, Signature, CALLBACK_SYMBOL},
+    native_library::{
+        Delivery, Linkage, Options, ScalarResult, Signature, BATCH_SYMBOL, CALLBACK_SYMBOL,
+    },
     project::ProjectSources,
 };
 use serde::ser::{Serialize, SerializeSeq, SerializeStruct, Serializer};
@@ -27,8 +29,15 @@ const STATIC_LIBRARY: &str = if cfg!(windows) {
 };
 const HEADER: &str = "oxid_library.h";
 const IMPORT_LIBRARY: &str = "oxid_library.lib";
-const fn exports(result: ScalarResult, callback: bool) -> &'static str {
-    if callback {
+const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
+    if matches!(delivery, Delivery::Batch) {
+        return if cfg!(target_os = "macos") {
+            "_oxid_library_abi_version\n_oxid_library_batch_v1\n"
+        } else {
+            "{ global: oxid_library_abi_version; oxid_library_batch_v1; local: *; };\n"
+        };
+    }
+    if matches!(delivery, Delivery::Callback) {
         return if cfg!(target_os = "macos") {
             "_oxid_library_abi_version\n_oxid_library_visit_v1\n"
         } else {
@@ -277,7 +286,7 @@ impl Serialize for Metadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut row = serializer.serialize_struct(
             "ScalarLibrary",
-            17 + usize::from(self.options.callback)
+            17 + usize::from(self.options.delivery != Delivery::Output)
                 + usize::from(self.import_library_sha256.is_some())
                 + usize::from(self.options.linkage == Linkage::Static),
         )?;
@@ -287,7 +296,10 @@ impl Serialize for Metadata<'_> {
             row.serialize_field("linkage", "static")?;
         }
         row.serialize_field("export", &self.options.export)?;
-        if self.options.callback {
+        if self.options.delivery == Delivery::Batch {
+            row.serialize_field("symbol", BATCH_SYMBOL)?;
+            row.serialize_field("finish", "void(void*,int32_t,uint64_t)")?;
+        } else if self.options.delivery == Delivery::Callback {
             row.serialize_field("symbol", CALLBACK_SYMBOL)?;
             row.serialize_field("callback", "void(void*,int32_t)")?;
         } else {
@@ -514,7 +526,7 @@ pub(in crate::frontend) fn compile(
     if options.linkage == Linkage::Shared && !cfg!(windows) {
         fs::write(
             child(&workspace.0, "exports.map")?,
-            exports(signature.result, options.callback),
+            exports(signature.result, options.delivery),
         )
         .map_err(io)?;
     }
@@ -579,7 +591,9 @@ pub(in crate::frontend) fn compile(
             "/DEFAULTLIB:libcmt",
             "/DEFAULTLIB:libvcruntime",
             "/EXPORT:oxid_library_abi_version",
-            if options.callback {
+            if options.delivery == Delivery::Batch {
+                "/EXPORT:oxid_library_batch_v1"
+            } else if options.delivery == Delivery::Callback {
                 "/EXPORT:oxid_library_visit_v1"
             } else {
                 match signature.result {
