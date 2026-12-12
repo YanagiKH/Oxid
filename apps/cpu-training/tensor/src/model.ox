@@ -40,8 +40,8 @@ pub fn parameter_elements(model: &Model) -> i32 {
 
 fn copy_parameter(source: &Tensor, target: &mut Tensor, start: i32) -> () {
     for index in 0..source.rows * source.columns {
-        let value = crate::codec::load(&*source.data, index);
-        crate::codec::store(&mut *target.data, start + index, value);
+        let value = source.data[index];
+        target.data[start + index] = value;
     }
     return;
 }
@@ -68,8 +68,8 @@ pub fn parameters(model: &Model) -> TensorResult<Tensor>{
 
 fn restore_parameter(source: &Tensor, target: &mut Tensor, start: i32) -> () {
     for index in 0..target.rows * target.columns {
-        let value = crate::codec::load(&*source.data, start + index);
-        crate::codec::store(&mut *target.data, index, value);
+        let value = source.data[start + index];
+        target.data[index] = value;
     }
     return;
 }
@@ -89,7 +89,7 @@ pub fn set_parameters(model: &mut Model, source: &Tensor) -> TensorResult<()>{
     let elements = parameter_elements(&*model);
     if elements < 0 || !crate::valid(&*source) { return TensorResult::<()>:: Err(Error::InvalidStorage); }
     if source.rows != 1 || source.columns != elements { return TensorResult::<()>:: Err(Error::ShapeMismatch); }
-    for index in 0..elements { if !finite(crate::codec::load(&*source.data, index)) { return TensorResult::<()>:: Err(Error::NonFinite); } }
+    for index in 0..elements { if !finite(source.data[index]) { return TensorResult::<()>:: Err(Error::NonFinite); } }
     commit_parameters(&mut *model, &*source);
     return TensorResult::Ok(());
 }
@@ -99,7 +99,7 @@ fn copy_gradient(graph: &Graph, variable: &Variable, rows: i32, columns: i32, ou
         for column in 0..columns {
             let read = crate::graph::gradient_at(&*graph, &*variable, row, column);
             match read {
-                TensorResult::Ok(value) => { crate::codec::store(&mut *output.data, start + row * columns + column, value); },
+                TensorResult::Ok(value) => { output.data[start + row * columns + column] = value; },
                 TensorResult::Err(error) => { return TensorResult::<()>:: Err(error); }
             }
         }
@@ -221,12 +221,12 @@ fn root(number: f64) -> f64 {
     return number.sqrt();
 }
 
-fn initialize_values(bytes: &mut [u8], state: &mut Random, fan_in: i32) -> () {
+fn initialize_values(values: &mut [f64], state: &mut Random, fan_in: i32) -> () {
     let scale = root(6.0 / fan_in.to_f64());
-    for element in 0..bytes.len() / 8 {
+    for element in 0..values.len() {
         let draw = next_random(&mut *state) >> 8;
         let number = (draw.to_f64() / 16777216.0 * 2.0 - 1.0) * scale;
-        crate::codec::store(&mut *bytes, element, number);
+        values[element] = number;
     }
     return;
 }
@@ -251,18 +251,33 @@ pub fn initialize(inputs: i32, hidden: i32, outputs: i32, seed: u32) -> TensorRe
     return TensorResult::Ok(Model { weights1: weights1, bias1: bias1, weights2: weights2, bias2: bias2, rng: state.state, updates: 0u64 });
 }
 
-fn dense(input: &Tensor, weights: &Tensor, bias: &Tensor) -> TensorResult<Tensor>{
-    let product = crate::matmul(&*input, &*weights);
-    match product {
+fn dense_into(inputs: &[f64], weights: &[f64], bias: &[f64], output: &mut [f64], rows: i32, inner: i32, columns: i32, rectify: bool) -> () {
+    for row in 0..rows {
+        for column in 0..columns {
+            let mut sum = 0.0;
+            for index in 0..inner {
+                sum = sum + inputs[row * inner + index] * weights[index * columns + column];
+            }
+            let mut value = sum + bias[column];
+            if rectify && value < 0.0 { value = 0.0; }
+            output[row * columns + column] = value;
+        }
+    }
+    return;
+}
+
+fn dense(input: &Tensor, weights: &Tensor, bias: &Tensor, rectify: bool) -> TensorResult<Tensor>{
+    if !crate::valid(&*input) || !crate::valid(&*weights) || !crate::valid(&*bias) {
+        return TensorResult::<Tensor>::Err(Error::InvalidStorage);
+    }
+    if input.columns != weights.rows || bias.rows != 1 || bias.columns != weights.columns {
+        return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
+    }
+    let made = crate::filled(input.rows, weights.columns, 0.0);
+    match made {
         TensorResult::Ok(tensor) => {
             let mut output = tensor;
-            if !crate::valid(&*bias) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
-            if bias.rows != 1 || bias.columns != output.columns {
-                return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
-            }
-            let columns = output.columns;
-            let elements = output.rows * columns;
-            crate::add_rows_into(&mut output.data, &*bias.data, elements, columns);
+            dense_into(&*input.data, &*weights.data, &*bias.data, &mut output.data, input.rows, input.columns, weights.columns, rectify);
             return TensorResult::Ok(output);
         },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
@@ -270,14 +285,9 @@ fn dense(input: &Tensor, weights: &Tensor, bias: &Tensor) -> TensorResult<Tensor
 }
 
 pub fn predict(model: &Model, input: &Tensor) -> TensorResult<Tensor>{
-    let first = dense(&*input, &*model.weights1, &*model.bias1);
+    let first = dense(&*input, &*model.weights1, &*model.bias1, true);
     match first {
-        TensorResult::Ok(tensor) => {
-            let mut hidden = tensor;
-            let elements = hidden.rows * hidden.columns;
-            crate::relu_into(&mut hidden.data, elements);
-            return dense(&hidden, &*model.weights2, &*model.bias2);
-        },
+        TensorResult::Ok(hidden) => { return dense(&hidden, &*model.weights2, &*model.bias2, false); },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
     }
 }

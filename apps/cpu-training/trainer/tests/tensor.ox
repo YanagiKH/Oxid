@@ -618,7 +618,59 @@ fn graph_payloads() -> i32 {
     }
 }
 
+fn check_strided(result: TensorResult<Tensor>, expected: &[f64]) -> bool {
+    match result {
+        TensorResult::Ok(matrix) => { return same_values(&matrix, &*expected); },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn rejected_stride(result: TensorResult<Tensor>) -> bool {
+    match result {
+        TensorResult::Ok(matrix) => { return false; },
+        TensorResult::Err(error) => { return true; },
+    }
+}
+
+fn strided_inputs() -> i32 {
+    let source = [99.0, 1.0, 2.0, 3.0, 99.0, 4.0, 5.0, 6.0];
+    let reversed = [6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
+    let backward = crate::tensor::from_strided_slice(2, 3, &source, 7, -4, -1);
+    if !check_strided(backward, &reversed) { return 172; }
+    let transposed = [4.0, 1.0, 5.0, 2.0, 6.0, 3.0];
+    let rotated = crate::tensor::from_strided_slice(3, 2, &source, 5, 1, -4);
+    if !check_strided(rotated, &transposed) { return 173; }
+    let repeated = [2.0, 2.0, 2.0, 2.0];
+    let same = crate::tensor::from_strided_slice(2, 2, &source, 2, 0, 0);
+    if !check_strided(same, &repeated) { return 174; }
+    // The two single-axis corners fit. Their combination does not.
+    if !rejected_stride(crate::tensor::from_strided_slice(2, 2, &source, 1, 4, 3)) { return 175; }
+    if !rejected_stride(crate::tensor::from_strided_slice(2, 2, &source, 6, -4, -3)) { return 176; }
+    if !rejected_stride(crate::tensor::from_strided_slice(3, 1, &source, 1, 2147483647, 0)) { return 177; }
+    if !rejected_stride(crate::tensor::from_strided_slice(1, 3, &source, 1, 0, -2147483647)) { return 178; }
+    if !rejected_stride(crate::tensor::from_strided_slice(1, 1, &source, 8, 0, 0)) { return 179; }
+    if !rejected_stride(crate::tensor::from_strided_slice(0, 1, &source, -1, 0, 0)) { return 180; }
+    if !rejected_stride(crate::tensor::from_strided_slice(2147483647, 2, &source, 0, 0, 0)) { return 181; }
+    let empty = crate::tensor::from_strided_slice(2147483647, 0, &source, 8, -1, 1);
+    match empty {
+        TensorResult::Ok(matrix) => {
+            if crate::tensor::row_count(&matrix) != 2147483647 || crate::tensor::column_count(&matrix) != 0 { return 182; }
+        },
+        TensorResult::Err(error) => { return 183; },
+    }
+    let bits = 9223372036854775808u64;
+    let filled = crate::tensor::filled(1, 2, f64::from_bits(bits));
+    match filled {
+        TensorResult::Ok(matrix) => {
+            if !graph_value_bits(&matrix, 0, bits) || !graph_value_bits(&matrix, 1, bits) { return 184; }
+        },
+        TensorResult::Err(error) => { return 185; },
+    }
+    return 0;
+}
+
 fn main() -> i32 {
+    let strided = strided_inputs(); if strided != 0 { return strided; }
     let first = matrices(); if first != 0 { return first; }
     let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
     let expanded = broadcasts(); if expanded != 0 { return expanded; }

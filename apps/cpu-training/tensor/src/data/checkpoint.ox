@@ -11,11 +11,6 @@ fn elements(rows: i32, features: i32, targets: i32) -> i32 {
     return first + rows * targets;
 }
 
-fn copy(target: &mut [u8], start: i32, source: &[u8]) -> () {
-    for index in 0..source.len() { target[start + index] = source[index]; }
-    return;
-}
-
 pub fn encode(data: &Dataset) -> TensorResult<ByteBuf>{
     let rows = data.inputs.rows;
     let features = data.inputs.columns;
@@ -27,14 +22,14 @@ pub fn encode(data: &Dataset) -> TensorResult<ByteBuf>{
         TensorResult::Ok(bytes) => {
             let mut output = bytes;
             let magic = b"OXDS0001";
-            copy(&mut output, 0, &magic);
+            crate::codec::write_magic(&mut output, &magic);
             crate::codec::put32(&mut output, 8, rows.to_u32_checked());
             crate::codec::put32(&mut output, 12, features.to_u32_checked());
             crate::codec::put32(&mut output, 16, targets.to_u32_checked());
             let payload = count * 8;
             crate::codec::put64(&mut output, 24, payload.to_u64_checked());
-            copy(&mut output, 32, &*data.inputs.data);
-            copy(&mut output, 32 + rows * features * 8, &*data.targets.data);
+            crate::codec::encode_values(&mut output, 32, &*data.inputs.data);
+            crate::codec::encode_values(&mut output, 32 + rows * features * 8, &*data.targets.data);
             let end = 32 + count * 8;
             let crc = crate::codec::checksum(&output, end);
             crate::codec::put32(&mut output, end, crc);
@@ -82,8 +77,8 @@ pub fn decode(bytes: &[u8]) -> TensorResult<Dataset>{
             match other {
                 TensorResult::Ok(target_values) => {
                     let mut target = target_values;
-                    copy(&mut input.data, 0, &*bytes[32..32 + rows * features * 8]);
-                    copy(&mut target.data, 0, &*bytes[32 + rows * features * 8..bytes.len() - 4]);
+                    crate::codec::decode_values(&*bytes, 32, &mut input.data);
+                    crate::codec::decode_values(&*bytes, 32 + rows * features * 8, &mut target.data);
                     return TensorResult::Ok(Dataset { inputs: input, targets: target });
                 },
                 TensorResult::Err(error) => { return TensorResult::<Dataset>:: Err(error); }

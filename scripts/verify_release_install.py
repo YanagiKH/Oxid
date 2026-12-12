@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zipfile
 
 from check_release_gates import TAG_PATTERN, load_package_version
 from package_release import PACKAGE_FILES
@@ -49,6 +52,28 @@ def clean_environment() -> dict[str, str]:
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def archived_executable_digest(archive: Path) -> str:
+    """Identify the single compiler at the archive root without extracting it."""
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as package:
+            matches = [item for item in package.infolist() if item.filename == "oxid.exe"]
+            if len(matches) != 1 or stat.S_IFMT(matches[0].external_attr >> 16) not in (0, stat.S_IFREG):
+                raise ValueError("expected one root oxid.exe in the Windows archive")
+            with package.open(matches[0]) as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+    with tarfile.open(archive, "r:gz") as package:
+        matches = [item for item in package if item.name == "oxid"]
+        if len(matches) != 1 or not matches[0].isfile():
+            raise ValueError("expected one regular root oxid in the Unix archive")
+        with package.extractfile(matches[0]) as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_installed_binary(executable: Path, expected: str) -> None:
+    if executable.is_symlink() or not executable.is_file() or digest(executable) != expected:
+        raise ValueError("installed compiler differs from the release archive")
 
 
 def check_version(oxid: str, version: str, work: Path, env: dict[str, str]) -> None:
@@ -137,11 +162,36 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
         def install_environment(source: Path) -> dict[str, str]:
             return dict(env, OXID_ARCHIVE=str(source), OXID_INSTALL_DIR=str(install_dir))
 
+        def reject_damaged_archive(installed_digest: str) -> None:
+            corrupt = work / "corrupt" / archive.name
+            corrupt.parent.mkdir()
+            shutil.copyfile(archive, corrupt)
+            with corrupt.open("r+b") as stream:
+                first = stream.read(1)
+                if not first:
+                    raise ValueError("cannot verify failure recovery with an empty archive")
+                stream.seek(0)
+                stream.write(bytes([first[0] ^ 1]))
+            shutil.copyfile(Path(str(archive) + ".sha256"), Path(str(corrupt) + ".sha256"))
+            refused = subprocess.run(installer, cwd=work, env=install_environment(corrupt),
+                                     capture_output=True, timeout=90)
+            if refused.returncode == 0 or b"Checksum verification failed." not in (
+                refused.stdout + refused.stderr
+            ):
+                raise ValueError("installer did not reject the corrupted upgrade checksum")
+            check_installed_binary(executable, installed_digest)
+
+        candidate_digest = archived_executable_digest(archive)
+        user_file = install_dir / "local-config.toml"
+        user_config = b'profile = "personal"\n'
+        user_digest = hashlib.sha256(user_config).hexdigest()
         if previous:
             previous_archive, previous_version = previous
+            old_binary = archived_executable_digest(previous_archive)
             run(installer, work, install_environment(previous_archive))
+            check_installed_binary(executable, old_binary)
+            user_file.write_bytes(user_config)
             check_version(oxid, previous_version, work, env)
-            old_binary = digest(executable)
 
             run([oxid, "new", "existing"], work, env)
             project = work / "existing"
@@ -166,54 +216,49 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
             run([oxid, "compile", "src/main.ox", "-o", str(artifact)], project, env)
             data = project / "local-data.bin"
             data.write_bytes(b"saved data\x00\xff")
-            user_file = install_dir / "local-config.toml"
-            user_file.write_text('profile = "personal"\n', encoding="utf-8")
             protected.extend([artifact, data, user_file])
             expected = {path: digest(path) for path in protected}
             check_legacy_project(oxid, project, artifact, expected, env)
 
-            corrupt = work / "corrupt" / archive.name
-            corrupt.parent.mkdir()
-            shutil.copyfile(archive, corrupt)
-            with corrupt.open("r+b") as stream:
-                first = stream.read(1)
-                if not first:
-                    raise ValueError("cannot verify failure recovery with an empty archive")
-                stream.seek(0)
-                stream.write(bytes([first[0] ^ 1]))
-            shutil.copyfile(Path(str(archive) + ".sha256"), Path(str(corrupt) + ".sha256"))
-            refused = subprocess.run(installer, cwd=work, env=install_environment(corrupt),
-                                     capture_output=True, timeout=90)
-            if refused.returncode == 0 or b"Checksum verification failed." not in (
-                refused.stdout + refused.stderr
-            ):
-                raise ValueError("installer did not reject the corrupted upgrade checksum")
-            if digest(executable) != old_binary:
-                raise ValueError("failed upgrade changed the installed compiler")
+            reject_damaged_archive(old_binary)
             check_legacy_project(oxid, project, artifact, expected, env)
 
         run(installer, work, install_environment(archive))
+        check_installed_binary(executable, candidate_digest)
+        if not previous:
+            user_file.write_bytes(user_config)
+        check_files({user_file: user_digest})
         check_version(oxid, version, work, env)
         typed, typed_files = prepare_typed_project(oxid, work, env)
+        typed_files[user_file] = user_digest
         check_typed_project(oxid, typed, typed_files, env)
         if previous:
             check_legacy_project(oxid, project, artifact, expected, env)
             run(installer, work, install_environment(previous_archive))
+            check_installed_binary(executable, old_binary)
             check_version(oxid, previous_version, work, env)
-            if digest(executable) != old_binary:
-                raise ValueError("rollback did not restore the previous compiler")
             check_legacy_project(oxid, project, artifact, expected, env)
             check_files(typed_files)
-
-            run(installer, work, install_environment(archive))
-            check_version(oxid, version, work, env)
-            check_legacy_project(oxid, project, artifact, expected, env)
+        else:
+            # A new platform has no prior binary, but must still preserve a
+            # working installation and project after a failed replacement.
+            reject_damaged_archive(candidate_digest)
             check_typed_project(oxid, typed, typed_files, env)
+
+        run(installer, work, install_environment(archive))
+        check_installed_binary(executable, candidate_digest)
+        check_version(oxid, version, work, env)
+        if previous:
+            check_legacy_project(oxid, project, artifact, expected, env)
+        check_typed_project(oxid, typed, typed_files, env)
 
     print(f"Installed and ran Oxid {version} from {archive.name}")
     if previous:
         print(f"Verified {previous[1]} to {version}, rejected a corrupted upgrade, rolled back "
               "and reinstalled with the projects, lockfiles, program and saved data intact.")
+    else:
+        print("Rejected a damaged replacement and reinstalled the same compiler with the "
+              "project, lockfile and local configuration intact.")
 
 
 def host_asset() -> str:
@@ -322,7 +367,7 @@ def main() -> int:
             verify_archive(args.archive.resolve(strict=True), previous, args.published_previous)
         else:
             verify_binary(args.binary.resolve(strict=True), previous, args.published_previous)
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile, EOFError, subprocess.TimeoutExpired) as error:
         print(f"Release installation failed: {error}", file=sys.stderr)
         return 1
     return 0
