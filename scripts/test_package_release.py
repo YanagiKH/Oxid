@@ -115,6 +115,7 @@ elif fault.startswith("publish-"):
 else:
     raise SystemExit(f"unknown fault: {fault}")
 
+sys.path.insert(0, str(pathlib.Path(script).parent))
 spec = importlib.util.spec_from_file_location("package_release_under_test", script)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -123,8 +124,8 @@ raise SystemExit(module.main())
 """
 
 FORMATS = (
-    ("oxid-build", "oxid-linux-x86_64.tar.gz"),
-    ("oxid-build.exe", "oxid-windows-x86_64.zip"),
+    ("oxid-build", "test-unix.tar.gz"),
+    ("oxid-build.exe", "test-windows.zip"),
 )
 PREPARE_FAULTS = ("compress", "compress-first", "digest-read", "checksum-write")
 
@@ -256,11 +257,27 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertNotIn(b"\r", body, checksum_bytes)
         self.assertIn(digest, result.stdout)
 
+    def test_official_names_reject_unidentified_executables_without_replacement(self):
+        for binary_name, asset in (("oxid", "oxid-linux-x86_64.tar.gz"),
+                                   ("oxid", "oxid-macos-aarch64.tar.gz"),
+                                   ("oxid.exe", "oxid-windows-x86_64.zip")):
+            with self.subTest(asset=asset):
+                self.make_workspace()
+                dist = self.root / "dist"
+                dist.mkdir()
+                (dist / asset).write_bytes(b"previous")
+                (dist / (asset + ".sha256")).write_bytes(b"previous checksum")
+                result = self.run_script(self.fake_binary(binary_name), asset)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("failed to package", result.stderr)
+                self.assertEqual((dist / asset).read_bytes(), b"previous")
+                self.assertEqual((dist / (asset + ".sha256")).read_bytes(), b"previous checksum")
+
     def test_tar_gz_package(self):
-        self.check_success("oxid-build", "oxid-linux-x86_64.tar.gz", "oxid", self.read_tar_gz)
+        self.check_success("oxid-build", "test-unix.tar.gz", "oxid", self.read_tar_gz)
 
     def test_zip_package(self):
-        self.check_success("oxid-build.exe", "oxid-windows-x86_64.zip", "oxid.exe", self.read_zip)
+        self.check_success("oxid-build.exe", "test-windows.zip", "oxid.exe", self.read_zip)
 
     def test_staged_binary_name_follows_suffix_not_format(self):
         cases = (
@@ -487,7 +504,7 @@ class PackageReleaseTests(unittest.TestCase):
             with self.subTest(target=which):
                 self.make_workspace()
                 binary = self.fake_binary("oxid-build")
-                asset_name = "oxid-linux-x86_64.tar.gz"
+                asset_name = "test-unix.tar.gz"
                 dist = self.root / "dist"
                 dist.mkdir()
                 target = dist / (asset_name if which == "archive" else f"{asset_name}.sha256")
@@ -516,7 +533,7 @@ class PackageReleaseTests(unittest.TestCase):
             with self.subTest(target=which):
                 self.make_workspace()
                 binary = self.fake_binary("oxid-build")
-                asset_name = "oxid-linux-x86_64.tar.gz"
+                asset_name = "test-unix.tar.gz"
                 dist = self.root / "dist"
                 dist.mkdir()
                 target = dist / (asset_name if which == "archive" else f"{asset_name}.sha256")

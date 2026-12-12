@@ -297,6 +297,34 @@ class PythonNativePackageContracts(unittest.TestCase):
             with self.subTest(field=key, value=value), self.assertRaises(backend.BuildError):
                 backend.validate_bundle(folder, config, compiler, sources)
 
+    def test_batch_setting_requires_boolean(self):
+        for value in (1, 0, "yes", []):
+            self.write_config(tool=dict(self.tool, batch=value))
+            self.deny_project()
+        for value in (True, False):
+            self.write_config(tool=dict(self.tool, batch=value))
+            self.assertIs(backend.load_project(self.root)["batch"], value)
+
+    def test_batch_requires_matching_header_callback_and_symbol(self):
+        folder, config, compiler, sources, data = self.denial_bundle()
+        config['batch'] = True
+        with self.assertRaises(backend.BuildError):
+            backend.validate_bundle(folder, config, compiler, sources)
+        metadata = folder / 'metadata.json'
+        data.update(symbol='oxid_library_batch_v1', finish='void(void*,int32_t,uint64_t)')
+        metadata.write_text(json.dumps(data))
+        with self.assertRaisesRegex(backend.BuildError, 'header does not match'):
+            backend.validate_bundle(folder, config, compiler, sources)
+        header = backend.native_header(3, batch=True)
+        (folder / 'oxid_library.h').write_bytes(header)
+        data['header_sha256'] = hashlib.sha256(header).hexdigest()
+        metadata.write_text(json.dumps(data))
+        self.assertEqual(backend.validate_bundle(folder, config, compiler, sources)['data'], data)
+        for field, value in (('finish', 'void(void*)'), ('symbol', 'oxid_library_call_v1')):
+            metadata.write_text(json.dumps({**data, field: value}))
+            with self.assertRaises(backend.BuildError):
+                backend.validate_bundle(folder, config, compiler, sources)
+
     def test_native_bool_requires_its_own_symbol_and_exact_header(self):
         folder, config, compiler, sources, data = self.denial_bundle()
         data.update(result='bool', symbol='oxid_library_call_bool_v1')
