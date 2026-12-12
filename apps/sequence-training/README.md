@@ -18,6 +18,16 @@ Continue from the saved weights for another 1,500 updates.
 
 The program prints the mean squared error after training. With 2,000 updates, expect about 0.0000009. Each command needs a new output path. Keep the previous file until the new command succeeds.
 
+## Try new readings
+
+Pass four whole numbers from 0 to 100, oldest first. The model estimates both averages on the same scale without changing the checkpoint.
+
+```sh
+.oxid/bin/sequence-training predict second.rnn 10 90 50 30
+```
+
+The fast average should be about 36.2 and the slow average about 30.7.
+
 ## How it learns
 
 Each batch contains all 16 four-bit sequences. The model starts with two zero hidden values per sequence. At each step it combines the observation and a bias with the previous hidden state, then applies ReLU. A linear layer maps the final state to the two averages.

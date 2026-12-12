@@ -1,4 +1,5 @@
 use crate::tensor::Tensor;
+use crate::tensor::Error;
 use crate::tensor::TensorResult;
 use crate::tensor::graph::Graph;
 use crate::tensor::graph::Variable;
@@ -12,7 +13,15 @@ pub fn initial() -> TensorResult<Tensor> {
 }
 
 // One row per sequence. The second feature supplies a constant bias.
-fn observations(graph: &mut Graph, time: i32) -> TensorResult<Variable> {
+fn observations(graph: &mut Graph, time: i32, series: &[f64]) -> TensorResult<Variable> {
+    if series.len() == 4 {
+        let features = [series[time], 1.0];
+        let single = crate::tensor::from_slice(1, 2, &features);
+        match single {
+            TensorResult::Ok(data) => { return input(&mut *graph, &data); },
+            TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+        }
+    }
     let mut rows = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0,
                     0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0,
                     0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0,
@@ -72,10 +81,10 @@ fn cell(graph: &mut Graph, x: &Variable, previous: &Variable, encoder: &Variable
     }
 }
 
-fn unroll(graph: &mut Graph, encoder: &Variable, recurrent: &Variable, decoder: &Variable, start: Variable) -> TensorResult<Variable> {
+fn unroll(graph: &mut Graph, encoder: &Variable, recurrent: &Variable, decoder: &Variable, start: Variable, series: &[f64]) -> TensorResult<Variable> {
     let mut state = start;
     for time in 0..4 {
-        let sample = observations(&mut *graph, time);
+        let sample = observations(&mut *graph, time, &*series);
         match sample {
             TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
             TensorResult::Ok(x) => {
@@ -90,8 +99,8 @@ fn unroll(graph: &mut Graph, encoder: &Variable, recurrent: &Variable, decoder: 
     return matmul(&mut *graph, &state, &*decoder);
 }
 
-fn zero_state(graph: &mut Graph) -> TensorResult<Variable> {
-    let made = crate::tensor::filled(16, 2, 0.0);
+fn zero_state(graph: &mut Graph, rows: i32) -> TensorResult<Variable> {
+    let made = crate::tensor::filled(rows, 2, 0.0);
     match made {
         TensorResult::Ok(zeros) => { return input(&mut *graph, &zeros); },
         TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
@@ -99,7 +108,9 @@ fn zero_state(graph: &mut Graph) -> TensorResult<Variable> {
 }
 
 // All four time steps share the same two parameter slices.
-fn predict(graph: &mut Graph, weights: &Variable) -> TensorResult<Variable> {
+fn predict(graph: &mut Graph, weights: &Variable, series: &[f64]) -> TensorResult<Variable> {
+    let mut rows = 16;
+    if series.len() == 4 { rows = 1; }
     let first = slice_rows(&mut *graph, &*weights, 0, 2);
     match first {
         TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
@@ -112,10 +123,10 @@ fn predict(graph: &mut Graph, weights: &Variable) -> TensorResult<Variable> {
                     match last {
                         TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
                         TensorResult::Ok(decoder) => {
-                            let initial_state = zero_state(&mut *graph);
+                            let initial_state = zero_state(&mut *graph, rows);
                             match initial_state {
                                 TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
-                                TensorResult::Ok(start) => { return unroll(&mut *graph, &encoder, &recurrent, &decoder, start); },
+                                TensorResult::Ok(start) => { return unroll(&mut *graph, &encoder, &recurrent, &decoder, start, &*series); },
                             }
                         },
                     }
@@ -126,7 +137,8 @@ fn predict(graph: &mut Graph, weights: &Variable) -> TensorResult<Variable> {
 }
 
 fn objective(graph: &mut Graph, parameters: &Variable) -> TensorResult<Variable> {
-    let calculated = predict(&mut *graph, &*parameters);
+    let batch: [f64; 0] = [];
+    let calculated = predict(&mut *graph, &*parameters, &batch);
     match calculated {
         TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
         TensorResult::Ok(prediction) => {
@@ -168,4 +180,20 @@ pub fn train(weights: &mut Tensor, steps: i32) -> TensorResult<f64> {
         match updated { TensorResult::Ok(number) => {}, TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); } }
     }
     return step(&mut *weights, false);
+}
+
+pub fn estimate(weights: &Tensor, series: &[f64]) -> TensorResult<Tensor> {
+    if series.len() != 4 { return TensorResult::<Tensor>::Err(Error::ShapeMismatch); }
+    let mut graph = crate::tensor::graph::create();
+    let loaded = input(&mut graph, &*weights);
+    match loaded {
+        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+        TensorResult::Ok(parameters) => {
+            let calculated = predict(&mut graph, &parameters, &*series);
+            match calculated {
+                TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
+                TensorResult::Ok(variable) => { return crate::tensor::graph::values(&graph, &variable); },
+            }
+        },
+    }
 }
