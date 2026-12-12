@@ -117,7 +117,7 @@ oxid test
 [ネイティブプロジェクト](docs/TYPED_PROJECTS.md)は `oxid new hello --edition typed-preview` で作成し、`hello` ディレクトリに移動します。
 `oxid check`、`oxid run`、`oxid test` でプロジェクトをチェック、実行、テストできます。
 `oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。
-実行ファイルは `.oxid/bin` に生成されます。ビルドには LLVM 19.1.7 とシステムの開発ツールが必要です。
+`oxid profile .oxid/bin/hello` で実行時間と最大メモリ使用量を確認できます。ネイティブビルドには LLVM 19.1.7 とシステムの開発ツールが必要です。
 インストールや以前のバージョンに戻す手順は[オフラインガイド](docs/OFFLINE.md)をご覧ください。
 
 安定版 Rust と C/C++ コンパイラが必要です。以下は Unix 系シェルで実行します。
@@ -147,9 +147,9 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [ファイル処理ワーカー](apps/file-worker/README.md)でキュー、再試行、キャンセルを試せます。
 
-C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--batch` で複数行をまとめて処理し、コールバックでバッファを解放できます。
+C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。
 
-[Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、1 回の呼び出しで結果をリストとして取得できます。
+[Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。
 
 [CPU テンソル](apps/cpu-training/README.md)でニューラルネットワークを学習し、モデルを保存できます。
 

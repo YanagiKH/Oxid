@@ -117,7 +117,7 @@ Run only trusted programs and review dependencies. Generated C/C++ process adapt
 For a [native project](docs/TYPED_PROJECTS.md), run `oxid new hello --edition typed-preview` and enter the `hello` directory.
 Use `oxid check`, `oxid run` and `oxid test` to check, run and test the project.
 Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs.
-Find the executable in `.oxid/bin`. Native builds require LLVM 19.1.7 and the system development tools.
+Use `oxid profile .oxid/bin/hello` to measure runtime and peak memory. Native builds require LLVM 19.1.7 and system development tools.
 See the [offline guide](docs/OFFLINE.md) for installation and rollback.
 
 Requires stable Rust and a C/C++ compiler. Run these commands in a Unix-like shell:
@@ -147,9 +147,9 @@ Read an object's fields with the [JSON library](packages/json/README.md).
 
 Use the [file worker](apps/file-worker/README.md) to try job queues, retries and cancellation.
 
-Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Use `--batch` to process several rows and release the buffers in a callback.
+Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once.
 
-Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to calculate a list of results in one call.
+Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array.
 
 Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model for later use.
 

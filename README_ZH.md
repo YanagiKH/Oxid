@@ -117,7 +117,7 @@ oxid test
 建立[原生專案](docs/TYPED_PROJECTS.md)時，執行 `oxid new hello --edition typed-preview`，再進入 `hello` 目錄。
 依序執行 `oxid check`、`oxid run`、`oxid test` 來檢查、執行與測試專案。
 用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。
-原生執行檔位於 `.oxid/bin`。建置時需要 LLVM 19.1.7 和系統開發工具。
+執行 `oxid profile .oxid/bin/hello` 可查看執行時間和記憶體用量峰值。建置原生程式需要 LLVM 19.1.7 和系統開發工具。
 離線安裝與回退方式請看[離線指南](docs/OFFLINE.md)。
 
 需要穩定版 Rust 與 C/C++ 編譯器。以下指令適用於 Unix 類 shell：
@@ -147,9 +147,9 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 用[檔案工作程序](apps/file-worker/README.md) 試用工作佇列、重試和取消功能。
 
-從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。用 `--batch` 一次處理多筆資料，並在回呼函式中釋放緩衝區。
+從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。
 
-建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能直接匯入 Oxid 函式。設定 `batch = true` 可一次算出整份清單的結果。
+建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。
 
 用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路，儲存模型供下次使用。
 
