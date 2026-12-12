@@ -47,7 +47,7 @@
         "A concurrent HTTPS/database service with load, timeout, cancellation, restart, connection exhaustion and graceful-shutdown acceptance results."
       ],
       "remaining": [
-        "Typed native programs support binary files, process control and time. Threads, asynchronous I/O, cancellation and the concurrent HTTPS and database acceptance project remain incomplete."
+        "Typed native programs support binary files, nonblocking exclusive file locks, process control and time. Threads, asynchronous I/O, cancellation and the concurrent HTTPS and database acceptance project remain incomplete."
       ]
     },
     {
@@ -70,7 +70,7 @@
         "LSP, formatter, test runner, debugger integration, versioned documentation and profiling support the same ordinary project workflow."
       ],
       "remaining": [
-        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and monomorphic record-field completion use unsaved editor buffers. GDB inspection includes flat numeric Copy records. Definitions for typed record reads and assignments link to the original field declarations. General receiver completion, navigation for other member uses, general aggregate debugging, publication of versioned language documentation and profiling remain incomplete. Projects can generate separate API pages for each package version."
+        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and monomorphic record-field completion use unsaved editor buffers. GDB inspection includes flat numeric Copy records. Definitions for typed record reads and assignments link to the original field declarations. General receiver completion, navigation for other member uses, general aggregate debugging, publication of versioned language documentation and function-level profiling remain incomplete. The process profiler reports elapsed time, CPU time and peak resident memory. Projects can generate separate API pages for each package version."
       ]
     },
     {
@@ -82,7 +82,7 @@
         "Migration tooling explicitly reports unsupported features, and Python native extensions support standard packaging."
       ],
       "remaining": [
-        "Scalar libraries support C, Rust and Python callers, returning errors and synchronous result callbacks with borrowed host contexts. An experimental PEP 517 backend builds and installs real CPython extension wheels and source distributions. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration tooling remain incomplete."
+        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks and caller-owned batches. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration tooling remain incomplete."
       ]
     },
     {
