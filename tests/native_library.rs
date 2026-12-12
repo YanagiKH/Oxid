@@ -284,6 +284,7 @@ fn verify_callback_clients(
                 .env("OXID_LLVM_BIN", llvm)
                 .args([
                     "--callback",
+                    "--rust",
                     "--profile",
                     profile,
                     "--fuel",
@@ -328,6 +329,7 @@ fn verify_callback_clients(
                 .env("OXID_LLVM_BIN", llvm)
                 .args([
                     "--batch",
+                    "--rust",
                     "--profile",
                     profile,
                     "--fuel",
@@ -344,6 +346,136 @@ fn verify_callback_clients(
         let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
         assert!(header.contains("int32_t oxid_library_batch_v1("));
         assert!(!header.contains("oxid_library_call"));
+    }
+    for (directory, export, kind) in [
+        ("direct", "crate::ratio", "static"),
+        ("direct_bool", "crate::positive", "shared"),
+        ("constant", "crate::answer", "static"),
+    ] {
+        successful(
+            fixture
+                .command(export, directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args(["--rust", "--kind", kind]),
+        );
+    }
+    let rpath = if cfg!(target_os = "macos") {
+        "-Wl,-rpath,@loader_path"
+    } else {
+        "-Wl,-rpath,$ORIGIN"
+    };
+    for (directory, checks) in [
+        (
+            "direct",
+            r#"
+            assert_eq!(lib.call([7,2]), Ok(3));
+            assert_eq!(lib.call([i32::MIN,-1]), Err(1));
+            assert_eq!(lib.call([7,0]), Err(2));
+        "#,
+        ),
+        (
+            "direct_bool",
+            r#"
+            assert_eq!(lib.call([7,2]), Ok(true));
+            assert_eq!(lib.call([-7,2]), Ok(false));
+            assert_eq!(lib.call([7,0]), Err(2));
+        "#,
+        ),
+        ("constant", "assert_eq!(lib.call([]), Ok(42));"),
+        (
+            "shared",
+            r#"
+            let mut seen = Vec::new();
+            lib.visit([6,2], |value| {
+                lib.visit([value,1], |x| seen.push(x)).unwrap();
+            }).unwrap();
+            assert_eq!(seen, [3]);
+            let weak;
+            let owned = std::rc::Rc::new(1);
+            weak = std::rc::Rc::downgrade(&owned);
+            assert_eq!(lib.visit([8,0], move |_| { drop(owned); panic!() }), Err(2));
+            assert!(weak.upgrade().is_none());
+            let panic = std::panic::catch_unwind(|| lib.visit([8,1], |_| panic!("inside Rust")));
+            assert_eq!(panic.unwrap_err().downcast_ref::<&str>(), Some(&"inside Rust"));
+            lib.visit([6,2], |x| assert_eq!(x, 3)).unwrap();
+        "#,
+        ),
+        (
+            "predicate",
+            "lib.visit([-7,2], |value: bool| assert!(!value)).unwrap();",
+        ),
+        (
+            "exhausted",
+            "assert_eq!(lib.visit([2,1], |_| panic!()), Err(3));",
+        ),
+        (
+            "empty_args",
+            r#"
+            let mut out = [0;3];
+            lib.batch(&[[],[],[]], &mut out).unwrap();
+            assert_eq!(out, [42;3]);
+        "#,
+        ),
+        (
+            "flags",
+            r#"
+            let mut out = [0;2];
+            lib.batch(&[[6,2],[-6,2]], &mut out).unwrap();
+            assert_eq!(out, [1,0]);
+        "#,
+        ),
+        (
+            "batch_archive",
+            r#"
+            lib.batch(&[], &mut []).unwrap();
+            std::thread::scope(|s| {
+                for n in 1..=8 {
+                    s.spawn(move || {
+                        for _ in 0..100 {
+                            let mut out = [-1;3];
+                            let err = lib.batch(&[[n,1],[2,0],[3,1]], &mut out).unwrap_err();
+                            assert_eq!((err.status,err.completed), (2,1));
+                            assert_eq!(out, [n,-1,-1]);
+                            let err = lib.batch(&[[1,2]], &mut out).unwrap_err();
+                            assert_eq!((err.status,err.completed), (4,0));
+                            assert_eq!(out, [n,-1,-1]);
+                        }
+                    });
+                }
+            });
+        "#,
+        ),
+    ] {
+        use sha2::{Digest, Sha256};
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        let module = fs::read(output.join("oxid_library.rs")).unwrap();
+        assert_eq!(
+            metadata["rust_sha256"],
+            format!("{:x}", Sha256::digest(&module))
+        );
+        fs::write(output.join("bindings.rs"),format!(
+            "mod oxid_library;\nfn main() {{\nlet lib = unsafe {{ oxid_library::Library::linked() }};\n{checks}\n}}"
+        )).unwrap();
+        let exe = output.join(if cfg!(windows) {
+            "bindings.exe"
+        } else {
+            "bindings"
+        });
+        let mut build = Command::new(rustc);
+        build.current_dir(&output).args([
+            "--edition=2021",
+            "-Dwarnings",
+            "bindings.rs",
+            "-L",
+            "native=.",
+        ]);
+        if !cfg!(windows) {
+            build.arg("-C").arg(format!("link-arg={rpath}"));
+        }
+        successful(build.arg("-o").arg(&exe));
+        successful(Command::new(exe).current_dir(&output));
     }
     fs::write(
         fixture.0.join("batch.c"),
@@ -385,11 +517,6 @@ int main(void) {
     )
     .unwrap();
     let clang = if cfg!(windows) { "clang.exe" } else { "clang" };
-    let rpath = if cfg!(target_os = "macos") {
-        "-Wl,-rpath,@loader_path"
-    } else {
-        "-Wl,-rpath,$ORIGIN"
-    };
     for (directory, source, archive) in [
         ("shared", "visit.c", false),
         ("archive", "visit.c", true),

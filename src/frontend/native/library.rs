@@ -1,5 +1,6 @@
 //! Scalar static and shared library linkage and complete no-replace publication.
 //! No runtime.c, executable adapter, object cache or source reopening is used.
+mod rust;
 use super::*;
 use crate::frontend::{
     native_library::{
@@ -27,6 +28,7 @@ const STATIC_LIBRARY: &str = if cfg!(windows) {
 } else {
     "liboxid_library.a"
 };
+const RUST: &str = "oxid_library.rs";
 const HEADER: &str = "oxid_library.h";
 const IMPORT_LIBRARY: &str = "oxid_library.lib";
 const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
@@ -63,8 +65,8 @@ const LINK_ARGUMENT_COUNT: usize = if cfg!(target_os = "macos") {
 } else {
     14
 };
-const PUBLICATION_PATHS: usize = 11 + cfg!(windows) as usize;
-const FILE_DIGESTS: usize = 5 + cfg!(windows) as usize;
+const PUBLICATION_PATHS: usize = 13 + cfg!(windows) as usize;
+const FILE_DIGESTS: usize = 6 + cfg!(windows) as usize;
 
 #[cfg(windows)]
 type PublicationPath = Vec<u16>;
@@ -103,6 +105,7 @@ struct PublicationBank {
     #[cfg(windows)]
     pe_offset: u64,
     serializer: serde_json::Serializer<&'static mut File>,
+    rust_binding: rust::WriterBank,
     metadata: Metadata<'static>,
     source_row: SourceRow<'static>,
     source_sequence: Sources<'static>,
@@ -279,6 +282,7 @@ struct Metadata<'a> {
     library_sha256: &'a str,
     import_library_sha256: Option<&'a str>,
     header_sha256: &'a str,
+    rust_sha256: Option<&'a str>,
     compiler_sha256: &'a str,
     ir_sha256: &'a str,
 }
@@ -286,7 +290,8 @@ impl Serialize for Metadata<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut row = serializer.serialize_struct(
             "ScalarLibrary",
-            17 + usize::from(self.options.delivery != Delivery::Output)
+            17 + usize::from(self.rust_sha256.is_some())
+                + usize::from(self.options.delivery != Delivery::Output)
                 + usize::from(self.import_library_sha256.is_some())
                 + usize::from(self.options.linkage == Linkage::Static),
         )?;
@@ -324,6 +329,9 @@ impl Serialize for Metadata<'_> {
             row.serialize_field("import_library_sha256", hash)?;
         }
         row.serialize_field("header_sha256", self.header_sha256)?;
+        if let Some(hash) = self.rust_sha256 {
+            row.serialize_field("rust_sha256", hash)?;
+        }
         row.serialize_field("compiler_package_version", env!("CARGO_PKG_VERSION"))?;
         row.serialize_field("compiler_sha256", self.compiler_sha256)?;
         row.serialize_field("ir_sha256", self.ir_sha256)?;
@@ -690,6 +698,13 @@ pub(in crate::frontend) fn compile(
         drop(file);
     }
     fs::write(child(&complete, HEADER)?, header).map_err(io)?;
+    let rust_hash = if options.rust {
+        let path = child(&complete, RUST)?;
+        rust::write_module(File::create(&path).map_err(io)?, signature, options).map_err(io)?;
+        Some(digest_file(&path)?)
+    } else {
+        None
+    };
     let library_hash = digest_file(&library)?;
     let import_library_hash = if cfg!(windows) && options.linkage == Linkage::Shared {
         Some(digest_file(&child(&complete, IMPORT_LIBRARY)?)?)
@@ -709,6 +724,7 @@ pub(in crate::frontend) fn compile(
         library_sha256: ascii(&library_hash),
         import_library_sha256: import_library_hash.as_ref().map(ascii),
         header_sha256: ascii(&header_hash),
+        rust_sha256: rust_hash.as_ref().map(ascii),
         compiler_sha256: ascii(&compiler_hash),
         ir_sha256: ascii(&ir_hash),
     };
