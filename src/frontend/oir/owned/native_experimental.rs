@@ -826,9 +826,10 @@ fn file_operation<W: PlanWitness>(
         Function::OpenAppend => 6,
         Function::OpenRegularRead => 7,
         Function::CreateNew => 8,
+        Function::TryOpenLocked => 9,
         _ => unreachable!("closed file primitive"),
     };
-    let opening = matches!(code, 0 | 1 | 6 | 7 | 8);
+    let opening = matches!(code, 0 | 1 | 6..=9);
     let file = if opening {
         "null".to_owned()
     } else {

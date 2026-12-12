@@ -48,9 +48,10 @@ pub(in crate::frontend) enum Item {
     CreateNew,
     AllocationId,
     RandomU32,
+    TryOpenLocked,
 }
 impl Item {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -85,6 +86,7 @@ impl Item {
         Self::ReadVariable,
         Self::CreateNew,
         Self::AllocationId,
+        Self::TryOpenLocked,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -111,6 +113,7 @@ impl Item {
             Self::ReadVariable => "read_variable",
             Self::Create => "create",
             Self::CreateNew => "create_new",
+            Self::TryOpenLocked => "try_open_locked",
             Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -143,6 +146,7 @@ impl Item {
             | Self::OpenRegularRead
             | Self::Create
             | Self::CreateNew
+            | Self::TryOpenLocked
             | Self::FileReadSome
             | Self::FileWriteSome
             | Self::SyncAll
@@ -188,6 +192,7 @@ impl Item {
             Self::ReadVariable => Function::ReadVariable,
             Self::Create => Function::Create,
             Self::CreateNew => Function::CreateNew,
+            Self::TryOpenLocked => Function::TryOpenLocked,
             Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -315,6 +320,7 @@ pub(in crate::frontend) enum Function {
     CreateNew,
     AllocationId,
     RandomU32,
+    TryOpenLocked,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -358,7 +364,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -385,6 +391,7 @@ impl Function {
         Self::ReadVariable,
         Self::CreateNew,
         Self::AllocationId,
+        Self::TryOpenLocked,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -404,6 +411,7 @@ impl Function {
             Self::ReadVariable => Item::ReadVariable,
             Self::Create => Item::Create,
             Self::CreateNew => Item::CreateNew,
+            Self::TryOpenLocked => Item::TryOpenLocked,
             Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -433,6 +441,7 @@ impl Function {
             | Self::OpenRegularRead
             | Self::Create
             | Self::CreateNew
+            | Self::TryOpenLocked
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll | Self::Close | Self::SeekAbsolute => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
@@ -472,7 +481,7 @@ impl Function {
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
-            | OpenAppend => ([bytes(BorrowKind::Shared), unit, unit], 1),
+            | TryOpenLocked | OpenAppend => ([bytes(BorrowKind::Shared), unit, unit], 1),
             ReadVariable => (
                 [
                     bytes(BorrowKind::Shared),
@@ -554,6 +563,7 @@ const READ_VARIABLE_ITEM_BIT: usize = 50;
 const FILE_CREATE_NEW_ITEM_BIT: usize = 51;
 const ALLOCATION_ID_ITEM_BIT: usize = 52;
 const RANDOM_U32_ITEM_BIT: usize = 53;
+const FILE_TRY_LOCK_ITEM_BIT: usize = 54;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -562,6 +572,7 @@ impl Item {
             Self::OpenRegularRead => FILE_REGULAR_READ_ITEM_BIT,
             Self::ReadVariable => READ_VARIABLE_ITEM_BIT,
             Self::CreateNew => FILE_CREATE_NEW_ITEM_BIT,
+            Self::TryOpenLocked => FILE_TRY_LOCK_ITEM_BIT,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -661,7 +672,8 @@ impl Inventory {
             assert!(READ_VARIABLE_ITEM_BIT < FILE_CREATE_NEW_ITEM_BIT);
             assert!(FILE_CREATE_NEW_ITEM_BIT < ALLOCATION_ID_ITEM_BIT);
             assert!(ALLOCATION_ID_ITEM_BIT < RANDOM_U32_ITEM_BIT);
-            assert!(RANDOM_U32_ITEM_BIT < 60);
+            assert!(RANDOM_U32_ITEM_BIT < FILE_TRY_LOCK_ITEM_BIT);
+            assert!(FILE_TRY_LOCK_ITEM_BIT < 60);
         }
         debug_assert!(legacy < 9);
         ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
