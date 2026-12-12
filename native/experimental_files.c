@@ -15,12 +15,13 @@
 _Static_assert(sizeof(int) == 4 && sizeof(wchar_t) == 2 && sizeof(void *) == 8,
     "File runtime requires the MSVC x64 CRT ABI");
 _Static_assert(_O_BINARY == 0x8000 && _O_NOINHERIT == 0x0080 && _O_WRONLY == 1
-    && _O_CREAT == 0x0100 && _O_TRUNC == 0x0200 && _O_EXCL == 0x0400 && _O_APPEND == 0x0008
+    && _O_RDWR == 2 && _O_CREAT == 0x0100 && _O_TRUNC == 0x0200 && _O_EXCL == 0x0400 && _O_APPEND == 0x0008
     && (_S_IREAD | _S_IWRITE) == 0x0180,
     "CRT flags must match the independent Rust adapter");
 _Static_assert(EINVAL == 22 && ENOENT == 2 && EBADF == 9 && EEXIST == 17 && ENAMETOOLONG == 38,
     "CRT errors must match the independent Rust adapter");
 #else
+#include <sys/file.h>
 /* Strict C11 on Linux can hide this POSIX flag. Darwin declares its own value. */
 #ifndef O_CLOEXEC
 #if defined(__linux__)
@@ -100,6 +101,21 @@ static int32_t regular_file_error(int fd) {
 #endif
 }
 
+/* The lock follows the open descriptor through moves and is released by close. */
+static int32_t try_exclusive_lock(int fd) {
+#if defined(_WIN32)
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (LockFile(handle, 0, 0, UINT32_MAX, UINT32_MAX)) return 0;
+    DWORD error = GetLastError();
+    if (error == ERROR_LOCK_VIOLATION) return 11;
+    return error == ERROR_ACCESS_DENIED ? 13 : 5;
+#else
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return 0;
+    int error = errno;
+    return error == EWOULDBLOCK ? 11 : error;
+#endif
+}
+
 static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t length,
     int mode, oxid_file_open_result *result) {
     result->tag = 1;
@@ -145,6 +161,7 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
         int access = _O_RDONLY;
         if (mode == 1) access = _O_WRONLY | _O_CREAT | _O_TRUNC;
         if (mode == 6) access = _O_WRONLY | _O_CREAT | _O_APPEND;
+        if (mode == 9) access = _O_RDWR | _O_CREAT;
         if (mode == 8) access = _O_WRONLY | _O_CREAT | _O_EXCL;
         fd = _wopen(wide, _O_BINARY | _O_NOINHERIT | access, _S_IREAD | _S_IWRITE);
 #if defined(__clang__)
@@ -156,6 +173,7 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
     if (mode == 1) access = O_WRONLY | O_CREAT | O_TRUNC;
     if (mode == 6) access = O_WRONLY | O_CREAT | O_APPEND;
     if (mode == 7) access |= O_NONBLOCK;
+    if (mode == 9) access = O_RDWR | O_CREAT | O_NONBLOCK;
     if (mode == 8) access = O_WRONLY | O_CREAT | O_EXCL;
     int flags = O_CLOEXEC | O_NOCTTY | access;
     int fd = open(path, flags, 0600);
@@ -164,8 +182,9 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
         int error = errno;
         unlink_node(heap, node); result->value.error = error; return 0;
     }
-    if (mode == 7) {
+    if (mode == 7 || mode == 9) {
         int error = regular_file_error(fd);
+        if (!error && mode == 9) error = try_exclusive_lock(fd);
         if (error) {
             (void)oxid_close_descriptor(fd);
             unlink_node(heap, node); result->value.error = error; return 0;
@@ -179,10 +198,10 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
 }
 
 /* Operation 0=open_read, 1=create, 2=read_some, 3=write_some, 4=sync_all,
- * 5=close, 6=open_append, 7=open_regular_read, 8=create_new. */
+ * 5=close, 6=open_append, 7=open_regular_read, 8=create_new, 9=try_open_locked. */
 int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     int32_t length, uint64_t *fuel, void *result, uint64_t return_cost) {
-    if (operation < 0 || operation > 8 || !fuel || !result) return OXID_BUFFER_DESCRIPTOR;
+    if (operation < 0 || operation > 9 || !fuel || !result) return OXID_BUFFER_DESCRIPTOR;
     if (length < 0) return OXID_BUFFER_BOUNDS;
     if (length && !bytes) return OXID_BUFFER_DESCRIPTOR;
     int opening = operation < 2 || operation >= 6;
