@@ -575,6 +575,49 @@ fn row_slices() -> i32 {
     }
 }
 
+fn graph_value_bits(tensor: &Tensor, column: i32, expected: u64) -> bool {
+    let result = crate::tensor::get(&*tensor, 0, column);
+    match result {
+        TensorResult::Ok(value) => { return value.to_bits() == expected; },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn check_detached_bits(graph: &mut Graph, source: &Variable, zero: u64, nan: u64) -> i32 {
+    let detached = detach(&mut *graph, &*source);
+    match detached {
+        TensorResult::Ok(copy) => {
+            let extracted = crate::tensor::graph::values(&*graph, &copy);
+            match extracted {
+                TensorResult::Ok(output) => {
+                    if !graph_value_bits(&output, 0, zero) || !graph_value_bits(&output, 1, nan) { return 167; }
+                    return 0;
+                },
+                TensorResult::Err(error) => { return 168; },
+            }
+        },
+        TensorResult::Err(error) => { return 169; },
+    }
+}
+
+fn graph_payloads() -> i32 {
+    let zero_bits = 9223372036854775808u64;
+    let nan_bits = 9221120237041090626u64;
+    let values = [f64::from_bits(zero_bits), f64::from_bits(nan_bits)];
+    let sample = crate::tensor::from_slice(1, 2, &values);
+    match sample {
+        TensorResult::Ok(tensor) => {
+            let mut graph = crate::tensor::graph::create();
+            let input = crate::tensor::graph::input(&mut graph, &tensor);
+            match input {
+                TensorResult::Ok(source) => { return check_detached_bits(&mut graph, &source, zero_bits, nan_bits); },
+                TensorResult::Err(error) => { return 170; },
+            }
+        },
+        TensorResult::Err(error) => { return 171; },
+    }
+}
+
 fn main() -> i32 {
     let first = matrices(); if first != 0 { return first; }
     let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
@@ -584,5 +627,6 @@ fn main() -> i32 {
     let seeded = vector_seed(); if seeded != 0 { return seeded; }
     let handles = graph_handles(); if handles != 0 { return handles; }
     let sliced = row_slices(); if sliced != 0 { return sliced; }
+    let payloads = graph_payloads(); if payloads != 0 { return payloads; }
     return allocation_rollback();
 }

@@ -5,14 +5,18 @@ use alloc::bytes::len;
 use alloc::bytes::allocation_id;
 use alloc::bytes::try_resize;
 use alloc::bytes::truncate;
+use alloc::vec::Vec;
+use alloc::vec::new as new_values;
+use alloc::vec::len as value_len;
+use alloc::vec::try_resize as resize_values;
 use crate::Tensor;
 use crate::TensorResult;
 use crate::Error;
 
-pub struct Graph { nodes: ByteBuf, arena: ByteBuf, identity: i64 }
+pub struct Graph { nodes: ByteBuf, arena: Vec<f64>, identity: i64 }
 pub struct Variable { index: i32, graph_identity: i64 }
 
-pub fn create() -> Graph { return Graph { nodes: new(), arena: new(), identity: 0i64 }; }
+pub fn create() -> Graph { return Graph { nodes: new(), arena: new_values::<f64>(), identity: 0i64 }; }
 pub fn count(graph: &Graph) -> i32 { return len(&*graph.nodes) / 32; }
 
 fn word(bytes: &[u8], index: i32) -> i32 {
@@ -56,7 +60,7 @@ fn write_node(bytes: &mut [u8], index: i32, operation: i32, left: i32, right: i3
 
 fn append(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, columns: i32) -> TensorResult<Variable>{
     let node_bytes = len(&*graph.nodes);
-    let arena_elements = len(&*graph.arena) / 8;
+    let arena_elements = value_len(&*graph.arena);
     if rows < 0 || columns < 0 { return TensorResult::<Variable>:: Err(Error::NegativeShape); }
     if rows != 0 {
         if columns > 268435455 / rows { return TensorResult::<Variable>:: Err(Error::SizeOverflow); }
@@ -72,7 +76,7 @@ fn append(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, c
         GrowStatus::AllocationFailed => { return TensorResult::<Variable>:: Err(Error::AllocationFailed); },
         GrowStatus::MemoryLimit => { return TensorResult::<Variable>:: Err(Error::MemoryLimit); }
     }
-    let grown_arena = try_resize(&mut *graph.arena, (arena_elements + elements * 2) * 8, 0u8);
+    let grown_arena = resize_values(&mut *graph.arena, arena_elements + elements * 2, 0.0);
     match grown_arena {
         GrowStatus::Ok => {},
         GrowStatus::CapacityOverflow => {
@@ -94,19 +98,23 @@ fn append(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, c
     return TensorResult::Ok(Variable { index: index, graph_identity: graph.identity });
 }
 
-fn copy_region(source: &[u8], target: &mut [u8], source_start: i32, target_start: i32, elements: i32) -> () {
+fn copy_into_graph(source: &[u8], arena: &mut [f64], start: i32, elements: i32) -> () {
     for element in 0..elements {
-        let value = crate::codec::load(&*source, source_start + element);
-        crate::codec::store(&mut *target, target_start + element, value);
+        arena[start + element] = crate::codec::load(&*source, element);
     }
     return;
 }
 
-fn copy_within(arena: &mut [u8], source_start: i32, target_start: i32, elements: i32) -> () {
-    let first_byte = source_start * 8;
-    let target_byte = target_start * 8;
-    for offset in 0..elements * 8 {
-        arena[target_byte + offset] = arena[first_byte + offset];
+fn copy_out_of_graph(arena: &[f64], target: &mut [u8], start: i32, elements: i32) -> () {
+    for element in 0..elements {
+        crate::codec::store(&mut *target, element, arena[start + element]);
+    }
+    return;
+}
+
+fn copy_within(arena: &mut [f64], source_start: i32, target_start: i32, elements: i32) -> () {
+    for offset in 0..elements {
+        arena[target_start + offset] = arena[source_start + offset];
     }
     return;
 }
@@ -119,7 +127,7 @@ pub fn input(graph: &mut Graph, tensor: &Tensor) -> TensorResult<Variable>{
     match added {
         TensorResult::Ok(variable) => {
             let start = meta(&*graph, variable.index, 5);
-            copy_region(&*tensor.data, &mut *graph.arena, 0, start, rows * columns);
+            copy_into_graph(&*tensor.data, &mut *graph.arena, start, rows * columns);
             return TensorResult::Ok(variable);
         },
         TensorResult::Err(error) => { return TensorResult::<Variable>:: Err(error); }
@@ -161,7 +169,7 @@ fn extract(graph: &Graph, variable: &Variable, field: i32) -> TensorResult<Tenso
         TensorResult::Ok(tensor) => { output = tensor; },
         TensorResult::Err(error) => { return TensorResult::<Tensor>:: Err(error); }
     }
-    copy_region(&*graph.arena, &mut output.data, start, 0, rows * columns);
+    copy_out_of_graph(&*graph.arena, &mut output.data, start, rows * columns);
     return TensorResult::Ok(output);
 }
 
@@ -215,30 +223,30 @@ fn pair(graph: &mut Graph, left: &Variable, right: &Variable, operation: i32) ->
     }
 }
 
-fn matrix_kernel(arena: &mut [u8], a: i32, b: i32, output_start: i32, rows: i32, inner: i32, columns: i32) -> () {
+fn matrix_kernel(arena: &mut [f64], a: i32, b: i32, output_start: i32, rows: i32, inner: i32, columns: i32) -> () {
     for row in 0..rows {
         for column in 0..columns {
             let mut sum = 0.0;
             for index in 0..inner {
-                let first = crate::codec::load(&*arena, a + row * inner + index);
-                let second = crate::codec::load(&*arena, b + index * columns + column);
+                let first = arena[a + row * inner + index];
+                let second = arena[b + index * columns + column];
                 sum = sum + first * second;
             }
-            crate::codec::store(&mut *arena, output_start + row * columns + column, sum);
+            arena[output_start + row * columns + column] = sum;
         }
     }
     return;
 }
 
-fn pair_kernel(arena: &mut [u8], a: i32, b: i32, output_start: i32, elements: i32, columns: i32, operation: i32) -> () {
+fn pair_kernel(arena: &mut [f64], a: i32, b: i32, output_start: i32, elements: i32, columns: i32, operation: i32) -> () {
     for element in 0..elements {
-        let first = crate::codec::load(&*arena, a + element);
+        let first = arena[a + element];
         let mut second_index = element;
         if operation == 5 { second_index = element % columns; }
-        let second = crate::codec::load(&*arena, b + second_index);
+        let second = arena[b + second_index];
         let mut number = first + second;
         if operation == 6 { number = first * second; }
-        crate::codec::store(&mut *arena, output_start + element, number);
+        arena[output_start + element] = number;
     }
     return;
 }
@@ -259,11 +267,11 @@ pub fn relu(graph: &mut Graph, source: &Variable) -> TensorResult<Variable>{
     }
 }
 
-fn rectifier_kernel(arena: &mut [u8], a: i32, output_start: i32, elements: i32) -> () {
+fn rectifier_kernel(arena: &mut [f64], a: i32, output_start: i32, elements: i32) -> () {
     for element in 0..elements {
-        let mut number = crate::codec::load(&*arena, a + element);
+        let mut number = arena[a + element];
         if number < 0.0 { number = 0.0; }
-        crate::codec::store(&mut *arena, output_start + element, number);
+        arena[output_start + element] = number;
     }
     return;
 }
@@ -287,15 +295,15 @@ pub fn mse(graph: &mut Graph, left: &Variable, right: &Variable) -> TensorResult
     }
 }
 
-fn mse_kernel(arena: &mut [u8], a: i32, b: i32, output_start: i32, elements: i32) -> () {
+fn mse_kernel(arena: &mut [f64], a: i32, b: i32, output_start: i32, elements: i32) -> () {
     let mut sum = 0.0;
     for element in 0..elements {
-        let first = crate::codec::load(&*arena, a + element);
-        let second = crate::codec::load(&*arena, b + element);
+        let first = arena[a + element];
+        let second = arena[b + element];
         let delta = first - second;
         sum = sum + delta * delta;
     }
-    crate::codec::store(&mut *arena, output_start, sum / elements.to_f64());
+    arena[output_start] = sum / elements.to_f64();
     return;
 }
 
@@ -316,10 +324,10 @@ pub fn mean(graph: &mut Graph, source: &Variable) -> TensorResult<Variable>{
     }
 }
 
-fn reduction_kernel(arena: &mut [u8], a: i32, output_start: i32, elements: i32) -> () {
+fn reduction_kernel(arena: &mut [f64], a: i32, output_start: i32, elements: i32) -> () {
     let mut sum = 0.0;
-    for element in 0..elements { sum = sum + crate::codec::load(&*arena, a + element); }
-    crate::codec::store(&mut *arena, output_start, sum / elements.to_f64());
+    for element in 0..elements { sum = sum + arena[a + element]; }
+    arena[output_start] = sum / elements.to_f64();
     return;
 }
 
@@ -344,16 +352,22 @@ pub fn sum_axis(graph: &mut Graph, source: &Variable, axis: i32) -> TensorResult
     }
 }
 
-fn axis_sum_kernel(arena: &mut [u8], source_start: i32, output: i32, rows: i32, columns: i32, axis: i32) -> () {
+fn sum_strided(arena: &[f64], start: i32, stride: i32, length: i32) -> f64 {
+    let mut sum = 0.0;
+    for index in 0..length { sum = sum + arena[start + index * stride]; }
+    return sum;
+}
+
+fn axis_sum_kernel(arena: &mut [f64], source_start: i32, output: i32, rows: i32, columns: i32, axis: i32) -> () {
     if axis == 0 {
         for column in 0..columns {
-            let total = crate::sum_strided(&*arena, source_start + column, columns, rows);
-            crate::codec::store(&mut *arena, output + column, total);
+            let total = sum_strided(&*arena, source_start + column, columns, rows);
+            arena[output + column] = total;
         }
     } else {
         for row in 0..rows {
-            let total = crate::sum_strided(&*arena, source_start + row * columns, 1, columns);
-            crate::codec::store(&mut *arena, output + row, total);
+            let total = sum_strided(&*arena, source_start + row * columns, 1, columns);
+            arena[output + row] = total;
         }
     }
     return;
@@ -421,14 +435,14 @@ fn reachable(nodes: &[u8], flags: &mut [u8], root: i32) -> () {
     return;
 }
 
-fn zero_region(arena: &mut [u8], start: i32, elements: i32) -> () {
-    for element in 0..elements { crate::codec::store(&mut *arena, start + element, 0.0); }
+fn zero_region(arena: &mut [f64], start: i32, elements: i32) -> () {
+    for element in 0..elements { arena[start + element] = 0.0; }
     return;
 }
 
-fn accumulate(arena: &mut [u8], index: i32, delta: f64) -> () {
-    let previous = crate::codec::load(&*arena, index);
-    crate::codec::store(&mut *arena, index, previous + delta);
+fn accumulate(arena: &mut [f64], index: i32, delta: f64) -> () {
+    let previous = arena[index];
+    arena[index] = previous + delta;
     return;
 }
 
@@ -439,7 +453,7 @@ pub fn backward(graph: &mut Graph, root: &Variable) -> TensorResult<()> {
     match prepared {
         TensorResult::Ok(flags) => {
             let start = meta(&*graph, root.index, 6);
-            crate::codec::store(&mut *graph.arena, start, 1.0);
+            graph.arena[start] = 1.0;
             differentiate(&mut *graph, &flags);
             return TensorResult::Ok(());
         },
@@ -457,7 +471,7 @@ pub fn backward_with(graph: &mut Graph, root: &Variable, seed: &Tensor) -> Tenso
     match prepared {
         TensorResult::Ok(flags) => {
             let start = meta(&*graph, root.index, 6);
-            copy_region(&*seed.data, &mut *graph.arena, 0, start, seed.rows * seed.columns);
+            copy_into_graph(&*seed.data, &mut *graph.arena, start, seed.rows * seed.columns);
             differentiate(&mut *graph, &flags);
             return TensorResult::Ok(());
         },
@@ -540,18 +554,18 @@ fn differentiate(graph: &mut Graph, flags: &[u8]) -> () {
     return;
 }
 
-fn range_backward(arena: &mut [u8], input_gradient: i32, output_gradient: i32, length: i32) -> () {
+fn range_backward(arena: &mut [f64], input_gradient: i32, output_gradient: i32, length: i32) -> () {
     for offset in 0..length {
-        let upstream = crate::codec::load(&*arena, output_gradient + offset);
+        let upstream = arena[output_gradient + offset];
         accumulate(&mut *arena, input_gradient + offset, upstream);
     }
     return;
 }
 
-fn rectifier_backward(arena: &mut [u8], a: i32, da: i32, output_gradient: i32, elements: i32) -> () {
+fn rectifier_backward(arena: &mut [f64], a: i32, da: i32, output_gradient: i32, elements: i32) -> () {
     for element in 0..elements {
-        let number = crate::codec::load(&*arena, a + element);
-        let upstream = crate::codec::load(&*arena, output_gradient + element);
+        let number = arena[a + element];
+        let upstream = arena[output_gradient + element];
         let mut derivative = 0.0;
         if number > 0.0 { derivative = 1.0; }
         if number != number { derivative = number; }
@@ -560,32 +574,32 @@ fn rectifier_backward(arena: &mut [u8], a: i32, da: i32, output_gradient: i32, e
     return;
 }
 
-fn reduction_backward(arena: &mut [u8], da: i32, output_gradient: i32, elements: i32) -> () {
-    let upstream = crate::codec::load(&*arena, output_gradient) / elements.to_f64();
+fn reduction_backward(arena: &mut [f64], da: i32, output_gradient: i32, elements: i32) -> () {
+    let upstream = arena[output_gradient] / elements.to_f64();
     for element in 0..elements { accumulate(&mut *arena, da + element, upstream); }
     return;
 }
 
-fn axis_sum_backward(arena: &mut [u8], gradient_start: i32, output: i32, rows: i32, columns: i32, axis: i32) -> () {
+fn axis_sum_backward(arena: &mut [f64], gradient_start: i32, output: i32, rows: i32, columns: i32, axis: i32) -> () {
     if rows == 0 || columns == 0 { return; }
     for row in 0..rows {
         for column in 0..columns {
             let mut seed_index = row;
             if axis == 0 { seed_index = column; }
-            let upstream = crate::codec::load(&*arena, output + seed_index);
+            let upstream = arena[output + seed_index];
             accumulate(&mut *arena, gradient_start + row * columns + column, upstream);
         }
     }
     return;
 }
 
-fn matrix_backward(arena: &mut [u8], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, rows: i32, inner: i32, columns: i32) -> () {
+fn matrix_backward(arena: &mut [f64], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, rows: i32, inner: i32, columns: i32) -> () {
     for row in 0..rows {
         for column in 0..columns {
-            let upstream = crate::codec::load(&*arena, output_gradient + row * columns + column);
+            let upstream = arena[output_gradient + row * columns + column];
             for index in 0..inner {
-                let first = crate::codec::load(&*arena, a + row * inner + index);
-                let second = crate::codec::load(&*arena, b + index * columns + column);
+                let first = arena[a + row * inner + index];
+                let second = arena[b + index * columns + column];
                 accumulate(&mut *arena, da + row * inner + index, upstream * second);
                 accumulate(&mut *arena, db + index * columns + column, first * upstream);
             }
@@ -594,12 +608,12 @@ fn matrix_backward(arena: &mut [u8], a: i32, b: i32, da: i32, db: i32, output_gr
     return;
 }
 
-fn mse_backward(arena: &mut [u8], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, elements: i32) -> () {
-    let upstream = crate::codec::load(&*arena, output_gradient);
+fn mse_backward(arena: &mut [f64], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, elements: i32) -> () {
+    let upstream = arena[output_gradient];
     let scale = 2.0 * upstream / elements.to_f64();
     for element in 0..elements {
-        let first = crate::codec::load(&*arena, a + element);
-        let second = crate::codec::load(&*arena, b + element);
+        let first = arena[a + element];
+        let second = arena[b + element];
         let delta = scale * (first - second);
         accumulate(&mut *arena, da + element, delta);
         accumulate(&mut *arena, db + element, -delta);
@@ -607,16 +621,16 @@ fn mse_backward(arena: &mut [u8], a: i32, b: i32, da: i32, db: i32, output_gradi
     return;
 }
 
-fn pair_backward(arena: &mut [u8], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, elements: i32, columns: i32, operation: i32) -> () {
+fn pair_backward(arena: &mut [f64], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, elements: i32, columns: i32, operation: i32) -> () {
     for element in 0..elements {
         let mut second_index = element;
         if operation == 5 { second_index = element % columns; }
-        let upstream = crate::codec::load(&*arena, output_gradient + element);
+        let upstream = arena[output_gradient + element];
         let mut left_delta = upstream;
         let mut right_delta = upstream;
         if operation == 6 {
-            let first = crate::codec::load(&*arena, a + element);
-            let second = crate::codec::load(&*arena, b + second_index);
+            let first = arena[a + element];
+            let second = arena[b + second_index];
             left_delta = upstream * second;
             right_delta = upstream * first;
         }
@@ -661,7 +675,7 @@ pub fn value_at(graph: &Graph, variable: &Variable, row: i32, column: i32) -> Te
     let columns = meta(&*graph, variable.index, 4);
     if row < 0 || column < 0 || row >= rows || column >= columns { return TensorResult::<f64>:: Err(Error::Bounds); }
     let start = meta(&*graph, variable.index, 5);
-    return TensorResult::Ok(crate::codec::load(&*graph.arena, start + row * columns + column));
+    return TensorResult::Ok(graph.arena[start + row * columns + column]);
 }
 
 pub fn gradient_at(graph: &Graph, variable: &Variable, row: i32, column: i32) -> TensorResult<f64>{
@@ -670,23 +684,23 @@ pub fn gradient_at(graph: &Graph, variable: &Variable, row: i32, column: i32) ->
     let columns = meta(&*graph, variable.index, 4);
     if row < 0 || column < 0 || row >= rows || column >= columns { return TensorResult::<f64>:: Err(Error::Bounds); }
     let start = meta(&*graph, variable.index, 6);
-    return TensorResult::Ok(crate::codec::load(&*graph.arena, start + row * columns + column));
+    return TensorResult::Ok(graph.arena[start + row * columns + column]);
 }
 
-fn step_valid(parameters: &[u8], gradients: &[u8], start: i32, elements: i32, rate: f64) -> bool {
+fn step_valid(parameters: &[u8], gradients: &[f64], start: i32, elements: i32, rate: f64) -> bool {
     for element in 0..elements {
         let parameter = crate::codec::load(&*parameters, element);
-        let derivative = crate::codec::load(&*gradients, start + element);
+        let derivative = gradients[start + element];
         let candidate = parameter - rate * derivative;
         if !finite(candidate) { return false; }
     }
     return true;
 }
 
-fn step_commit(parameters: &mut [u8], gradients: &[u8], start: i32, elements: i32, rate: f64) -> () {
+fn step_commit(parameters: &mut [u8], gradients: &[f64], start: i32, elements: i32, rate: f64) -> () {
     for element in 0..elements {
         let parameter = crate::codec::load(&*parameters, element);
-        let derivative = crate::codec::load(&*gradients, start + element);
+        let derivative = gradients[start + element];
         crate::codec::store(&mut *parameters, element, parameter - rate * derivative);
     }
     return;

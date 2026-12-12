@@ -131,17 +131,30 @@ fn packed_gradients(graph: &Graph, tape: &TrainingTape, model: &Model) -> Tensor
     }
 }
 
+fn differentiated_loss(graph: &mut Graph, tape: &TrainingTape) -> TensorResult<f64> {
+    let backward = crate::graph::backward(&mut *graph, &*tape.loss);
+    match backward {
+        TensorResult::Ok(done) => {},
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+    }
+    let read = crate::graph::value_at(&*graph, &*tape.loss, 0, 0);
+    match read {
+        TensorResult::Ok(number) => {
+            if !finite(number) { return TensorResult::<f64>::Err(Error::NonFinite); }
+            return TensorResult::Ok(number);
+        },
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+    }
+}
+
 fn gradients(model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<Gradients>{
     let mut graph = crate::graph::create();
     let made = training_tape(&mut graph, &*model, &*input, &*expected);
     match made {
         TensorResult::Ok(tape) => {
-            let backward = crate::graph::backward(&mut graph, &tape.loss);
-            match backward { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Gradients>:: Err(error); } }
             let mut objective_value = 0.0;
-            let read = crate::graph::value_at(&graph, &tape.loss, 0, 0);
+            let read = differentiated_loss(&mut graph, &tape);
             match read { TensorResult::Ok(value) => { objective_value = value; }, TensorResult::Err(error) => { return TensorResult::<Gradients>:: Err(error); } }
-            if !finite(objective_value) { return TensorResult::<Gradients>:: Err(Error::NonFinite); }
             let packed = packed_gradients(&graph, &tape, &*model);
             match packed {
                 TensorResult::Ok(values) => { return TensorResult::Ok(Gradients { values: values, loss: objective_value }); },
@@ -280,11 +293,48 @@ pub fn loss(model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<f6
 pub fn train_step(model: &mut Model, input: &Tensor, expected: &Tensor, rate: f64) -> TensorResult<f64>{
     if model.updates == 18446744073709551615u64 { return TensorResult::<f64>:: Err(Error::StepOverflow); }
     if !finite(rate) || rate < 0.0 { return TensorResult::<f64>:: Err(Error::InvalidRate); }
-    let initialized = crate::optimizer::initialize_sgd(1, parameter_elements(&*model), rate, model.updates);
-    match initialized {
-        TensorResult::Ok(value) => { let mut state = value; return train_with_optimizer(&mut *model, &mut state, &*input, &*expected); },
-        TensorResult::Err(error) => { return TensorResult::<f64>:: Err(error); }
+    if parameter_elements(&*model) < 0 { return TensorResult::<f64>::Err(Error::NegativeShape); }
+    let mut graph = crate::graph::create();
+    let made = training_tape(&mut graph, &*model, &*input, &*expected);
+    match made {
+        TensorResult::Ok(tape) => {
+            let objective = differentiated_loss(&mut graph, &tape);
+            match objective {
+                TensorResult::Ok(number) => {
+                    let updated = apply_sgd(&mut *model, &graph, &tape, rate);
+                    match updated {
+                        TensorResult::Ok(done) => {
+                            model.updates = model.updates + 1u64;
+                            return TensorResult::Ok(number);
+                        },
+                        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+                    }
+                },
+                TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+            }
+        },
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
     }
+}
+
+fn apply_sgd(model: &mut Model, graph: &Graph, tape: &TrainingTape, rate: f64) -> TensorResult<()> {
+    // Check all four disjoint parameter tensors before committing any change.
+    let first = crate::graph::validate_sgd_update(&*model.weights1, &*graph, &*tape.weights1, rate);
+    match first { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<()>::Err(error); } }
+    let first_bias = crate::graph::validate_sgd_update(&*model.bias1, &*graph, &*tape.bias1, rate);
+    match first_bias { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<()>::Err(error); } }
+    let second = crate::graph::validate_sgd_update(&*model.weights2, &*graph, &*tape.weights2, rate);
+    match second { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<()>::Err(error); } }
+    let second_bias = crate::graph::validate_sgd_update(&*model.bias2, &*graph, &*tape.bias2, rate);
+    match second_bias { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<()>::Err(error); } }
+
+    let updated1 = crate::graph::sgd_update(&mut *model.weights1, &*graph, &*tape.weights1, rate);
+    match updated1 { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<()>::Err(error); } }
+    let updated_bias1 = crate::graph::sgd_update(&mut *model.bias1, &*graph, &*tape.bias1, rate);
+    match updated_bias1 { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<()>::Err(error); } }
+    let updated2 = crate::graph::sgd_update(&mut *model.weights2, &*graph, &*tape.weights2, rate);
+    match updated2 { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<()>::Err(error); } }
+    return crate::graph::sgd_update(&mut *model.bias2, &*graph, &*tape.bias2, rate);
 }
 
 fn training_tape(graph: &mut Graph, model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<TrainingTape>{ let result_input = crate::graph::input(&mut *graph, &*input); match result_input { TensorResult::Ok(var_input) => { let result_weights1 = crate::graph::input(&mut *graph, &*model.weights1); match result_weights1 { TensorResult::Ok(var_weights1) => { let result_bias1 = crate::graph::input(&mut *graph, &*model.bias1); match result_bias1 { TensorResult::Ok(var_bias1) => { let result_weights2 = crate::graph::input(&mut *graph, &*model.weights2); match result_weights2 { TensorResult::Ok(var_weights2) => { let result_bias2 = crate::graph::input(&mut *graph, &*model.bias2); match result_bias2 { TensorResult::Ok(var_bias2) => { let result_expected = crate::graph::input(&mut *graph, &*expected); match result_expected { TensorResult::Ok(var_expected) => { let result_z1 = crate::graph::matmul(&mut *graph, &var_input, &var_weights1); match result_z1 { TensorResult::Ok(var_z1) => { let result_h1 = crate::graph::add_rows(&mut *graph, &var_z1, &var_bias1); match result_h1 { TensorResult::Ok(var_h1) => { let result_hidden = crate::graph::relu(&mut *graph, &var_h1); match result_hidden { TensorResult::Ok(var_hidden) => { let result_z2 = crate::graph::matmul(&mut *graph, &var_hidden, &var_weights2); match result_z2 { TensorResult::Ok(var_z2) => { let result_prediction = crate::graph::add_rows(&mut *graph, &var_z2, &var_bias2); match result_prediction { TensorResult::Ok(var_prediction) => { let result_loss = crate::graph::mse(&mut *graph, &var_prediction, &var_expected); match result_loss { TensorResult::Ok(var_loss) => { return TensorResult::Ok(TrainingTape { weights1: var_weights1, bias1: var_bias1, weights2: var_weights2, bias2: var_bias2, loss: var_loss }); }, TensorResult::Err(error_loss) => { return TensorResult::<TrainingTape>:: Err(error_loss); } } }, TensorResult::Err(error_prediction) => { return TensorResult::<TrainingTape>:: Err(error_prediction); } } }, TensorResult::Err(error_z2) => { return TensorResult::<TrainingTape>:: Err(error_z2); } } }, TensorResult::Err(error_hidden) => { return TensorResult::<TrainingTape>:: Err(error_hidden); } } }, TensorResult::Err(error_h1) => { return TensorResult::<TrainingTape>:: Err(error_h1); } } }, TensorResult::Err(error_z1) => { return TensorResult::<TrainingTape>:: Err(error_z1); } } }, TensorResult::Err(error_expected) => { return TensorResult::<TrainingTape>:: Err(error_expected); } } }, TensorResult::Err(error_bias2) => { return TensorResult::<TrainingTape>:: Err(error_bias2); } } }, TensorResult::Err(error_weights2) => { return TensorResult::<TrainingTape>:: Err(error_weights2); } } }, TensorResult::Err(error_bias1) => { return TensorResult::<TrainingTape>:: Err(error_bias1); } } }, TensorResult::Err(error_weights1) => { return TensorResult::<TrainingTape>:: Err(error_weights1); } } }, TensorResult::Err(error_input) => { return TensorResult::<TrainingTape>:: Err(error_input); } } }
