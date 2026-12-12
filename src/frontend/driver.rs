@@ -926,7 +926,8 @@ impl PreparedPackageProject<'_> {
             Err(errors) => {
                 if matches!(errors.as_slice(), [error] if error.code == expected
                     && matches!(error.stage, "resolve" | "type" | "ownership")
-                    && error.primary.is_some_and(|span| span.file == file)) {
+                    && error.primary.is_some_and(|span| span.file == file))
+                {
                     return Ok(());
                 }
                 Err(format!(
