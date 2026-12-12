@@ -249,7 +249,7 @@ impl CheckedScalarLibrary<'_> {
 
     pub(in crate::frontend) fn native_module(
         &self,
-        fuel: usize,
+        invocation: crate::frontend::native_library::Invocation,
         work: &WorkMeter,
         allocator: &mut Allocator,
     ) -> Result<String, Box<Diagnostic>> {
@@ -257,7 +257,7 @@ impl CheckedScalarLibrary<'_> {
             &self.program,
             self.export,
             self.sources,
-            fuel,
+            invocation,
             self.limits,
             work,
             allocator,
