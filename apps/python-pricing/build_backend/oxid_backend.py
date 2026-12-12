@@ -144,8 +144,10 @@ def load_project(root=None):
     if not isinstance(tool, dict) or set(tool) != {"oxid"} or not isinstance(tool["oxid"], dict):
         fail("only the closed tool.oxid configuration is supported")
     config = tool["oxid"]
-    if set(config) != {"module", "source", "sources", "export", "profile", "fuel"}:
+    if set(config) - {"batch"} != {"module", "source", "sources", "export", "profile", "fuel"}:
         fail("unknown or missing tool.oxid setting")
+    if type(config.get("batch", False)) is not bool:
+        fail("batch must be true or false")
     if not isinstance(config["module"], str) or not IDENTIFIER.fullmatch(config["module"]) or config["module"].startswith("_") or keyword.iskeyword(config["module"]):
         fail("module must be a public ASCII Python identifier")
     export = config["export"]
@@ -380,7 +382,7 @@ def run_tool(arguments, cwd, seconds, commands):
     return receipt
 
 
-def native_header(arity, result="i32"):
+def native_header(arity, result="i32", batch=False):
     if type(arity) is not int or not 0 <= arity <= 64:
         fail("native arity is outside 0..64")
     if not isinstance(result, str) or result not in NATIVE_RESULTS:
@@ -388,6 +390,21 @@ def native_header(arity, result="i32"):
     c_type, symbol = NATIVE_RESULTS[result]
     contract = ' Success writes 0 (false) or 1 (true).' if result == "bool" else ''
     prefix = '#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern "C" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n'
+    if batch:
+        return (prefix + f"""#define OXID_LIBRARY_ARITY {arity}
+/* rows of contiguous i32 arguments, one i32 output per row (bool is 0/1).
+ * arg_count must equal rows times OXID_LIBRARY_ARITY.
+ * Provide disjoint aligned arrays. A zero-length array may be null.
+ * A null finish returns 4 without taking context. Otherwise finish runs once
+ * on this thread, even on error, and may release context and both arrays.
+ * Only out[0..completed) is written. Do not unwind across C. */
+int32_t oxid_library_batch_v1(const int32_t *args, uint64_t arg_count, uint64_t rows, int32_t *out,
+    void (*finish)(void *context, int32_t status, uint64_t completed), void *context);
+#ifdef __cplusplus
+}}
+#endif
+#endif
+""").encode()
     declaration = f'/* out must point to caller-owned, writable, naturally aligned {c_type} storage.{contract}\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t {symbol}('
     return (prefix + declaration + ''.join(f'int32_t arg{i}, ' for i in range(arity)) + f'{c_type} *out);\n#ifdef __cplusplus\n}}\n#endif\n#endif\n').encode()
 
@@ -404,7 +421,9 @@ def validate_bundle(bundle, config, compiler_info, source_records):
         data = json.loads(metadata.decode("utf-8"), object_pairs_hook=no_duplicates)
     except (ValueError, UnicodeError) as error:
         fail(f"invalid native metadata: {error}")
-    if not isinstance(data, dict) or set(data) != METADATA_KEYS:
+    batch = config.get("batch", False)
+    keys = METADATA_KEYS | {"finish"} if batch else METADATA_KEYS
+    if not isinstance(data, dict) or set(data) != keys:
         fail("native metadata has an unknown or missing field")
     arity = data["parameters"]
     if not isinstance(arity, list) or len(arity) > 64 or any(item != "i32" for item in arity):
@@ -414,6 +433,8 @@ def validate_bundle(bundle, config, compiler_info, source_records):
         fail("native result must be i32 or bool")
     _, symbol = NATIVE_RESULTS[result]
     expected = {"schema": SCHEMA, "abi_version": 1, "export": config["export"], "symbol": symbol, "statuses": STATUSES, "target": host_target(), "profile": config["profile"], "execution_policy": "bounded", "fuel": config["fuel"], "library_sha256": digest(library), "header_sha256": digest(header), "compiler_sha256": compiler_info["sha256"]}
+    if batch:
+        expected.update(symbol="oxid_library_batch_v1", finish="void(void*,int32_t,uint64_t)")
     if any(data.get(key) != value or (type(value) is int and type(data.get(key)) is not int) for key, value in expected.items()):
         fail("native compiler, ABI, target, policy, options, or payload tuple mismatch")
     if not isinstance(data["statuses"], dict) or any(type(value) is not int for value in data["statuses"].values()):
@@ -422,7 +443,7 @@ def validate_bundle(bundle, config, compiler_info, source_records):
         fail("invalid compiler package version")
     if not isinstance(data["ir_sha256"], str) or not SHA.fullmatch(data["ir_sha256"]):
         fail("invalid IR digest")
-    if header != native_header(len(arity), result):
+    if header != native_header(len(arity), result, batch):
         fail("header does not match the exact closed scalar ABI")
     records = data["sources"]
     if not isinstance(records, list) or not 1 <= len(records) <= SOURCE_FILES:
@@ -455,7 +476,8 @@ def render_shim(template, config, arity, result, library_name):
         "@ARITY@": str(arity), "@LIBRARY@": library_name,
         "@PY_MAJOR@": str(sys.version_info.major), "@PY_MINOR@": str(sys.version_info.minor),
         "@RESULT_TYPE@": c_type, "@RESULT_IS_BOOL@": str(int(result == "bool")),
-        "@SYMBOL@": symbol,
+        "@BATCH@": str(int(config.get("batch", False))),
+        "@SYMBOL@": "oxid_library_batch_v1" if config.get("batch") else symbol,
         "@PARAMETERS@": ", ".join(["int32_t"] * arity + [c_type + " *"]),
         "@ARGUMENTS@": ", ".join([f"values[{i}]" for i in range(arity)] + ["&output"]),
     }
@@ -516,6 +538,8 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         cwd = source / entry.parent
         bundle = stage / "bundle"
         args = [compiler["path"], "--edition=typed-preview", "library", "--export=" + config["export"], "--profile=" + config["profile"], "--fuel=" + str(config["fuel"]), "--output=" + str(bundle), "--", entry.name]
+        if config.get("batch"):
+            args.insert(3, "--batch")
         run_tool(args, cwd, 180, commands)
         sources = {str(PurePosixPath(name).relative_to(entry.parent)): digest(config["payloads"][name]) for name in config["sources"]}
         admitted = validate_bundle(bundle, config, compiler, sources)
@@ -542,8 +566,11 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         extension_bytes = read_regular(extension, NATIVE_BYTES)
         package = config["module"]
         private = package + "/_oxid_native/"
+        names = [config["call_name"]]
+        if config.get("batch"):
+            names.append(config["call_name"] + "_batch")
         files = {
-            package + "/__init__.py": f'"""An Oxid scalar function compiled for this Python host."""\nfrom ._native import {config["call_name"]}\n\n__all__ = ["{config["call_name"]}"]\n'.encode(),
+            package + "/__init__.py": f'"""Oxid functions compiled for this Python host."""\nfrom ._native import {", ".join(names)}\n\n__all__ = {json.dumps(names)}\n'.encode(),
             package + "/" + extension.name: extension_bytes,
             private + library_name: admitted["library"],
             private + "oxid_library.h": admitted["header"],
