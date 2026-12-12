@@ -48,29 +48,65 @@ pub fn reshape(value: &mut Tensor, rows: i32, columns: i32) -> TensorResult<()> 
     return TensorResult::Ok(());
 }
 
-pub fn transpose(value: &Tensor) -> TensorResult<Tensor> {
-    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
-    let rows = value.rows;
-    let columns = value.columns;
-    let made = filled(columns, rows, 0.0);
+/// Copy a rectangular region. Offsets and strides count elements.
+/// A negative stride reverses an axis. Zero repeats the same value.
+/// ```oxid,test
+/// fn main() -> i32 {
+///     let source = [1.0, 2.0, 3.0, 4.0];
+///     let made = from_strided_slice(2, 2, &source, 1, 2, -1);
+///     match made {
+///         TensorResult::Ok(matrix) => {
+///             let last = get(&matrix, 1, 1);
+///             match last {
+///                 TensorResult::Ok(number) => { if number == 3.0 { return 0; } return 1; },
+///                 TensorResult::Err(error) => { return 2; },
+///             }
+///         },
+///         TensorResult::Err(error) => { return 3; },
+///     }
+/// }
+/// ```
+pub fn from_strided_slice(rows: i32, columns: i32, values: &[f64], offset: i32, row_stride: i32, column_stride: i32) -> TensorResult<Tensor> {
+    if rows < 0 || columns < 0 { return TensorResult::<Tensor>::Err(Error::NegativeShape); }
+    if rows != 0 && columns > 268435455 / rows { return TensorResult::<Tensor>::Err(Error::SizeOverflow); }
+    if offset < 0 || offset > values.len() { return TensorResult::<Tensor>::Err(Error::Bounds); }
+    if rows == 0 || columns == 0 { return filled(rows, columns, 0.0); }
+
+    // Every reachable index lies between the minimum and maximum corners.
+    // Check those in i64 before allocating or multiplying strides in i32.
+    let origin = offset.to_i64_checked();
+    let limit = values.len();
+    let length = limit.to_i64_checked();
+    let down = rows.to_i64_checked() - 1i64;
+    let across = columns.to_i64_checked() - 1i64;
+    let last_row = origin + down * row_stride.to_i64_checked();
+    let step = across * column_stride.to_i64_checked();
+    let last_column = origin + step;
+    let end = last_row + step;
+    if origin >= length || last_row < 0i64 || last_row >= length || last_column < 0i64 || last_column >= length || end < 0i64 || end >= length {
+        return TensorResult::<Tensor>::Err(Error::Bounds);
+    }
+    let made = filled(rows, columns, 0.0);
     match made {
         TensorResult::Ok(tensor) => {
             let mut output = tensor;
-            if rows != 0 && columns != 0 { transpose_values(&*value.data, &mut output.data, rows, columns); }
+            for row in 0..rows {
+                let start = offset + row * row_stride;
+                for column in 0..columns {
+                    output.data[row * columns + column] = values[start + column * column_stride];
+                }
+            }
             return TensorResult::Ok(output);
         },
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
     }
 }
 
-fn transpose_values(source: &[f64], target: &mut [f64], rows: i32, columns: i32) -> () {
-    for row in 0..rows {
-        for column in 0..columns {
-            let number = source[row * columns + column];
-            target[column * rows + row] = number;
-        }
-    }
-    return;
+pub fn transpose(value: &Tensor) -> TensorResult<Tensor> {
+    if !valid(&*value) { return TensorResult::<Tensor>::Err(Error::InvalidStorage); }
+    let rows = value.rows;
+    let columns = value.columns;
+    return from_strided_slice(columns, rows, &*value.data, 0, 1, columns);
 }
 
 pub fn broadcast_to(value: &Tensor, rows: i32, columns: i32) -> TensorResult<Tensor> {
@@ -81,31 +117,11 @@ pub fn broadcast_to(value: &Tensor, rows: i32, columns: i32) -> TensorResult<Ten
     if (source_rows != rows && source_rows != 1) || (source_columns != columns && source_columns != 1) {
         return TensorResult::<Tensor>::Err(Error::ShapeMismatch);
     }
-    let made = filled(rows, columns, 0.0);
-    match made {
-        TensorResult::Ok(tensor) => {
-            let mut output = tensor;
-            if rows != 0 && columns != 0 {
-                broadcast_values(&*value.data, &mut output.data, source_rows, source_columns, rows, columns);
-            }
-            return TensorResult::Ok(output);
-        },
-        TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },
-    }
-}
-
-fn broadcast_values(source: &[f64], target: &mut [f64], source_rows: i32, source_columns: i32, rows: i32, columns: i32) -> () {
-    for row in 0..rows {
-        let mut source_row = row;
-        if source_rows == 1 { source_row = 0; }
-        for column in 0..columns {
-            let mut source_column = column;
-            if source_columns == 1 { source_column = 0; }
-            let number = source[source_row * source_columns + source_column];
-            target[row * columns + column] = number;
-        }
-    }
-    return;
+    let mut row_stride = source_columns;
+    let mut column_stride = 1;
+    if source_rows == 1 { row_stride = 0; }
+    if source_columns == 1 { column_stride = 0; }
+    return from_strided_slice(rows, columns, &*value.data, 0, row_stride, column_stride);
 }
 
 pub fn slice_rows(value: &Tensor, start: i32, end: i32) -> TensorResult<Tensor> {

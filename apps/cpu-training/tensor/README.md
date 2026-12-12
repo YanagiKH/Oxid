@@ -6,6 +6,10 @@ Checked CPU matrices and reverse-mode automatic differentiation, written in Oxid
 
 `from_slice(rows, columns, values)` checks the shape and copies a borrowed slice. `filled` initializes a matrix; `get` and `set` check coordinates; `copy_values` exports into a matching slice. `row_count` and `column_count` inspect the shape.
 
+Use `from_strided_slice(rows, columns, values, offset, row_stride, column_stride)` to copy a rectangular region into an independent row-major matrix. Count offsets and strides in elements. A negative stride reverses an axis and zero repeats a value. For example, `from_strided_slice(2, 2, &values, 1, 2, -1)` reads indices `1, 0, 3, 2`. The entire region must fit the slice. Empty matrices allow an offset at the end of the slice.
+
+Run `oxid test --doc -p tensor` from the CPU training workspace to try the example.
+
 `reshape(&mut matrix, rows, columns)` changes the shape in place and keeps the values in row-major order. The element count must stay the same. If the shape is invalid, the original matrix stays intact. `transpose(&matrix)` returns a new matrix with its rows and columns exchanged.
 
 `broadcast_to(&matrix, rows, columns)` returns a new matrix. Each input dimension must match the requested dimension or have length 1. For example, a `1 × 3` matrix broadcasts to `5 × 3` by repeating its row five times.
