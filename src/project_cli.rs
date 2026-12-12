@@ -1315,7 +1315,7 @@ fn project_check_run(
                 .manifest
                 .tests
                 .get(name)
-                .map(String::as_str)
+                .map(|test| test.path.as_str())
                 .ok_or_else(|| format!("unknown declared project test `{name}`"))
         })
         .transpose()?;
@@ -1500,6 +1500,15 @@ fn execute_project(
     graph.verify_registries(&prepared)?;
     if existing.is_some() {
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
+    }
+    if let Some(expected) = options
+        .project_test
+        .as_ref()
+        .and_then(|name| snapshot.manifest.tests.get(name))
+        .and_then(|test| test.compile_error.as_deref())
+    {
+        prepared.expect_check_error(expected)?;
+        return Ok(0);
     }
     if pure_test {
         return Ok(prepared.execute_test(execution_policy(&snapshot.manifest)?));
@@ -1747,8 +1756,8 @@ fn test(
     // Validate every selected path before running the first user test.
     let entries = entries
         .into_iter()
-        .map(|(name, path)| {
-            local_source(root, path)?;
+        .map(|(name, test)| {
+            local_source(root, &test.path)?;
             Ok(test_runner::TestRun {
                 root,
                 member: None,
@@ -1768,7 +1777,7 @@ fn test(
         false,
     )?;
     if existing.is_some() {
-        let test_entry = local_source(&graph.specs[0].root, &manifest.tests[entries[0].name])?;
+        let test_entry = local_source(&graph.specs[0].root, &manifest.tests[entries[0].name].path)?;
         let prepared = frontend::prepare_package_project(&graph.specs, Some(&test_entry))
             .map_err(|error| error.message())?;
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;

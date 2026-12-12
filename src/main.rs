@@ -114,6 +114,12 @@ struct MacroDef {
     body: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectTest {
+    pub(crate) path: String,
+    pub(crate) compile_error: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProjectManifest {
     pub(crate) name: Option<String>,
@@ -134,7 +140,7 @@ pub(crate) struct ProjectManifest {
     pub(crate) dependencies: HashMap<String, String>,
     pub(crate) registry_dependencies: Option<std::rc::Rc<crate::project_registry::Declarations>>,
     pub(crate) features: HashMap<String, bool>,
-    pub(crate) tests: HashMap<String, String>,
+    pub(crate) tests: HashMap<String, ProjectTest>,
     pub(crate) configuration_error: Option<String>,
 }
 
@@ -1244,6 +1250,46 @@ fn manifest_delimiter(text: &str, delimiter: char) -> Option<usize> {
     None
 }
 
+fn parse_project_test(raw: &str, path: String) -> Result<ProjectTest, String> {
+    let Some(table) = raw.trim_start().strip_prefix('{') else {
+        return Ok(ProjectTest { path, compile_error: None });
+    };
+    let end = manifest_delimiter(table, '}').ok_or("missing closing brace in test declaration")?;
+    let suffix = table[end + 1..].trim_start();
+    if !suffix.is_empty() && !suffix.starts_with('#') {
+        return Err("unexpected text after test declaration".into());
+    }
+    let mut fields = &table[..end];
+    let mut path = None;
+    let mut compile_error = None;
+    loop {
+        let comma = manifest_delimiter(fields, ',');
+        let field = &fields[..comma.unwrap_or(fields.len())];
+        let equals = manifest_delimiter(field, '=').ok_or("test declaration requires path and compile-error fields")?;
+        let key = parse_manifest_key(field[..equals].trim())?;
+        let value = field[equals + 1..].trim();
+        if !value.starts_with(['"', '\'']) {
+            return Err(format!("test field `{key}` requires a quoted string"));
+        }
+        let destination = match key.as_str() {
+            "path" => &mut path,
+            "compile-error" => &mut compile_error,
+            _ => return Err(format!("unknown test field `{key}`")),
+        };
+        if destination.replace(parse_manifest_value_policy(value, false)?).is_some() {
+            return Err(format!("duplicate test field `{key}`"));
+        }
+        let Some(comma) = comma else { break; };
+        fields = &fields[comma + 1..];
+    }
+    let path = path.ok_or("test declaration requires a path")?;
+    let compile_error = compile_error.ok_or("test declaration requires a compile-error code")?;
+    if !matches!(compile_error.as_bytes(), [b'E', digits @ ..] if digits.len() == 4 && digits.iter().all(u8::is_ascii_digit)) {
+        return Err("compile-error must be an Oxid diagnostic code such as E0310".into());
+    }
+    Ok(ProjectTest { path, compile_error: Some(compile_error) })
+}
+
 fn parse_manifest_key(raw: &str) -> Result<String, String> {
     if raw.ends_with(',') { return Err("unexpected comma after manifest key".to_string()); }
     if raw.starts_with('"') { return parse_manifest_value(raw); }
@@ -1891,7 +1937,13 @@ fn parse_manifest_text_policy_spans_registry(text: &str, path: &Path, edition_on
                 manifest.configuration_error = Some(format!("unknown execution setting `{}` in {}", key, path.display()));
             }
             ("tests", _) => {
-                if manifest.tests.insert(key.clone(), value).is_some() {
+                let test = if strict_execution {
+                    parse_project_test(value_raw, value)
+                        .map_err(|error| format!("invalid test `{key}` in {}: {error}", path.display()))?
+                } else {
+                    ProjectTest { path: value, compile_error: None }
+                };
+                if manifest.tests.insert(key.clone(), test).is_some() {
                     manifest.configuration_error = Some(format!("duplicate test `{}` in {}", key, path.display()));
                 }
             }

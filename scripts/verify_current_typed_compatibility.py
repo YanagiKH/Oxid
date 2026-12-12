@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = "9283ef76d7d7ca6697ba8aef47763a7b9e048a0b"
-REVIEWED_PARENTS = ("9acaa0a2827c2281ac2e50dcf32139b30e798118",)
-REVIEWED_TREE = "9883f39b29ffd9d059d443a880df7ac95d0bc2de"
+REVIEWED_SOURCE = 'd6db2ef75c6655739b5468f8dcc65c1fc95d54ab'
+REVIEWED_PARENTS = ('ea9f20709bc1d4607b901ad7b7b4ac6b98b2dc9c',)
+REVIEWED_TREE = 'b6fb4715ac1b2630375383bb9c6003ea8f70fb79'
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
@@ -80,11 +80,11 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 369, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 371, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 41 and len(modified) == 143 and not added & modified,
+    require(len(added) == 41 and len(modified) == 144 and not added & modified,
             "wrong reviewed compiler delta membership")
     updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
     require(PUBLIC_TESTS <= added and updates <= modified

@@ -902,6 +902,42 @@ impl PreparedPackageProject<'_> {
             .map_err(|errors| preparation_message(self.project().sources(), &errors))
     }
 
+    pub(crate) fn source_test_preflight(&self, compile_error: Option<&str>) -> Result<(), String> {
+        match compile_error {
+            Some(expected) => self.expect_check_error(expected),
+            None => self.source_package_preflight(Some(true)),
+        }
+    }
+
+    pub(crate) fn expect_check_error(&self, expected: &str) -> Result<(), String> {
+        let project = self.project();
+        let entry = match &self.sources {
+            PreparedSources::Single(_) => project.modules().first(),
+            PreparedSources::Packages(package) => package
+                .context
+                .target(0)
+                .and_then(|module| project.modules().get(module.0)),
+        };
+        let file = entry.ok_or("missing test entry source")?.file;
+        match self.checked() {
+            Ok(_) => Err(format!(
+                "expected compiler error {expected}, but the test source passed checking"
+            )),
+            Err(errors) => {
+                if matches!(errors.as_slice(), [error] if error.code == expected
+                    && matches!(error.stage, "resolve" | "type" | "ownership")
+                    && error.primary.is_some_and(|span| span.file == file))
+                {
+                    return Ok(());
+                }
+                Err(format!(
+                    "expected only compiler error {expected} in the test entry\n{}",
+                    preparation_message(project.sources(), &errors)
+                ))
+            }
+        }
+    }
+
     fn project(&self) -> &ProjectSources {
         match &self.sources {
             PreparedSources::Single(project) => project,
