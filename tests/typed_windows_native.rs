@@ -143,8 +143,12 @@ fn main() -> i32 {
             let build = Command::new(env!("CARGO_BIN_EXE_oxid"))
                 .current_dir(&fixture.0)
                 .args(["build", "--profile", profile])
-                .output().unwrap();
-            assert!(build.status.success(), "{mode} {profile} {policy}: {build:?}");
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{mode} {profile} {policy}: {build:?}"
+            );
             let deployed = fixture.0.join("deployed.exe");
             fs::rename(fixture.0.join(".oxid/bin/hosted-loop.exe"), &deployed).unwrap();
             fs::remove_dir_all(fixture.0.join(".oxid")).unwrap();
@@ -154,15 +158,23 @@ fn main() -> i32 {
                 .current_dir(&fixture.0)
                 .env("PATH", fixture.0.join("no-tools"))
                 .env_remove("OXID_LLVM_BIN")
-                .output().unwrap();
+                .output()
+                .unwrap();
             if policy == "hosted" {
-                assert_eq!(output.status.code(), Some(status), "{mode} {profile}: {output:?}");
+                assert_eq!(
+                    output.status.code(),
+                    Some(status),
+                    "{mode} {profile}: {output:?}"
+                );
                 assert_eq!(output.stdout, stdout, "{mode} {profile}: {output:?}");
                 assert!(output.stderr.is_empty(), "{mode} {profile}: {output:?}");
             } else {
                 assert_eq!(output.status.code(), Some(1), "{mode}: {output:?}");
                 assert!(output.stdout.is_empty(), "{mode}: {output:?}");
-                assert!(String::from_utf8_lossy(&output.stderr).contains("fuel"), "{mode}: {output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("fuel"),
+                    "{mode}: {output:?}"
+                );
             }
         }
     }
@@ -667,7 +679,11 @@ fn invalid_test_signatures_scope_and_runtime_errors_never_report_success() {
         text.contains("E0601") && text.contains("\"passed\":0,\"failed\":1"),
         "{text}"
     );
-    fs::write(fixture.0.join("tests/smoke.ox"), "fn main()->i32{return 0;}").unwrap();
+    fs::write(
+        fixture.0.join("tests/smoke.ox"),
+        "fn main()->i32{return 0;}",
+    )
+    .unwrap();
     let valid = fixture.invoke(&["test", "--message-format=json"]);
     assert!(valid.status.success(), "{valid:?}");
     let report = String::from_utf8(valid.stdout).unwrap();
