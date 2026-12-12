@@ -83,7 +83,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 
 ### Files, networking, and other languages
 
-- **Local I/O:** text files, directory listings, environment variables, clocks, and sleep helpers
+- **Local I/O** supports text files, directory listings, clocks and environment variables. Native projects also support binary streams and [exclusive file locks](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers).
 - **External programs:** launch processes, collect exit codes or standard output, and call Python, Java, or Go through process adapters
 - **C/C++ and host adapters:** four linked native helpers plus generated Python, Java, Go, C, and C++ adapters that launch Oxid
 - **Local HTTP and Discord logic:** reusable TCP listeners, timeout-bounded HTTP helpers, routing, and Discord command/interaction dispatch; gateway transport remains external

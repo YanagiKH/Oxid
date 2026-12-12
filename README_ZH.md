@@ -83,7 +83,7 @@ oxid test
 
 ### 檔案、網路與跨語言串接
 
-- **本機 I/O：** 文字檔案、目錄列表、環境變數、時間查詢與 sleep 函式
+- **本機 I/O** 可讀寫文字檔、列出目錄、查詢時間和環境變數。原生專案也能處理二進位串流，並使用[檔案獨佔鎖](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)。
 - **外部程式：** 啟動程序、取得結束碼或標準輸出，透過程序轉接器呼叫 Python、Java 或 Go
 - **C/C++ 與主程式轉接器：** 四個已連結的原生輔助函式，以及能啟動 Oxid 的 Python、Java、Go、C、C++ 轉接程式產生器
 - **本機 HTTP 與 Discord 邏輯：** 可重複使用的 TCP listener、有逾時限制的 HTTP 函式、路由，以及 Discord 指令與互動分派；gateway 傳輸仍由外部處理
