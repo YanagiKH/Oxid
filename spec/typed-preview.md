@@ -460,6 +460,19 @@ checks that the path is unused and creates it in one operation. An existing
 file returns `Error(17)` with its contents intact. A successful call returns
 an owned file for writing.
 
+`std::fs::try_open_locked(&path)` opens or creates a regular file for
+reading and writing without truncation. It checks the opened file and makes
+one nonblocking exclusive lock attempt. A successful `OpenResult::Opened`
+owns the lock with the file. Moving the file transfers the lock. Explicit
+close, drop and process exit release it. Contention returns `Error(11)`.
+On failure the caller receives no handle, but a newly created file may remain.
+
+Linux and macOS use advisory `flock` locks. Windows uses `LockFile` over the
+whole file, which can also prevent ordinary reads and writes through other
+handles. Filesystem support varies, particularly on network mounts. The
+nonblocking guarantee applies to the lock attempt. Opening a path and
+accessing storage can still take time.
+
 `std::fs::read_some(&mut file, &mut bytes)` and
 `std::fs::write_some(&mut file, &bytes)` use the existing partial I/O status
 enums from `std::io`. They expose partial progress, EOF and immediate errors;

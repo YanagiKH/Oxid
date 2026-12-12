@@ -107,11 +107,15 @@ impl Directory {
     }
 
     fn project(source: &str) -> Self {
+        Self::with_entry(source, "result")
+    }
+
+    fn with_entry(source: &str, entry: &str) -> Self {
         let project = Self::new();
         fs::write(project.0.join("main.ox"), source).unwrap();
         fs::write(
             project.0.join("oxid.toml"),
-            "[project]\nname=\"append\"\nedition=\"typed-preview\"\nentry=\"main.ox\"\n[build]\nentry-mode=\"result\"\n",
+            format!("[project]\nname=\"append\"\nedition=\"typed-preview\"\nentry=\"main.ox\"\n[build]\nentry-mode=\"{entry}\"\n"),
         ).unwrap();
         project
     }
@@ -254,6 +258,159 @@ fn native_create_new_acquires_the_file_at_most_once_after_source_removal() {
             command
                 .current_dir(&deployment.0)
                 .env("PATH", deployment.0.join("missing-tools"));
+            command
+        });
+    }
+}
+
+const LOCKED: &str = r#"
+use std::fs::try_open_locked;
+use std::fs::OpenResult;
+use std::fs::close;
+use std::fs::FileStatus;
+use std::io::read_some;
+use std::io::ReadSomeStatus;
+use std::io::write_some;
+use std::io::WriteSomeStatus;
+
+fn main() -> i32 {
+    let path = b"entries.bin";
+    let opened = try_open_locked(&path);
+    match opened {
+        OpenResult::Opened(value) => {
+            let mut file = value;
+            let ready = b"R";
+            let sent = write_some(&ready);
+            match sent {
+                WriteSomeStatus::Written(count) => { if count != 1 { return 81; } },
+                WriteSomeStatus::Error(code) => { return 82; },
+            }
+            let mut byte = b".";
+            let received = read_some(&mut byte);
+            match received {
+                ReadSomeStatus::Data(count) => { return 41; },
+                ReadSomeStatus::Eof => {},
+                ReadSomeStatus::Error(code) => { return 83; },
+            }
+            let status = close(&mut file);
+            match status {
+                FileStatus::Ok => {},
+                FileStatus::Error(code) => { return 84; },
+            }
+            let again = try_open_locked(&path);
+            match again {
+                OpenResult::Opened(second) => { return 42; },
+                OpenResult::Error(code) => { return 85; },
+                OpenResult::MemoryLimit => { return 86; },
+                OpenResult::AllocationFailed => { return 87; },
+            }
+        },
+        OpenResult::Error(code) => { return code; },
+        OpenResult::MemoryLimit => { return 88; },
+        OpenResult::AllocationFailed => { return 89; },
+    }
+}
+"#;
+
+fn check_file_lock(root: &Path, command: impl Fn() -> Command) {
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+    let path = root.join("entries.bin");
+    assert!(!path.exists());
+    let clean = || {
+        let out = command().output().unwrap();
+        assert_eq!(out.status.code(), Some(42), "{out:?}");
+        assert_eq!(out.stdout, b"R", "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+    };
+    clean();
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    fs::write(&path, b"preserved\x00\xff").unwrap();
+    for release in ["close", "return", "kill"] {
+        let mut owner = command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0];
+        owner
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut ready)
+            .unwrap();
+        assert_eq!(ready, *b"R");
+        let mut other = command()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while other.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(30) {
+                let _ = other.kill();
+                let _ = owner.kill();
+                let _ = other.wait();
+                let _ = owner.wait();
+                panic!("lock contention blocked");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let busy = other.wait_with_output().unwrap();
+        assert_eq!(busy.status.code(), Some(11), "{busy:?}");
+        assert!(busy.stdout.is_empty(), "{busy:?}");
+        assert!(busy.stderr.is_empty(), "{busy:?}");
+        match release {
+            "kill" => {
+                owner.kill().unwrap();
+                owner.wait().unwrap();
+            }
+            _ => {
+                if release == "return" {
+                    owner.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+                }
+                let result = owner.wait_with_output().unwrap();
+                assert_eq!(
+                    result.status.code(),
+                    Some(if release == "return" { 41 } else { 42 }),
+                    "{result:?}"
+                );
+            }
+        }
+        clean();
+        assert_eq!(fs::read(&path).unwrap(), b"preserved\x00\xff");
+    }
+}
+
+#[test]
+fn interpreted_file_lock_prevents_concurrent_access_until_release() {
+    let project = Directory::with_entry(LOCKED, "process");
+    check_file_lock(&project.0, || project.compiler(&["run"]));
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7 and a supported native target"]
+fn standalone_file_lock_prevents_concurrent_access_until_release() {
+    let llvm = std::env::var_os("OXID_TEST_LLVM_BIN").unwrap();
+    for profile in ["dev", "release"] {
+        let project = Directory::with_entry(LOCKED, "process");
+        let built = project
+            .compiler(&["build", "--profile", profile])
+            .env("OXID_LLVM_BIN", &llvm)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let deployment = Directory::new();
+        let name = format!("append{}", std::env::consts::EXE_SUFFIX);
+        let executable = deployment.0.join(&name);
+        fs::copy(project.0.join(".oxid/bin").join(&name), &executable).unwrap();
+        fs::remove_dir_all(&project.0).unwrap();
+        check_file_lock(&deployment.0, || {
+            let mut command = Command::new(&executable);
+            command
+                .current_dir(&deployment.0)
+                .env("PATH", deployment.0.join("no-tools"));
             command
         });
     }

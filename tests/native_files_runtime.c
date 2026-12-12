@@ -52,6 +52,32 @@ static void retained(void) {
     assert(fd >= 0 && read(fd, bytes, sizeof(bytes)) == 8 && !memcmp(bytes, "retained", 8));
     assert(close(fd) == 0);
 }
+static void locked_file_lifetime(void) {
+    char path[] = "locked.bin";
+    oxid_file_open_result owner, other;
+    oxid_binary_result result;
+    char input[] = "data";
+    for (int i = 0; i < 32; ++i) {
+        assert(operation(9, NULL, path, 10, &owner) == 0 && owner.tag == 0);
+        assert(operation(3, &owner.value.file, input, 4, &result) == 0);
+        assert(result.tag == 0 && result.value == 4);
+        for (int j = 0; j < 64; ++j) {
+            assert(operation(9, NULL, path, 10, &other) == 0);
+            assert(other.tag == 1 && other.value.error == 11);
+            assert(execution_heap.ledger.live_allocations == 1 && execution_heap.ledger.live_bytes == 32);
+        }
+        if (i % 2) __oxid_file_drop(&owner.value.file);
+        else assert(operation(5, &owner.value.file, NULL, 0, &result) == 0 && result.tag == 0);
+        assert(operation(9, NULL, path, 10, &other) == 0 && other.tag == 0);
+        char copy[4] = {0};
+        assert(operation(2, &other.value.file, copy, 4, &result) == 0);
+        assert(result.tag == 0 && result.value == 4 && !memcmp(copy, input, 4));
+        oxid_heap_cleanup(&execution_heap);
+        assert(execution_heap.ledger.live_allocations == 0 && execution_heap.ledger.live_bytes == 0);
+        assert(execution_heap.ledger.allocations == execution_heap.ledger.releases);
+    }
+    assert(unlink(path) == 0);
+}
 int main(void) {
     __oxid_bytebuf_start();
     int seed = open("keep.bin", O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -133,5 +159,8 @@ int main(void) {
     assert(__oxid_file_valid(&forged) == OXID_BUFFER_DESCRIPTOR);
     __oxid_bytebuf_cleanup();
     assert(unlink("keep.bin") == 0);
+    __oxid_bytebuf_start();
+    locked_file_lifetime();
+    __oxid_bytebuf_cleanup();
     return 0;
 }
