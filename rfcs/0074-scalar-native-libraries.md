@@ -2,11 +2,10 @@
 
 Status: experimental.
 
-This slice adds an explicit Linux shared-library workflow to the typed compiler.
-It establishes one real C ABI callable by C, Rust and Python without launching
-the Oxid executable at call time. It does not complete release gate G7: owned
-resources, callbacks, native Python-extension packaging and migration tooling
-remain unsupported.
+Typed libraries expose a C ABI callable by C, Rust and Python without launching
+the Oxid executable at call time. The example below builds a Linux shared
+library. [Native libraries](../docs/NATIVE_LIBRARIES.md) covers static linking
+and platform-specific filenames.
 
 ```sh
 oxid --edition typed-preview library --export crate::line_total \
@@ -42,7 +41,7 @@ Helper bodies admit only bool, i32 and unit scalars, bounded while loops, direct
 calls and existing scalar control flow. Resources, references, arrays, wider
 scalars, floats, characters, I/O, recursion and hosted execution are unsupported.
 
-The generated header declares fixed-width types, a version function and one
+The default header declares fixed-width types, a version function and one
 call symbol. For an `i32` result:
 
 ```c
@@ -54,17 +53,28 @@ For a `bool` result, the call symbol is `oxid_library_call_bool_v1` and the
 output is `uint8_t *out`. A successful call writes `0` for `false` or `1` for
 `true`. The distinct symbol lets a loader reject a mismatched output type.
 
+With `--callback`, the exported function is `oxid_library_visit_v1`.
+After the source arguments it takes `void (*visit)(void *, int32_t)` and
+`void *context`. Metadata records the callback signature in `callback`.
+A null visitor fails before execution. A null context is allowed. On success,
+the visitor receives the unchanged context and the result (0 or 1 for bool)
+exactly once, synchronously on the calling thread. The host owns both pointers,
+keeps them valid until return and must prevent unwinding across this boundary.
+No pointers escape into Oxid source or persist after the call. Each reentrant
+host call starts a new allowance. Host callback execution is outside the
+Oxid execution budget. Source-level indirect calls remain unsupported.
+
 The concrete header contains the exact selected parameter list. Header and
 metadata must accompany the matching library; the ABI version alone is not a
 substitute for checking its signature. Status values are:
 
 | Value | Meaning |
 | --- | --- |
-| 0 | success; one result is written |
+| 0 | one result written or delivered to the callback |
 | 1 | checked integer overflow, including MIN/-1 division or remainder |
 | 2 | division or remainder by zero |
 | 3 | shared invocation fuel exhausted |
-| 4 | null or detectably misaligned output pointer |
+| 4 | null or detectably misaligned output pointer, or null visitor |
 
 `out` remains caller-owned and must otherwise identify live, writable, naturally
 aligned `int32_t` or `uint8_t` storage as declared in the header. Its memory
@@ -130,5 +140,5 @@ errors with unchanged output, null/misaligned output, exact fuel exhaustion,
 loops, short-circuit control flow, concurrent calls, independent load/unload,
 symbol visibility and unchanged host signal/descriptor state. Source checking
 alone does not establish these native behaviors. Resource-bearing FFI ownership,
-reentrant callbacks and packaged Python native extensions remain outside this
+asynchronous callbacks and packaged Python native extensions remain outside this
 experimental contract.

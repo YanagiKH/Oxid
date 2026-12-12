@@ -82,7 +82,7 @@
         "Migration tooling explicitly reports unsupported features, and Python native extensions support standard packaging."
       ],
       "remaining": [
-        "Experimental Linux scalar shared libraries provide direct C, Rust and Python calls with returning errors and per-invocation execution limits. An experimental PEP 517 backend builds and installs real CPython extension wheels and source distributions. Resource-bearing ownership, callbacks, broader ABI/platform support and migration tooling remain incomplete."
+        "Scalar libraries support C, Rust and Python callers, returning errors and synchronous result callbacks with borrowed host contexts. An experimental PEP 517 backend builds and installs real CPython extension wheels and source distributions. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration tooling remain incomplete."
       ]
     },
     {

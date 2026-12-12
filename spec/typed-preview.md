@@ -487,10 +487,15 @@ error contracts.
 `oxid --edition typed-preview library --export crate::NAME --output NEW_DIRECTORY SOURCE`
 builds a shared library on Linux or macOS x86_64/ARM64 and Windows MSVC x64.
 The selected root function must be public, take only `i32` parameters and return
-`i32`. The generated
-header exposes a fixed status-returning C ABI with caller-owned output storage.
-Arithmetic errors and execution exhaustion return to the host without changing
-that output. Every invocation owns its bounded execution allowance.
+`i32` or `bool`. The generated header declares a status-returning C function.
+The default interface writes to caller-owned output storage only on success.
+With `--callback`, `oxid_library_visit_v1` takes a C callback and a borrowed
+context pointer following the source arguments. On success it invokes the
+callback exactly once on the calling thread with the context and an `int32_t`
+result (Boolean values are 0 and 1). A null callback returns status 4 before
+evaluation. Errors never invoke the callback. No pointers are retained.
+Every invocation owns its bounded execution allowance, including reentrant
+calls from a callback. The allowance covers Oxid code only.
 
 Helpers support `bool`, `i32`, unit, conditions, loops and direct calls; all loaded
 declarations are checked, including unused functions. Owned values, references,
