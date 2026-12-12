@@ -16,7 +16,7 @@ struct ControlCarriers {
     witness: &'static RawOwnedProgram,
     witness_argument: &'static (),
     time_inventory: termination::Inventory,
-    time_and_file_checks: [bool; 6],
+    time_and_file_checks: [bool; 7],
     entry_argument: hir::DefId,
     entry_function: Option<&'static RawOwnedFunction>,
     function_iterator: std::slice::Iter<'static, RawOwnedFunction>,
@@ -75,6 +75,7 @@ pub(super) fn allowed<W: PlanWitness>(witness: &W, entry: hir::DefId) -> bool {
         return false;
     }
     let process = raw.builtins.process();
+    let has_random = process.contains(termination::Function::RandomU32);
     let mut has_byte_io = false;
     for operation in experimental::Function::ALL {
         if witness.experimental_function(operation).is_some() {
@@ -110,13 +111,13 @@ pub(super) fn allowed<W: PlanWitness>(witness: &W, entry: hir::DefId) -> bool {
             return false;
         }
         if !match function.result {
-            ValueTy::Scalar(ty) => scalar(ty, has_byte_io),
+            ValueTy::Scalar(ty) => scalar(ty, has_byte_io, has_random),
             ValueTy::Owned(ty) => has_byte_io && aggregate(ty, &enumerations),
         } {
             return false;
         }
         for local in &function.locals {
-            if !scalar(local.ty, has_byte_io) {
+            if !scalar(local.ty, has_byte_io, has_random) {
                 return false;
             }
         }
@@ -152,11 +153,12 @@ fn canonical_enum(id: EnumId, allowed: &StatusEnums) -> bool {
         || Some(id) == allowed[3]
         || Some(id) == allowed[4]
 }
-fn scalar(ty: hir::Ty, has_byte_io: bool) -> bool {
+fn scalar(ty: hir::Ty, has_byte_io: bool, has_random: bool) -> bool {
     matches!(
         ty,
         hir::Ty::Bool | hir::Ty::I32 | hir::Ty::Unit | hir::Ty::I64
     ) || (has_byte_io && ty == hir::Ty::U8)
+        || (has_random && ty == hir::Ty::U32)
 }
 
 #[cfg(test)]

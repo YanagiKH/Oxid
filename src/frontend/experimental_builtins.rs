@@ -47,6 +47,7 @@ pub(in crate::frontend) enum Item {
     ReadVariable,
     CreateNew,
     AllocationId,
+    RandomU32,
 }
 impl Item {
     pub const ALL: [Self; 34] = [
@@ -128,6 +129,7 @@ impl Item {
             Self::MonotonicMillis => "monotonic_millis",
             Self::SleepMillis => "sleep_millis",
             Self::UnixMillis => "unix_millis",
+            Self::RandomU32 => "try_u32",
         }
     }
     pub fn family(self) -> usize {
@@ -153,6 +155,7 @@ impl Item {
             | Self::WaitForTermination
             | Self::WaitForStdin => 5,
             Self::MonotonicMillis | Self::SleepMillis | Self::UnixMillis => 6,
+            Self::RandomU32 => 7,
             _ => 0,
         }
     }
@@ -163,6 +166,7 @@ impl Item {
             4 => ["std", "env", self.name()],
             5 => ["std", "process", self.name()],
             6 => ["std", "time", self.name()],
+            7 => ["std", "random", self.name()],
             _ => ["std", "io", self.name()],
         }
     }
@@ -201,6 +205,7 @@ impl Item {
             Self::MonotonicMillis => Function::MonotonicMillis,
             Self::SleepMillis => Function::SleepMillis,
             Self::UnixMillis => Function::UnixMillis,
+            Self::RandomU32 => Function::RandomU32,
 
             _ => return None,
         })
@@ -309,6 +314,7 @@ pub(in crate::frontend) enum Function {
     ReadVariable,
     CreateNew,
     AllocationId,
+    RandomU32,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -339,6 +345,7 @@ impl Function {
             Self::MonotonicMillis => Some(super::termination::Function::MonotonicMillis),
             Self::SleepMillis => Some(super::termination::Function::SleepMillis),
             Self::UnixMillis => Some(super::termination::Function::UnixMillis),
+            Self::RandomU32 => Some(super::termination::Function::RandomU32),
             _ => None,
         }
     }
@@ -414,6 +421,7 @@ impl Function {
             Self::MonotonicMillis => Item::MonotonicMillis,
             Self::SleepMillis => Item::SleepMillis,
             Self::UnixMillis => Item::UnixMillis,
+            Self::RandomU32 => Item::RandomU32,
         }
     }
     pub fn result_enum(self) -> Option<Enumeration> {
@@ -454,7 +462,7 @@ impl Function {
         let scalar = |ty| ParameterTy::Value(ValueTy::Scalar(ty));
         let (parameters, count) = match self {
             New | ArgCount | EnableTermination | TerminationRequested | MonotonicMillis
-            | UnixMillis => ([unit; 3], 0),
+            | UnixMillis | RandomU32 => ([unit; 3], 0),
             WaitForTermination | WaitForStdin | SleepMillis => ([scalar(Ty::I32), unit, unit], 1),
             Take => ([exclusive, unit, unit], 1),
             Len | Capacity | AllocationId => ([shared, unit, unit], 1),
@@ -482,7 +490,7 @@ impl Function {
         let result = match self {
             New | Take => ValueTy::Owned(AggregateTy::ByteBuf),
             Len | Capacity | ArgCount => ValueTy::Scalar(Ty::I32),
-            MonotonicMillis | UnixMillis | AllocationId => ValueTy::Scalar(Ty::I64),
+            MonotonicMillis | UnixMillis | AllocationId | RandomU32 => ValueTy::Scalar(Ty::I64),
             Truncate => ValueTy::Scalar(Ty::Unit),
             EnableTermination | TerminationRequested | WaitForTermination | WaitForStdin
             | SleepMillis => ValueTy::Scalar(Ty::Bool),
@@ -545,6 +553,7 @@ const FILE_REGULAR_READ_ITEM_BIT: usize = 49;
 const READ_VARIABLE_ITEM_BIT: usize = 50;
 const FILE_CREATE_NEW_ITEM_BIT: usize = 51;
 const ALLOCATION_ID_ITEM_BIT: usize = 52;
+const RANDOM_U32_ITEM_BIT: usize = 53;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -554,6 +563,7 @@ impl Item {
             Self::ReadVariable => READ_VARIABLE_ITEM_BIT,
             Self::CreateNew => FILE_CREATE_NEW_ITEM_BIT,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
+            Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
             Self::EnableTermination => PROCESS_ITEM_START,
             Self::TerminationRequested => PROCESS_ITEM_START + 1,
@@ -572,8 +582,11 @@ impl Inventory {
         let original = (self.bits() >> PROCESS_ITEM_START) as u8
             & ((1 << (FILE_APPEND_ITEM_BIT - PROCESS_ITEM_START)) - 1);
         let stdin_wait = ((self.bits() >> STDIN_WAIT_ITEM_BIT) & 1) as u8;
+        let random_u32 = ((self.bits() >> RANDOM_U32_ITEM_BIT) & 1) as u8;
         Inventory::from_bits(
-            original | (stdin_wait << super::termination::Function::WaitStdin as u8),
+            original
+                | (stdin_wait << super::termination::Function::WaitStdin as u8)
+                | (random_u32 << super::termination::Function::RandomU32 as u8),
         )
     }
     pub(in crate::frontend) fn admit_process(self, item: super::termination::Function) -> Self {
@@ -647,7 +660,8 @@ impl Inventory {
             assert!(FILE_REGULAR_READ_ITEM_BIT < READ_VARIABLE_ITEM_BIT);
             assert!(READ_VARIABLE_ITEM_BIT < FILE_CREATE_NEW_ITEM_BIT);
             assert!(FILE_CREATE_NEW_ITEM_BIT < ALLOCATION_ID_ITEM_BIT);
-            assert!(ALLOCATION_ID_ITEM_BIT < 60);
+            assert!(ALLOCATION_ID_ITEM_BIT < RANDOM_U32_ITEM_BIT);
+            assert!(RANDOM_U32_ITEM_BIT < 60);
         }
         debug_assert!(legacy < 9);
         ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
@@ -666,6 +680,7 @@ impl Inventory {
                 | Item::MonotonicMillis
                 | Item::SleepMillis
                 | Item::UnixMillis
+                | Item::RandomU32
         ) {
             return false;
         }
@@ -754,6 +769,7 @@ impl Inventory {
                 | Item::MonotonicMillis
                 | Item::SleepMillis
                 | Item::UnixMillis
+                | Item::RandomU32
         ) {
             return self;
         }

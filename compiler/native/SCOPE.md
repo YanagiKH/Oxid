@@ -62,7 +62,8 @@ to pause the current thread. These functions work in result and process mode.
 Both clocks return `i64` milliseconds. An unavailable monotonic clock returns
 `-1`. An unavailable Unix clock returns the smallest `i64` value. Sleep returns
 true on completion, including a zero duration, and false for a negative duration
-or failed wait.
+or failed wait. Call `std::random::try_u32()` for an operating-system random word.
+It returns a nonnegative `i64` or `-1` when unavailable.
 In a process entry, import `enable_termination_notifications`,
 `termination_requested`, `wait_for_termination` and `wait_for_stdin` from
 `std::process`. Enable notifications before waiting. SIGINT and SIGTERM then

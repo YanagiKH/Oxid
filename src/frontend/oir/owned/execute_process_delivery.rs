@@ -135,6 +135,8 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             }
             Function::UnixMillis => V::from_wide(crate::program_termination::unix_millis())
                 .expect("sealed i64 clock storage"),
+            Function::RandomU32 => V::from_wide(crate::program_termination::random_u32())
+                .expect("sealed i64 randomness storage"),
             Function::WaitForTermination | Function::WaitForStdin | Function::SleepMillis => {
                 let Scalar::I32(timeout_ms) = self.experimental_scalar(frame, 0, span)? else {
                     return Err(bad("process timeout type", span));

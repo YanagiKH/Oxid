@@ -17,6 +17,7 @@ use crate::model::argument_bytes_binding;
 use crate::model::environment_binding;
 use crate::model::unix_millis_binding;
 use crate::model::sleep_millis_binding;
+use crate::model::random_u32_binding;
 use crate::model::is_time_operation;
 use crate::model::enable_termination_binding;
 use crate::model::wait_for_termination_binding;
@@ -432,6 +433,11 @@ fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
         return byte_buffer_call(&mut *c, byte_operation_code(target), depth);
     }
     if is_time_operation(target) { return time_call(&mut *c, target, depth); }
+    if target == random_u32_binding() {
+        expect(&mut *c, 20); expect(&mut *c, 21);
+        if c.error != 0 { return invalid(); }
+        return crate::emit::random_u32(&mut *c);
+    }
     if is_termination_operation(target) { return termination_call(&mut *c, target, depth); }
     if target == argument_count_binding() {
         expect(&mut *c, 20); expect(&mut *c, 21);

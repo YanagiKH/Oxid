@@ -543,6 +543,60 @@ fn native_unix_clock_matches_the_host_after_source_free_relocation() {
     }
 }
 
+const RANDOM_SOURCE: &str = r#"
+use std::random::try_u32 as random_word;
+fn main() -> i32 {
+    for index in 0..8 {
+        let word = random_word();
+        if word == -1i64 { return 1; }
+        if word < 0i64 || word > 4294967295i64 { return 2; }
+        let converted = word.to_u32_checked();
+        if converted.to_i64_checked() != word { return 3; }
+    }
+    return 42;
+}
+"#;
+
+#[test]
+fn typed_system_random_returns_unsigned_words() {
+    if !SUPPORTED && !WINDOWS_CONSOLE_SUPPORTED {
+        return;
+    }
+    let fixture = Fixture::result_project(RANDOM_SOURCE);
+    let output = fixture.command(&["run"]).output().unwrap();
+    assert_result(&output, 42);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7 and a supported native target"]
+fn native_system_random_runs_after_source_free_relocation() {
+    if !SUPPORTED && !WINDOWS_CONSOLE_SUPPORTED {
+        return;
+    }
+    let llvm = std::env::var_os("OXID_TEST_LLVM_BIN").expect("OXID_TEST_LLVM_BIN is required");
+    for profile in ["dev", "release"] {
+        let fixture = Fixture::result_project(RANDOM_SOURCE);
+        let built = fixture
+            .command(&["build", "--profile", profile])
+            .env("OXID_LLVM_BIN", &llvm)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{profile}: {built:?}");
+        let deployment = Fixture::fresh("random-deployment");
+        let artifact = format!("worker{}", std::env::consts::EXE_SUFFIX);
+        let executable = deployment.0.join(&artifact);
+        fs::copy(fixture.0.join(".oxid/bin").join(&artifact), &executable).unwrap();
+        fs::remove_dir_all(&fixture.0).unwrap();
+        let output = Command::new(executable)
+            .current_dir(&deployment.0)
+            .env("PATH", deployment.0.join("missing-tools"))
+            .env("OXID_PATH", deployment.0.join("missing-source"))
+            .output()
+            .unwrap();
+        assert_result(&output, 42);
+    }
+}
+
 fn assert_unix_sample(output: &std::process::Output, before: SystemTime) {
     let after = SystemTime::now();
     assert!(
