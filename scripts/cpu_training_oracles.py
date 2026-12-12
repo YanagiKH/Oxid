@@ -115,11 +115,24 @@ def mlp_model(a,w,b,t):
  return average([(x-y)**2 for x,y in zip(p,t)])
 
 
+def shared_linear(a, w):
+    return average([x * weight + 2 * weight for x in a for weight in w])
+
+
 cases=[
  {'name':'square-alias','data':[('a',1,2,[1.5,-2.0])],'ops':[('s','multiply','a','a'),('root','mean','s')],'function':square_model,'gradients':['a']},
  {'name':'matmul-mean','data':[('a',2,3,[-1.0,0.2,1.5,0.7,-0.9,0.3]),('b',3,2,[0.5,-0.6,1.2,0.8,-0.4,1.1])],'ops':[('p','matmul','a','b'),('root','mean','p')],'function':mat_model,'gradients':['a','b']},
  {'name':'branched-alias','data':[('a',1,3,[-0.5,0.7,2.0])],'ops':[('s','multiply','a','a'),('d','add','a','a'),('v','add','s','d'),('root','mean','v')],'function':branched,'gradients':['a']},
  {'name':'matrix-bias-relu-mse','data':[('a',2,2,[0.2,-0.4,1.5,0.7]),('w',2,2,[-0.3,0.8,0.6,-1.1]),('b',1,2,[0.25,-0.15]),('t',2,2,[0.1,-0.3,0.5,0.4])],'ops':[('z','matmul','a','w'),('h','add_rows','z','b'),('p','relu','h'),('root','mse','p','t')],'function':mlp_model,'gradients':['a','w','b','t']},
+ {'name': 'linear-relu-mse',
+  'data': [('a', 2, 2, [0.2, -0.4, 1.5, 0.7]), ('w', 2, 2, [-0.3, 0.8, 0.6, -1.1]),
+           ('b', 1, 2, [0.25, -0.15]), ('t', 2, 2, [0.1, -0.3, 0.5, 0.4])],
+  'ops': [('p', 'linear_relu', 'a', 'w', 'b'), ('root', 'mse', 'p', 't')],
+  'function': mlp_model, 'gradients': ['a', 'w', 'b', 't']},
+ {'name': 'linear-shared-bias',
+  'data': [('a', 3, 1, [-0.5, 1.0, 3.0]), ('w', 1, 2, [-4.0, 0.75])],
+  'ops': [('b', 'add', 'w', 'w'), ('p', 'linear', 'a', 'w', 'b'), ('root', 'mean', 'p')],
+  'function': shared_linear, 'gradients': ['a', 'w']},
  {'name':'unreachable-nan','data':[('a',1,2,[1.5,-2.0]),('n',1,2,[float('nan'),float('nan')])],'ops':[('unused','multiply','a','n'),('root','mean','a')],'function':lambda a,n:average(a),'gradients':['a']},
 ]
 

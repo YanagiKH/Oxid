@@ -388,6 +388,11 @@ fn rejects_foreign(graph: &mut Graph, own: &Variable, foreign: &Variable, sample
         TensorResult::Ok(node) => { return false; },
         TensorResult::Err(error) => { if !invalid_node(error) { return false; } }
     }
+    let projected = crate::tensor::graph::linear(&mut *graph, &*own, &*own, &*foreign);
+    match projected {
+        TensorResult::Ok(node) => { return false; },
+        TensorResult::Err(error) => { if !invalid_node(error) { return false; } }
+    }
     let update = crate::tensor::graph::validate_sgd_update(&*sample, &*graph, &*foreign, 0.1);
     match update {
         TensorResult::Ok(done) => { return false; },
@@ -669,7 +674,61 @@ fn strided_inputs() -> i32 {
     return 0;
 }
 
+fn shared_layer(tape: &mut Graph, source: &Variable) -> i32 {
+    // Reuse x for all three inputs. At x = -1, x*x+x is exactly zero.
+    let plain = crate::tensor::graph::linear(&mut *tape, &*source, &*source, &*source);
+    match plain {
+        TensorResult::Ok(output) => {
+            let derived = crate::tensor::graph::backward(&mut *tape, &output);
+            if rejected_shape(derived) { return 188; }
+            let slope = [-1.0];
+            if !matches_gradient(&*tape, &*source, &slope) { return 189; }
+        },
+        TensorResult::Err(error) => { return 190; },
+    }
+    let positive = crate::tensor::graph::linear_relu(&mut *tape, &*source, &*source, &*source);
+    match positive {
+        TensorResult::Ok(output) => {
+            if crate::tensor::graph::count(&*tape) != 3 { return 191; }
+            let derived = crate::tensor::graph::backward(&mut *tape, &output);
+            if rejected_shape(derived) { return 192; }
+            let slope = [0.0];
+            if !matches_gradient(&*tape, &*source, &slope) { return 193; }
+            let wrong = crate::tensor::graph::concat_rows(&mut *tape, &*source, &*source);
+            match wrong {
+                TensorResult::Ok(two_rows) => {
+                    let invalid = crate::tensor::graph::linear(&mut *tape, &*source, &*source, &two_rows);
+                    match invalid {
+                        TensorResult::Ok(node) => { return 194; },
+                        TensorResult::Err(error) => { if !expected_error(error, false) { return 195; } },
+                    }
+                    if crate::tensor::graph::count(&*tape) != 4 { return 196; }
+                },
+                TensorResult::Err(error) => { return 197; },
+            }
+        },
+        TensorResult::Err(error) => { return 198; },
+    }
+    return 0;
+}
+
+fn dense_layers() -> i32 {
+    let made = crate::tensor::filled(1, 1, -1.0);
+    match made {
+        TensorResult::Ok(value) => {
+            let mut tape = crate::tensor::graph::create();
+            let added = crate::tensor::graph::input(&mut tape, &value);
+            match added {
+                TensorResult::Ok(source) => { return shared_layer(&mut tape, &source); },
+                TensorResult::Err(error) => { return 187; },
+            }
+        },
+        TensorResult::Err(error) => { return 186; },
+    }
+}
+
 fn main() -> i32 {
+    let layers = dense_layers(); if layers != 0 { return layers; }
     let strided = strided_inputs(); if strided != 0 { return strided; }
     let first = matrices(); if first != 0 { return first; }
     let shaped = matrix_layouts(); if shaped != 0 { return shaped; }
