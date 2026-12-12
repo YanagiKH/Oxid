@@ -107,7 +107,7 @@
         "Fixed workload comparisons preserve equivalent outputs and safety semantics, with raw measurements, environment, uncertainty and upgrade/recovery results."
       ],
       "remaining": [
-        "Native f64 matrix training includes SGD, Adam, AdamW and checkpoint recovery. Streaming training supports fixed-size shuffle windows and saves after each epoch. General tensor layouts, parallel data loading, larger models and complete performance acceptance remain incomplete.",
+        "Native f64 training includes an MLP and a recurrent model with shared weights. Strided inputs are copied into row-major matrices. General tensor views, parallel data loading and full performance acceptance remain incomplete.",
         "The six complete applications and comparative performance acceptance corpus remain incomplete."
       ]
     },

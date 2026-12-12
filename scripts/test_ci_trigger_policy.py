@@ -1550,7 +1550,7 @@ NATIVE_EVIDENCE_DIRECTORIES = (
     'current-native-files', 'current-file-worker', 'current-cpu-training', 'current-optimizer-math',
     'current-optimizer-checkpoints', 'current-optimizer-training',
     'current-data-pipeline', 'current-minibatch-training',
-    'current-streaming-training', 'current-seekable-streaming',
+    'current-streaming-training', 'current-sequence-training', 'current-seekable-streaming',
     'current-native-libraries',
 )
 
@@ -1609,11 +1609,12 @@ class NativeProjectEvidenceTests(unittest.TestCase):
 
     def test_native_checkout_and_complete_explicit_container_evidence_roster(self):
         _, paths = require_native_project_evidence(self.native)
-        self.assertEqual(len(paths), 35)
-        self.assertEqual(len(set(paths)), 35)
+        self.assertEqual(len(paths), 36)
+        self.assertEqual(len(set(paths)), 36)
         added = {
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-scalar-compiler",
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker",
+            "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-sequence-training",
         }
         self.assertTrue(added <= set(paths))
         self.assertEqual(len(set(paths) - added), 33)
