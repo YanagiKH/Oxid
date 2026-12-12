@@ -14,7 +14,9 @@
 
 實作與驗證範圍見 [RFC 0032](../rfcs/0032-typed-project-workflow.md)、[RFC 0033](../rfcs/0033-typed-path-dependencies.md)、[RFC 0034](../rfcs/0034-typed-local-locking.md)、[RFC 0035](../rfcs/0035-typed-workspaces.md)、[RFC 0038](../rfcs/0038-typed-source-packages.md)、[typed preview 規格](../spec/typed-preview.md) 與 [project workflow validation](architecture/project-workflow-validation.md)。CI 設定、工作分支功能與已發布版本分別記錄，不以設定存在或排程成功代替實際驗證結果。
 
-原生 CPU 訓練已加入 [三套件應用](../apps/cpu-training/README.md)：checked `f64` 矩陣、reverse-mode autograd、固定種子 MLP、SGD／Adam／AdamW 與雙檔 checkpoint resume。資料分批應用可載入成對矩陣，依種子洗牌並保留下一批的位置；獨立驗證比對數值差分、更新結果、收斂、損壞恢復與移除來源後部署。一般 tensor layout、大於記憶體的資料流程、較複雜模型及完整效能驗收仍待完成。
+[原生 CPU 訓練](../apps/cpu-training/README.md) 使用固定種子的多層感知器學習 XOR，支援 SGD、Adam 和 AdamW。矩陣可從指定起點與步幅的資料複製，包含反向讀取及重複取值。[分批訓練](../apps/minibatch-training/README.md) 可依種子洗牌並保存下一批的位置。
+
+[循環神經網路](../apps/sequence-training/README.md) 讀取連續四筆觀測值，學習快、慢兩種移動平均。四個時間步共用權重。驗證涵蓋數值梯度、未參與訓練的序列，以及分段續訓與連續訓練的結果比對。
 
 [串流訓練](../apps/streaming-training/README.md) 逐批讀取資料，支援指定起始列、固定種子的分組洗牌，並能在每輪存檔後繼續訓練。最新存檔損壞時可使用上一份完整存檔。
 

@@ -1928,7 +1928,7 @@
     },
     {
       "id": "native-cpu-tensor-training",
-      "summary": "Checked f64 tensors, reverse-mode gradients, optimizers, resumable minibatches and sequential dataset training",
+      "summary": "Checked f64 tensors, reverse-mode gradients, optimizers, streaming minibatches and resumable recurrent training",
       "status": "experimental",
       "classification": "production-path",
       "edition": "typed-preview",
@@ -1940,7 +1940,8 @@
         "apps/cpu-training/README.md",
         "apps/cpu-training/tensor/README.md",
         "apps/minibatch-training/README.md",
-        "apps/streaming-training/README.md"
+        "apps/streaming-training/README.md",
+        "apps/sequence-training/README.md"
       ],
       "implementation": [
         "apps/cpu-training/tensor/src/lib.ox",
@@ -1960,7 +1961,10 @@
         "apps/cpu-training/checkpoint/src/pipeline.ox",
         "apps/minibatch-training/src/main.ox",
         "apps/streaming-training/reader/src/lib.ox",
-        "apps/streaming-training/src/main.ox"
+        "apps/streaming-training/src/main.ox",
+        "apps/sequence-training/src/main.ox",
+        "apps/sequence-training/src/network.ox",
+        "apps/sequence-training/src/checkpoint.ox"
       ],
       "tests": [
         "apps/cpu-training/trainer/tests/tensor.ox",
@@ -1980,12 +1984,13 @@
         "scripts/verify_streaming_training.py",
         "scripts/test_streaming_training_oracle.py",
         "apps/streaming-training/tests/seek.ox",
-        "scripts/verify_seekable_streaming.py"
+        "scripts/verify_seekable_streaming.py",
+        "scripts/verify_sequence_training.py"
       ],
       "evidence": [
         "apps/cpu-training/README.md"
       ],
-      "limitations": "Row-major f64 matrices and row-bias broadcasting; configurable two-layer ReLU MLP. Sequential datasets use a fixed input buffer and caller-selected batches, with an optional zero-based start row that seeks directly to the selected suffix; skipped rows are not validated; the streaming example does not shuffle, save or resume. Existing resumable sessions hold their dataset in memory. General views, other dtypes, larger-model and complete performance qualification remain pending. Compiler limits and the configured shared heap budget apply; the default heap budget is 16 MiB."
+      "limitations": "Strided inputs are copied into row-major f64 matrices. The recurrent example uses four observations, two hidden units and full-batch SGD. Streaming training can shuffle bounded windows and resume at epoch boundaries. A seek skips validation of earlier rows. General tensor views, other data types and full performance qualification remain incomplete. The default shared heap budget is 16 MiB."
     },
     {
       "id": "typed-project-api-documentation",

@@ -154,6 +154,9 @@ CPU_PROJECTS = {
     "apps/streaming-training": tuple("apps/streaming-training/" + name for name in (
         "src/main.ox", "src/checkpoint.ox", "src/options.ox", "src/report.ox", "src/training.ox", "tests/reader.ox", "tests/seek.ox", "reader/src/lib.ox",
     )),
+    "apps/sequence-training": tuple("apps/sequence-training/" + name for name in (
+        "src/main.ox", "src/checkpoint.ox", "src/network.ox",
+    )),
 }
 
 FILE_WORKER = "apps/file-worker"
@@ -601,7 +604,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertEqual(len(verify_repo.fixture_data_sources(root) - compiler_data), 569)
         self.assertEqual(len(verify_repo.TYPED_MANIFEST_PROJECTS.keys() - GENERIC_OWNED_VECTOR_PROJECTS.keys()
                              - CORE_TYPE_PROJECTS.keys() - LIBRARY_PROJECTS.keys()
-                             - {"compiler/native", FILE_IO_PROJECT, FILE_WORKER}), 22)
+                             - {"compiler/native", FILE_IO_PROJECT, FILE_WORKER}), 19 + len(CPU_PROJECTS))
         self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 15)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-option-result"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-int-map"), 1)
@@ -769,10 +772,10 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertEqual(tuple(name for name in verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS
                                if name not in GENERIC_OWNED_VECTOR_PROJECTS and name not in CORE_TYPE_PROJECTS
                                and name not in LIBRARY_PROJECTS and name not in {"compiler/native", FILE_IO_PROJECT, FILE_WORKER}),
-                         (ENUM_LIBRARY, "apps/byte-reverse", "packages/utf8_text", "apps/utf8-normalize", "examples/typed-unicode-range", "packages/float_vector", "packages/matrix", "apps/cpu-training", "apps/minibatch-training", "apps/streaming-training"))
-        self.assertEqual(len(CPU_MEMBERS), 35)
+                         (ENUM_LIBRARY, "apps/byte-reverse", "packages/utf8_text", "apps/utf8-normalize", "examples/typed-unicode-range", "packages/float_vector", "packages/matrix", "apps/cpu-training", "apps/minibatch-training", "apps/streaming-training", "apps/sequence-training"))
+        self.assertEqual(len(CPU_MEMBERS), 38)
         self.assertEqual(sorted(name for name in language if name in CPU_MEMBERS), sorted(CPU_MEMBERS))
-        self.assertEqual([row for row in check_inventory if row[0] in CPU_PROJECTS], [("apps/cpu-training", True), ("apps/minibatch-training", True), ("apps/streaming-training", True)])
+        self.assertEqual([row for row in check_inventory if row[0] in CPU_PROJECTS], [("apps/cpu-training", True), ("apps/minibatch-training", True), ("apps/streaming-training", True), ("apps/sequence-training", True)])
         self.assertFalse(any(name in CPU_MEMBERS for name, _ in check_inventory + run_inventory))
         self.assertFalse(any(name in CPU_PROJECTS for name, _ in run_inventory))
         language = [name for name in language if name not in CPU_MEMBERS]
@@ -1148,8 +1151,9 @@ class PublishedRegistrationTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in calls],
                              [[str(Path(sys.executable).resolve()), command] for command in expected_commands])
             self.assertTrue(all(call.kwargs.get("input_text") == "" for call in calls[1:]))
-        cpu_calls = [call for call in predecessor_calls if call.kwargs.get("cwd") == verify_repo.ROOT / "apps/cpu-training"]
-        self.assertEqual([call.args[0] for call in cpu_calls], [[str(Path(sys.executable).resolve()), "check"]])
+        for project in CPU_PROJECTS:
+            cpu_calls = [call for call in predecessor_calls if call.kwargs.get("cwd") == verify_repo.ROOT / project]
+            self.assertEqual([call.args[0] for call in cpu_calls], [[str(Path(sys.executable).resolve()), "check"]])
         manifest_roots = {application} | {verify_repo.ROOT / name for name in ENUM_PROJECTS | BUFFER_PROJECTS | TEXT_PROJECTS | UNICODE_PROJECTS | VECTOR_PROJECTS | MATRIX_PROJECTS | CPU_PROJECTS | GROWABLE_VECTOR_PROJECTS}
         commands = [call.args[0] for call in predecessor_calls if call.kwargs.get("cwd") not in manifest_roots]
         self.assertFalse(any(str(verify_repo.ROOT / name) in command
@@ -1226,7 +1230,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertIn(f"{146 + 1 + 1 + application_members + len(ENUM_MEMBERS) + len(BUFFER_MEMBERS) + len(TEXT_MEMBERS) + len(UNICODE_MEMBERS) + len(VECTOR_MEMBERS) + len(MATRIX_MEMBERS) + len(CPU_MEMBERS) + len(GROWABLE_VECTOR_MEMBERS) + len(OWNED_TEXT_MEMBERS) + len(additional_members) + len(V2_OVERLAY_FILES) + len(WIDE_FILES) + core_member_count} language sources, "
                       f"{131 + 2 + 1 + len(ENUM_PROJECTS) + len(BUFFER_PROJECTS) + len(TEXT_PROJECTS) + len(UNICODE_PROJECTS) + len(VECTOR_PROJECTS) + len(MATRIX_PROJECTS) + len(CPU_PROJECTS) + len(GROWABLE_VECTOR_PROJECTS) + len(OWNED_TEXT_PROJECTS) + len(verify_repo.TYPED_CHECK_ONLY_PROJECTS) + len(V2_ROOTS) + len(WIDE_ROOTS) + len(CORE_TYPE_PROJECTS)} checks, "
                       f"{83 + len(GROWABLE_VECTOR_PROJECTS) + len(OWNED_TEXT_PROJECTS) + 1} runnable programs", output.getvalue())
-        self.assertIn(f"{17 + len(GROWABLE_VECTOR_PROJECTS) + len(OWNED_TEXT_PROJECTS) + len(CORE_TYPE_PROJECTS)} manifest projects checked; "
+        self.assertIn(f"{14 + len(CPU_PROJECTS) + len(GROWABLE_VECTOR_PROJECTS) + len(OWNED_TEXT_PROJECTS) + len(CORE_TYPE_PROJECTS)} manifest projects checked; "
                       f"{7 + len(GROWABLE_VECTOR_PROJECTS) + len(OWNED_TEXT_PROJECTS) + 1} run; {4 + len(GROWABLE_VECTOR_PROJECTS) + len(OWNED_TEXT_PROJECTS) + 1} tested", output.getvalue())
         self.assertIn(f"121 legacy sources, 67 legacy runnable programs, "
                       f"{25 + 1 + 1 + application_members + len(ENUM_MEMBERS) + len(BUFFER_MEMBERS) + len(TEXT_MEMBERS) + len(UNICODE_MEMBERS) + len(VECTOR_MEMBERS) + len(MATRIX_MEMBERS) + len(CPU_MEMBERS) + len(GROWABLE_VECTOR_MEMBERS) + len(OWNED_TEXT_MEMBERS) + len(additional_members) + core_member_count} typed source members / "

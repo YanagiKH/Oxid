@@ -228,6 +228,11 @@ TYPED_MANIFEST_PROJECTS = {
         'apps/streaming-training/tests/seek.ox',
         'apps/streaming-training/reader/src/lib.ox',
     ),
+    "apps/sequence-training": (
+        "apps/sequence-training/src/main.ox",
+        "apps/sequence-training/src/checkpoint.ox",
+        "apps/sequence-training/src/network.ox",
+    ),
     "apps/file-worker": (
         "apps/file-worker/src/main.ox",
         "apps/file-worker/src/jobs.ox",
@@ -297,6 +302,7 @@ TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
     "apps/cpu-training",
     "apps/minibatch-training",
     "apps/streaming-training",
+    "apps/sequence-training",
     # The dedicated verifier feeds jobs, exercises retries and sends signals.
     "apps/file-worker",
     "packages/owned_vec",

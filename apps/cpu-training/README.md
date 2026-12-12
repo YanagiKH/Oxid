@@ -41,4 +41,4 @@ An interrupted or damaged latest file falls back to the other valid file. Use re
 - `checkpoint` reads and writes models or complete training sessions, verifies checksums and selects a recovery file.
 - `trainer` supplies the command-line example and workspace tests.
 
-This application is experimental and uses the Linux x86_64／ARM64 native backend with LLVM 19.1.7 and hosted execution. Compiler and memory limits apply. It uses full batches and row-major `f64` tensors; general layouts, other dtypes and mini-batch data pipelines are not available.
+This application is experimental and uses the Linux x86_64／ARM64 native backend with LLVM 19.1.7 and hosted execution. Compiler and memory limits apply. It uses full batches and row-major `f64` tensors. For other examples, see [minibatches](../minibatch-training/README.md), [streaming data](../streaming-training/README.md) and [recurrent networks](../sequence-training/README.md).
