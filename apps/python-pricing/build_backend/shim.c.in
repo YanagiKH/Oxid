@@ -1,5 +1,5 @@
 /* Generated per export. No Oxid symbols are linked through DT_NEEDED. */
-#define Py_LIMITED_API 0x030A0000
+#define Py_LIMITED_API 0x030B0000
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <dlfcn.h>
@@ -110,39 +110,28 @@ static void oxid_finish(void *context, int32_t code, uint64_t completed) {
     receipt->completed = completed;
 }
 
-static PyObject *oxid_many(PyObject *module, PyObject *items, int single) {
-    Py_ssize_t rows = 1;
-    if (!single) {
-        if (PyList_Check(items)) rows = PyList_Size(items);
-        else if (PyTuple_Check(items)) rows = PyTuple_Size(items);
-        else {
-            PyErr_SetString(PyExc_TypeError, "expected a list or tuple of argument tuples");
-            return NULL;
-        }
-        if (rows < 0) return NULL;
-        if (rows > 65536) {
-            PyErr_SetString(PyExc_ValueError, "split the batch into at most 65536 rows per call");
-            return NULL;
-        }
-    }
-    oxid_state *state = (oxid_state *)PyModule_GetState(module);
-    if (state == NULL || state->handle == NULL || state->call == NULL) {
-        PyErr_SetString(PyExc_SystemError, "Oxid native module is not initialized");
+static int32_t *oxid_storage(Py_ssize_t rows) {
+    if (rows < 0 || rows > 65536) {
+        PyErr_SetString(PyExc_ValueError, "split the batch into at most 65536 rows per call");
         return NULL;
     }
-    /* Arity <= 64 and rows <= 65536. One allocation, including zero-arity
-       functions and empty batches. No Python-owned memory goes into Oxid. */
+    /* Arity <= 64. Include space for output and avoid a zero-byte allocation. */
+    size_t words = (size_t)rows * (OXID_ARITY + 1) + 1;
+    int32_t *values = PyMem_Malloc(words * sizeof(int32_t));
+    if (values == NULL) PyErr_NoMemory();
+    return values;
+}
+
+/* Take ownership of the private allocation. Never expose Python memory to
+   a GIL-free native call, including when the exporter is writable. */
+static PyObject *oxid_compute(PyObject *module, int32_t *values, Py_ssize_t rows, int single) {
     size_t count = (size_t)rows * OXID_ARITY;
-    int32_t *values = PyMem_Malloc((count + (size_t)rows + 1) * sizeof(int32_t));
-    if (values == NULL) return PyErr_NoMemory();
     int32_t *output = values + count;
-    for (Py_ssize_t i = 0; i < rows; ++i) {
-        PyObject *row = single ? items : (PyList_Check(items) ?
-            PyList_GetItem(items, i) : PyTuple_GetItem(items, i));
-        if (row == NULL || !oxid_unpack(row, values + (size_t)i * OXID_ARITY)) {
-            PyMem_Free(values);
-            return NULL;
-        }
+    oxid_state *state = (oxid_state *)PyModule_GetState(module);
+    if (state == NULL || state->handle == NULL || state->call == NULL) {
+        PyMem_Free(values);
+        PyErr_SetString(PyExc_SystemError, "Oxid native module is not initialized");
+        return NULL;
     }
     oxid_call call = state->call;
     oxid_completion receipt = {0};
@@ -175,6 +164,61 @@ static PyObject *oxid_many(PyObject *module, PyObject *items, int single) {
     PyMem_Free(values);
     Py_DECREF(module);
     return result;
+}
+
+static PyObject *oxid_array(PyObject *module, PyObject *items) {
+    Py_buffer view;
+    if (PyObject_GetBuffer(items, &view, PyBUF_FORMAT | PyBUF_STRIDES) < 0) return NULL;
+    int32_t *values = NULL;
+    Py_ssize_t rows = 0;
+    /* Qualified hosts are little endian. Reject reinterpretation of unsigned,
+       non-integer or byte-swapped data even when the element size matches. */
+    if (view.itemsize != 4 || view.format == NULL ||
+        (strcmp(view.format, "i") && strcmp(view.format, "=i") &&
+         strcmp(view.format, "@i") && strcmp(view.format, "<i"))) {
+        PyErr_SetString(PyExc_TypeError, "expected a signed little-endian int32 buffer");
+    } else if (view.ndim != 2 || !view.shape || !view.strides || view.suboffsets ||
+               view.shape[1] != OXID_ARITY) {
+        PyErr_Format(PyExc_ValueError, "expected a two-dimensional buffer with %d columns", OXID_ARITY);
+    } else {
+        rows = view.shape[0];
+        values = oxid_storage(rows);
+        if (values != NULL) {
+            Py_ssize_t bytes = rows * OXID_ARITY * 4;
+            if (view.len != bytes || (bytes && !view.buf)) {
+                PyErr_SetString(PyExc_ValueError, "buffer length does not match the declared shape");
+                PyMem_Free(values);
+                values = NULL;
+            } else if (bytes && PyBuffer_ToContiguous(values, &view, bytes, 'C') < 0) {
+                PyMem_Free(values);
+                values = NULL;
+            }
+        }
+    }
+    PyBuffer_Release(&view);
+    if (!values) return NULL;
+    return oxid_compute(module, values, rows, 0);
+}
+
+static PyObject *oxid_many(PyObject *module, PyObject *items, int single) {
+    Py_ssize_t rows = 1;
+    if (!single) {
+        if (PyList_Check(items)) rows = PyList_Size(items);
+        else if (PyTuple_Check(items)) rows = PyTuple_Size(items);
+        else return oxid_array(module, items);
+        if (rows < 0) return NULL;
+    }
+    int32_t *values = oxid_storage(rows);
+    if (!values) return NULL;
+    for (Py_ssize_t i = 0; i < rows; ++i) {
+        PyObject *row = single ? items : (PyList_Check(items) ?
+            PyList_GetItem(items, i) : PyTuple_GetItem(items, i));
+        if (row == NULL || !oxid_unpack(row, values + (size_t)i * OXID_ARITY)) {
+            PyMem_Free(values);
+            return NULL;
+        }
+    }
+    return oxid_compute(module, values, rows, single);
 }
 
 static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
@@ -215,7 +259,7 @@ static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
 static PyMethodDef oxid_methods[] = {
     {"@EXPORT@", oxid_invoke, METH_VARARGS, "Call the compiled Oxid scalar export."},
 #if @BATCH@
-    {"@EXPORT@_batch", oxid_batch, METH_O, "Compute a list of results from argument tuples."},
+    {"@EXPORT@_batch", oxid_batch, METH_O, "Compute results from argument tuples or a 2D int32 buffer."},
 #endif
     {NULL, NULL, 0, NULL}
 };

@@ -120,6 +120,38 @@ The extension checks and copies every row before releasing the GIL for one
 It returns a new list in input order. A failed call raises an exception and
 discards partial results. Input and output buffers are private to each call.
 
+### Pass a two-dimensional array
+
+If the data is already in a matrix, pass it directly to the batch function.
+Each row holds the arguments for one call, in declaration order. The matrix
+must expose a Python buffer of signed 32-bit integers in little-endian order.
+For example, use a NumPy array if you already have NumPy installed.
+
+```python
+import numpy as np
+from oxid_pricing import line_total_batch
+
+prices = np.array([[1250, 3, 2], [450, 2, 1]], dtype=np.int32)
+assert line_total_batch(prices) == [1875, 900]
+assert line_total_batch(prices[::-1]) == [900, 1875]
+```
+
+The Python standard library also supports this input format.
+
+```python
+from array import array
+from oxid_pricing import line_total_batch
+
+values = array("i", [1250, 3, 2, 450, 2, 1])
+prices = memoryview(values).cast("B").cast("i", (2, 3))
+assert line_total_batch(prices) == [1875, 900]
+```
+
+Read-only and strided views are accepted. The extension copies rows into a
+private buffer and releases the input view before native execution. Avoid
+concurrent writes while the copy is in progress. Incompatible element types
+raise `TypeError`. A wrong shape or more than 65,536 rows raises `ValueError`.
+
 ## Build artifacts
 
 A wheel includes the extension, a private digest-named copy of the original
