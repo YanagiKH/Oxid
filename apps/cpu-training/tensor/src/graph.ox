@@ -38,10 +38,6 @@ fn put_word(bytes: &mut [u8], index: i32, number: i32) -> () {
     return;
 }
 
-fn meta(graph: &Graph, index: i32, field: i32) -> i32 {
-    return node_field(&*graph.nodes, index, field);
-}
-
 fn node_field(nodes: &[u8], index: i32, field: i32) -> i32 {
     return word(&*nodes, (index - 1) * 8 + field);
 }
@@ -50,7 +46,7 @@ fn live(graph: &Graph, variable: &Variable) -> bool {
     return variable.graph_identity == graph.identity && variable.index > 0 && variable.index <= count(&*graph);
 }
 
-fn write_node(bytes: &mut [u8], index: i32, operation: i32, left: i32, right: i32, rows: i32, columns: i32, value_start: i32, gradient_start: i32) -> () {
+fn write_node(bytes: &mut [u8], index: i32, operation: i32, left: i32, right: i32, rows: i32, columns: i32, value_start: i32, gradient_start: i32, bias: i32) -> () {
     let start = (index - 1) * 8;
     put_word(&mut *bytes, start, operation);
     put_word(&mut *bytes, start + 1, left);
@@ -59,11 +55,21 @@ fn write_node(bytes: &mut [u8], index: i32, operation: i32, left: i32, right: i3
     put_word(&mut *bytes, start + 4, columns);
     put_word(&mut *bytes, start + 5, value_start);
     put_word(&mut *bytes, start + 6, gradient_start);
-    put_word(&mut *bytes, start + 7, rows * columns);
+    put_word(&mut *bytes, start + 7, bias);
     return;
 }
 
 fn append(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, columns: i32) -> TensorResult<Variable>{
+    return append_node(&mut *graph, operation, left, right, rows, columns, 0);
+}
+
+// Field 7 holds an optional bias node. The gradient follows the values
+// immediately, so their offset difference gives the element count.
+fn node_elements(nodes: &[u8], index: i32) -> i32 {
+    return node_field(&*nodes, index, 6) - node_field(&*nodes, index, 5);
+}
+
+fn append_node(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, columns: i32, bias: i32) -> TensorResult<Variable>{
     let node_bytes = len(&*graph.nodes);
     let arena_elements = value_len(&*graph.arena);
     if rows < 0 || columns < 0 { return TensorResult::<Variable>:: Err(Error::NegativeShape); }
@@ -98,7 +104,7 @@ fn append(graph: &mut Graph, operation: i32, left: i32, right: i32, rows: i32, c
         }
     }
     let index = node_bytes / 32 + 1;
-    write_node(&mut *graph.nodes, index, operation, left, right, rows, columns, arena_elements, arena_elements + elements);
+    write_node(&mut *graph.nodes, index, operation, left, right, rows, columns, arena_elements, arena_elements + elements, bias);
     if graph.identity == 0i64 { graph.identity = allocation_id(&*graph.nodes); }
     return TensorResult::Ok(Variable { index: index, graph_identity: graph.identity, rows: rows, columns: columns, start: arena_elements, gradient_start: arena_elements + elements });
 }
@@ -195,6 +201,33 @@ pub fn matmul(graph: &mut Graph, left: &Variable, right: &Variable) -> TensorRes
     return pair(&mut *graph, &*left, &*right, 2);
 }
 
+pub fn linear(graph: &mut Graph, features: &Variable, weights: &Variable, bias: &Variable) -> TensorResult<Variable> {
+    return dense(&mut *graph, &*features, &*weights, &*bias, false);
+}
+
+pub fn linear_relu(graph: &mut Graph, features: &Variable, weights: &Variable, bias: &Variable) -> TensorResult<Variable> {
+    return dense(&mut *graph, &*features, &*weights, &*bias, true);
+}
+
+fn dense(graph: &mut Graph, features: &Variable, weights: &Variable, bias: &Variable, rectify: bool) -> TensorResult<Variable> {
+    if !live(&*graph, &*features) || !live(&*graph, &*weights) || !live(&*graph, &*bias) {
+        return TensorResult::<Variable>::Err(Error::InvalidNode);
+    }
+    if features.columns != weights.rows || bias.rows != 1 || bias.columns != weights.columns {
+        return TensorResult::<Variable>::Err(Error::ShapeMismatch);
+    }
+    let mut operation = 13;
+    if rectify { operation = 14; }
+    let added = append_node(&mut *graph, operation, features.index, weights.index, features.rows, weights.columns, bias.index);
+    match added {
+        TensorResult::Ok(output) => {
+            matrix_kernel(&mut *graph.arena, features.start, weights.start, output.start, features.rows, features.columns, weights.columns, bias.start, rectify);
+            return TensorResult::Ok(output);
+        },
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+    }
+}
+
 fn pair(graph: &mut Graph, left: &Variable, right: &Variable, operation: i32) -> TensorResult<Variable>{
     if !live(&*graph, &*left) || !live(&*graph, &*right) { return TensorResult::<Variable>:: Err(Error::InvalidNode); }
     let left_rows = left.rows;
@@ -219,7 +252,7 @@ fn pair(graph: &mut Graph, left: &Variable, right: &Variable, operation: i32) ->
             let b = right.start;
             let output_start = variable.start;
             if operation == 2 {
-                matrix_kernel(&mut *graph.arena, a, b, output_start, left_rows, left_columns, right_columns);
+                matrix_kernel(&mut *graph.arena, a, b, output_start, left_rows, left_columns, right_columns, -1, false);
             } else {
                 pair_kernel(&mut *graph.arena, a, b, output_start, left_rows * left_columns, left_columns, operation);
             }
@@ -229,7 +262,8 @@ fn pair(graph: &mut Graph, left: &Variable, right: &Variable, operation: i32) ->
     }
 }
 
-fn matrix_kernel(arena: &mut [f64], a: i32, b: i32, output_start: i32, rows: i32, inner: i32, columns: i32) -> () {
+fn matrix_kernel(arena: &mut [f64], a: i32, b: i32, output_start: i32, rows: i32, inner: i32, columns: i32, bias: i32, rectify: bool) -> () {
+    if columns == 0 { return; }
     for row in 0..rows {
         for column in 0..columns {
             let mut sum = 0.0;
@@ -238,6 +272,8 @@ fn matrix_kernel(arena: &mut [f64], a: i32, b: i32, output_start: i32, rows: i32
                 let second = arena[b + index * columns + column];
                 sum = sum + first * second;
             }
+            if bias >= 0 { sum = sum + arena[bias + column]; }
+            if rectify && sum < 0.0 { sum = 0.0; }
             arena[output_start + row * columns + column] = sum;
         }
     }
@@ -433,6 +469,8 @@ fn reachable(nodes: &[u8], flags: &mut [u8], root: i32) -> () {
             let node = (index - 1) * 8;
             let left = word(&*nodes, node + 1);
             let right = word(&*nodes, node + 2);
+            let bias = word(&*nodes, node + 7);
+            if bias > 0 { flags[bias - 1] = 1u8; }
             if left > 0 { flags[left - 1] = 1u8; }
             // A row slice stores its starting row in the second operand slot.
             if right > 0 && word(&*nodes, node) != 11 { flags[right - 1] = 1u8; }
@@ -503,8 +541,8 @@ fn prepare_backward(graph: &mut Graph, root: i32) -> TensorResult<ByteBuf> {
     }
     for offset in 0..total {
         let index = offset + 1;
-        let base = meta(&*graph, index, 6);
-        let elements = meta(&*graph, index, 7);
+        let base = node_field(&*graph.nodes, index, 6);
+        let elements = node_elements(&*graph.nodes, index);
         zero_region(&mut *graph.arena, base, elements);
     }
     return TensorResult::Ok(flags);
@@ -524,19 +562,29 @@ fn differentiate(nodes: &[u8], arena: &mut [f64], flags: &[u8]) -> () {
         let output_gradient = node_field(&*nodes, index, 6);
         let rows = node_field(&*nodes, left, 3);
         let columns = node_field(&*nodes, left, 4);
+        if operation == 13 || operation == 14 {
+            let bias = node_field(&*nodes, index, 7);
+            let bias_gradient = node_field(&*nodes, bias, 6);
+            let output = node_field(&*nodes, index, 5);
+            let weights = node_field(&*nodes, right, 5);
+            let dw = node_field(&*nodes, right, 6);
+            let width = node_field(&*nodes, right, 4);
+            matrix_backward(&mut *arena, a, weights, da, dw, output_gradient, rows, columns, width, bias_gradient, output, operation == 14);
+            continue;
+        }
         if operation == 9 || operation == 10 {
             axis_sum_backward(&mut *arena, da, output_gradient, rows, columns, operation - 9);
             continue;
         }
         if operation == 11 {
-            let selected = node_field(&*nodes, index, 7);
+            let selected = node_elements(&*nodes, index);
             range_backward(&mut *arena, da + right * columns, output_gradient, selected);
             continue;
         }
         if operation == 12 {
             let db = node_field(&*nodes, right, 6);
             let split = rows * columns;
-            let rest = node_field(&*nodes, right, 7);
+            let rest = node_elements(&*nodes, right);
             range_backward(&mut *arena, da, output_gradient, split);
             range_backward(&mut *arena, db, output_gradient + split, rest);
             continue;
@@ -551,7 +599,7 @@ fn differentiate(nodes: &[u8], arena: &mut [f64], flags: &[u8]) -> () {
                 let db = node_field(&*nodes, right, 6);
                 if operation == 2 {
                     let output_columns = node_field(&*nodes, right, 4);
-                    matrix_backward(&mut *arena, a, b, da, db, output_gradient, rows, columns, output_columns);
+                    matrix_backward(&mut *arena, a, b, da, db, output_gradient, rows, columns, output_columns, -1, 0, false);
                 } else {
                     if operation == 4 {
                         mse_backward(&mut *arena, a, b, da, db, output_gradient, rows * columns);
@@ -573,14 +621,17 @@ fn range_backward(arena: &mut [f64], input_gradient: i32, output_gradient: i32, 
     return;
 }
 
+fn relu_derivative(number: f64) -> f64 {
+    if number > 0.0 { return 1.0; }
+    if number != number { return number; }
+    return 0.0;
+}
+
 fn rectifier_backward(arena: &mut [f64], a: i32, da: i32, output_gradient: i32, elements: i32) -> () {
     for element in 0..elements {
         let number = arena[a + element];
         let upstream = arena[output_gradient + element];
-        let mut derivative = 0.0;
-        if number > 0.0 { derivative = 1.0; }
-        if number != number { derivative = number; }
-        accumulate(&mut *arena, da + element, upstream * derivative);
+        accumulate(&mut *arena, da + element, upstream * relu_derivative(number));
     }
     return;
 }
@@ -604,10 +655,18 @@ fn axis_sum_backward(arena: &mut [f64], gradient_start: i32, output: i32, rows: 
     return;
 }
 
-fn matrix_backward(arena: &mut [f64], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, rows: i32, inner: i32, columns: i32) -> () {
+fn matrix_backward(arena: &mut [f64], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, rows: i32, inner: i32, columns: i32, bias_gradient: i32, output: i32, rectify: bool) -> () {
+    if columns == 0 { return; }
     for row in 0..rows {
         for column in 0..columns {
-            let upstream = arena[output_gradient + row * columns + column];
+            let position = row * columns + column;
+            let mut upstream = arena[output_gradient + position];
+            if rectify {
+                // The output preserves both the positive branch and NaNs.
+                let number = arena[output + position];
+                upstream = upstream * relu_derivative(number);
+            }
+            if bias_gradient >= 0 { accumulate(&mut *arena, bias_gradient + column, upstream); }
             for index in 0..inner {
                 let first = arena[a + row * inner + index];
                 let second = arena[b + index * columns + column];

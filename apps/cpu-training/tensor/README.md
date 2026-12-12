@@ -36,6 +36,13 @@ range, length or a value is invalid, both matrices stay unchanged.
 ## Automatic differentiation
 
 Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `sum_axis`, `mean` or `mse`. Variables belong to the graph that created them. Using a variable with a different graph returns `InvalidNode`.
+
+Use `graph::linear(&mut graph, &input, &weights, &bias)` for a fully connected layer.
+For example, 32 rows of 4 inputs, a 4 × 8 weight matrix and a 1 × 8 bias row
+produce 32 rows of 8 outputs. Use `graph::linear_relu` with the same arguments
+to set negative outputs to zero. Each call adds one node and propagates
+gradients to all three inputs. The ReLU derivative at zero is zero.
+
 The `graph::slice_rows` and `graph::concat_rows` operations send gradients
 back to the selected or joined input rows.
 

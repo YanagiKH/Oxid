@@ -147,6 +147,49 @@ An export such as `pub fn is_positive(value: i32) -> bool` produces
 `0` for `false` or `1` for `true`. A CPython package built with the Oxid
 backend returns `False` or `True` directly.
 
+## Receive a result in a callback
+
+Use `--callback` to pass each successful result to a function in your program.
+Build the same `pricing.ox` in a fresh directory.
+
+```sh
+oxid --edition typed-preview library --callback --export crate::line_total \
+  --profile release --output dist/pricing-visitor pricing.ox
+```
+
+Compile this C client with the header and library in `dist/pricing-visitor`.
+
+```c
+#include "oxid_library.h"
+#include <inttypes.h>
+#include <stdio.h>
+
+static void add(void *context, int32_t value) {
+    int64_t *total = context;
+    *total += value;
+}
+
+int main(void) {
+    int64_t total = 0;
+    int32_t status = oxid_library_visit_v1(1250, 3, 2, add, &total);
+    if (status != OXID_LIBRARY_OK) return 1;
+    printf("%" PRId64 "\n", total);
+    return 0;
+}
+```
+
+This prints `1875`. The callback runs exactly once on the calling thread
+before a successful call returns. An error skips the callback. A null callback
+returns status `4`. The context is optional and stays yours. Keep the callback,
+context and library alive until the call returns. Oxid stores neither pointer.
+
+The last two arguments are a C function pointer and a context pointer.
+The callback receives that context and an `int32_t` value, including `0` or
+`1` for Boolean results. In Python use `ctypes.CFUNCTYPE(None, ctypes.c_void_p,
+ctypes.c_int32)`. In Rust use `extern "C" fn(*mut std::ffi::c_void, i32)`.
+Handle errors inside the callback. Never let a panic or exception cross the
+C boundary. Calling the library again starts an independent invocation.
+
 ## Errors and limits
 
 The generated header matches the selected function's exact argument list.
@@ -155,20 +198,19 @@ when loading a library with a different source signature.
 
 | Status | Meaning |
 |---|---|
-| `0` | Success; the result was written. |
+| `0` | The result was written or delivered to the callback. |
 | `1` | Integer overflow. |
 | `2` | Division or remainder by zero. |
 | `3` | Execution allowance exhausted. |
-| `4` | Null or misaligned output pointer. |
+| `4` | Null or misaligned output pointer, or a null callback. |
 
-Errors leave the output unchanged. The caller supplies live, writable storage
+In the default interface, errors leave the output unchanged. Supply live, writable storage
 of the type and alignment specified in the generated header. Each invocation
 has its own allowance, shared with its helper calls. `--fuel` selects `0` through `1000000`, with `1000000`
 as the default.
 `dev` uses O0 and `release` uses O2; both retain these checks.
 
 Helpers can use `bool`, `i32`, `()`, conditions, loops and direct calls, including
-declared source modules. References, owned values, I/O, recursion and callbacks
-are not supported by this interface. For an installable CPython extension using
+declared source modules. Oxid code cannot receive function pointers, use references, own host resources, perform I/O or recurse through this interface. For an installable CPython extension using
 this bounded scalar ABI, see [Python packages](PYTHON_PACKAGES.md). See the
 [ABI contract](../rfcs/0074-scalar-native-libraries.md) for publication and limits.

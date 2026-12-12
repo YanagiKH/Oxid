@@ -1502,11 +1502,18 @@ fn process_library(options: &super::native_library::Options) -> i32 {
         let library =
             oir::check_scalar_library(&project, &options.export, limits, &work, &mut allocator)?;
         let module = library
-            .native_module(options.fuel, &work, &mut allocator)
+            .native_module(
+                super::native_library::Invocation {
+                    fuel: options.fuel,
+                    callback: options.callback,
+                },
+                &work,
+                &mut allocator,
+            )
             .map_err(|e| vec![*e])?;
         let signature = library.signature();
-        let header =
-            super::native_library::header(signature, &mut allocator).map_err(|e| vec![*e])?;
+        let header = super::native_library::header(signature, options.callback, &mut allocator)
+            .map_err(|e| vec![*e])?;
         super::native::library::compile(&module, &header, &project, signature, options)
             .map_err(|e| vec![*e])?;
         Ok(Summary::Compile(Some(options.output.clone())))
