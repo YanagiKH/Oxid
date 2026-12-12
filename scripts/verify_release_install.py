@@ -17,7 +17,7 @@ import tempfile
 import zipfile
 
 from check_release_gates import TAG_PATTERN, load_package_version
-from package_release import PACKAGE_FILES
+from package_release import OFFLINE_FILES, PACKAGE_FILES
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +71,41 @@ def archived_executable_digest(archive: Path) -> str:
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def check_offline_files(archive: Path, version: str) -> None:
+    """Check only the candidate. Published rollback archives predate the offline kit."""
+    expected = {path.as_posix(): (ROOT / path).read_bytes() for path in OFFLINE_FILES}
+    expected["VERSION"] = (version + "\n").encode("ascii")
+
+    required = {p.as_posix() for p in PACKAGE_FILES} | {"VERSION"}
+    required.add("oxid.exe" if archive.suffix == ".zip" else "oxid")
+
+    def check_member(name, regular, size, read):
+        if name not in required or not regular:
+            raise ValueError(f"unexpected or nonregular release file: {name}")
+        required.remove(name)
+        if name not in expected:
+            return
+        body = expected[name]
+        if size != len(body):
+            raise ValueError(f"invalid offline release file: {name}")
+        with read() as stream:
+            if stream.read(size + 1) != body:
+                raise ValueError(f"offline release file differs from source: {name}")
+        del expected[name]
+
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as package:
+            for item in package.infolist():
+                check_member(item.filename, stat.S_ISREG(item.external_attr >> 16),
+                             item.file_size, lambda: package.open(item))
+    else:
+        with tarfile.open(archive, "r:gz") as package:
+            for item in package:
+                check_member(item.name, item.isfile(), item.size, lambda: package.extractfile(item))
+    if required:
+        raise ValueError(f"missing offline release files: {sorted(required)}")
+
+
 def check_installed_binary(executable: Path, expected: str) -> None:
     if executable.is_symlink() or not executable.is_file() or digest(executable) != expected:
         raise ValueError("installed compiler differs from the release archive")
@@ -80,6 +115,18 @@ def check_version(oxid: str, version: str, work: Path, env: dict[str, str]) -> N
     reported = run([oxid, "--version"], work, env)
     if reported.stdout.splitlines() != [f"Oxid {version}".encode()] or reported.stderr:
         raise ValueError(f"expected Oxid {version}, found {reported.stdout!r} {reported.stderr!r}")
+
+
+def check_offline_example(oxid: str, work: Path, env: dict[str, str]) -> None:
+    guide = (ROOT / "docs/OFFLINE.md").read_text(encoding="utf-8")
+    _, opening, rest = guide.partition("```oxid\n")
+    source, closing, _ = rest.partition("\n```")
+    if not opening or not closing or not source:
+        raise ValueError("missing runnable example in the offline guide")
+    (work / "hello.ox").write_text(source + "\n", encoding="utf-8")
+    result = run([oxid, "run", "hello.ox"], work, env)
+    if result.stdout.splitlines() != [b"Hello, Oxid!"] or result.stderr:
+        raise ValueError("unexpected output from the offline guide example")
 
 
 def prepare_typed_project(oxid: str, work: Path, env: dict[str, str]) -> tuple[Path, dict[Path, str]]:
@@ -181,6 +228,7 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
                 raise ValueError("installer did not reject the corrupted upgrade checksum")
             check_installed_binary(executable, installed_digest)
 
+        check_offline_files(archive, version)
         candidate_digest = archived_executable_digest(archive)
         user_file = install_dir / "local-config.toml"
         user_config = b'profile = "personal"\n'
@@ -229,6 +277,7 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
             user_file.write_bytes(user_config)
         check_files({user_file: user_digest})
         check_version(oxid, version, work, env)
+        check_offline_example(oxid, work, env)
         typed, typed_files = prepare_typed_project(oxid, work, env)
         typed_files[user_file] = user_digest
         check_typed_project(oxid, typed, typed_files, env)
@@ -335,7 +384,7 @@ def verify_binary(binary: Path, previous: tuple[Path, str] | None = None,
     env = clean_environment()
     with tempfile.TemporaryDirectory(prefix="oxid-candidate-archive-") as directory:
         work = Path(directory)
-        for relative in PACKAGE_FILES:
+        for relative in (*PACKAGE_FILES, Path("Cargo.toml")):
             if relative.parts[0] != ".oxid":
                 destination = work / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
