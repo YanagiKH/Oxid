@@ -490,3 +490,154 @@ fn symlink_output_directories_and_indexes_are_preserved() {
         assert_eq!(fs::read_dir(p.0.join("outside")).unwrap().count(), 1);
     }
 }
+
+#[test]
+fn documentation_tests_run_the_library_in_memory_and_keep_sources_intact() {
+    let p = Project::new();
+    let source = r#"//! 関数の使い方
+//! ```oxid,test
+//! fn main() -> i32 { return answer() - 42; }
+//! ```
+/*
+/// ```oxid,test
+/// fn main() -> i32 { return 7; }
+/// ```
+*/
+/// ```oxid
+/// fn main() -> i32 { return 8; }
+/// ```
+/// ```oxid,test
+/// fn main() -> i32 {
+///     if answer() == 42 { return 0; }
+///     return 9;
+/// }
+/// ```
+pub fn answer() -> i32 { return 42; }
+"#
+    .replace('\n', "\r\n");
+    p.library("", "examples", "", &source);
+    let listing = success(p.run(&["test", "--doc", "--list"]));
+    assert_eq!(
+        String::from_utf8(listing.stdout)
+            .unwrap()
+            .replace('\\', "/"),
+        "src/lib.ox:2\nsrc/lib.ox:13\n"
+    );
+    let output = success(p.run(&["test", "--doc", "--message-format=json"]));
+    let lines = String::from_utf8(output.stdout).unwrap();
+    let reports: Vec<serde_json::Value> = lines
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(reports.len(), 3);
+    assert_eq!(reports[2]["passed"], 2);
+    assert_eq!(reports[2]["failed"], 0);
+    assert_eq!(fs::read_to_string(p.0.join("src/lib.ox")).unwrap(), source);
+    p.no_page();
+}
+
+#[test]
+fn documentation_tests_fail_for_bad_code_and_limit_even_hosted_loops() {
+    let p = Project::new();
+    for (body, diagnostic) in [
+        ("return 256;", "main returned 256"),
+        ("return true;", "E0300"),
+        ("while true {} return 0;", "E0601"),
+        ("return 1 / 0;", "E0607"),
+    ] {
+        p.library("", "examples", "[execution]\npolicy=\"hosted\"\n",
+            &format!("/// ```oxid,test\n/// fn main() -> i32 {{ {body} }}\n/// ```\npub fn value()->i32{{return 1;}}\n"));
+        success(p.run(&["test", "--doc", "--list"]));
+        let out = failure(p.run(&["test", "--doc"]));
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains(diagnostic) && error.contains("1 failed"),
+            "{error}"
+        );
+    }
+    for (block, message) in [
+        ("/// ```oxid,test\n/// ```", "empty documentation test"),
+        (
+            "/// ```oxid,test\n/// fn main()->i32{return 0;}",
+            "unclosed documentation test",
+        ),
+        ("//// ```oxid,test", "no documentation tests found"),
+    ] {
+        p.library(
+            "",
+            "examples",
+            "",
+            &format!("{block}\npub fn value()->i32{{return 1;}}\n"),
+        );
+        let out = failure(p.run(&["test", "--doc"]));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(message),
+            "{out:?}"
+        );
+    }
+    p.no_page();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_documentation_tests_use_frozen_dependencies_and_member_filters() {
+    let p = Project::new();
+    p.write(
+        "oxid.toml",
+        "[workspace]\nedition=\"typed-preview\"\nmembers=[\"first\",\"second\"]\n",
+    );
+    p.library("first/","first","[dependencies]\nsecond=\"../second\"\n",
+        "use crate::second::value;\n/// ```oxid,test\n/// fn main()->i32{return answer()-42;}\n/// ```\npub fn answer()->i32{return value();}\n");
+    p.library("second/","second","","/// ```oxid,test\n/// fn main()->i32{return 3;}\n/// ```\npub fn value()->i32{return 42;}\n");
+    success(p.run(&["lock"]));
+    let lock = fs::read(p.0.join("oxid.lock")).unwrap();
+    success(p.run(&[
+        "test",
+        "--doc",
+        "--frozen",
+        "--workspace",
+        "--filter=first::src/lib.ox",
+    ]));
+    let all = failure(p.run(&["test", "--doc", "--frozen", "--workspace"]));
+    let error = String::from_utf8(all.stderr).unwrap();
+    assert!(
+        error.contains("1 passed") && error.contains("1 failed"),
+        "{error}"
+    );
+    failure(p.run(&["test", "--doc", "--workspace", "--filter=missing"]));
+    p.write("second/src/lib.ox", "pub fn value()->i32{return 6*7;}\n");
+    failure(p.run(&["test", "--doc", "--frozen", "--package=first"]));
+    assert_eq!(lock, fs::read(p.0.join("oxid.lock")).unwrap());
+}
+
+#[test]
+fn documentation_errors_point_to_the_original_comment_in_a_public_module() {
+    let p = Project::new();
+    p.library("", "example", "", "pub mod math;\nmod hidden;\n");
+    p.write("src/math.ox","/// 說明\r\n/// ```oxid,test\r\n/// fn main()->i32{\r\n///     return true;\r\n/// }\r\n/// ```\r\npub fn value()->i32{return 1;}\r\n");
+    p.write("src/hidden.ox","/// ```oxid,test\n/// fn main()->i32{return 1;}\n/// ```\npub fn other()->i32{return 2;}\n");
+    let out = failure(p.run(&["test", "--doc"]));
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("math.ox:4:")
+            && error.contains("E0300")
+            && error.contains("1 failed")
+            && !error.contains("hidden.ox"),
+        "{error}"
+    );
+    p.no_page();
+}
+
+#[test]
+fn examples_cannot_change_the_library_module_graph_or_inherit_a_main() {
+    let p = Project::new();
+    p.library("","example","","/// ```oxid,test\n/// mod extra;\n/// fn main()->i32{return 0;}\n/// ```\npub fn value()->i32{return 2;}\n");
+    p.write("src/extra.ox", "pub fn extra()->i32{return 1;}\n");
+    failure(p.run(&["test", "--doc"]));
+    p.write(
+        "src/lib.ox",
+        "/// ```oxid,test\n/// fn helper()->i32{return 0;}\n/// ```\nfn main()->i32{return 0;}\n",
+    );
+    failure(p.run(&["test", "--doc"]));
+    p.no_page();
+}
