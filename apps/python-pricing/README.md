@@ -17,3 +17,13 @@ The installed wheel needs neither Oxid, LLVM nor the source files. It works
 with the Python version, architecture and Linux system libraries for which
 it was built. See [Python packages](../../docs/PYTHON_PACKAGES.md) for the
 configuration and error contract.
+
+For multiple prices, use a compiler with `library --batch` support, add
+`batch = true` under `[tool.oxid]` and rebuild the wheel. The original
+`line_total` function remains available.
+
+```python
+from oxid_pricing import line_total_batch
+
+print(line_total_batch([(1250, 3, 2), (450, 2, 1)]))  # [1875, 900]
+```

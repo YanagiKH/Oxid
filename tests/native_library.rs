@@ -266,7 +266,7 @@ fn verify_callback_clients(
     python: &std::ffi::OsStr,
 ) {
     let fixture = Fixture::new(
-        "pub fn ratio(a:i32,b:i32)->i32{return a/b;} pub fn positive(a:i32,b:i32)->bool{return a/b>0;}",
+        "pub fn ratio(a:i32,b:i32)->i32{return a/b;} pub fn positive(a:i32,b:i32)->bool{return a/b>0;} pub fn answer()->i32{return 42;}",
     );
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
@@ -309,6 +309,52 @@ fn verify_callback_clients(
         assert!(header.contains("oxid_library_visit_v1(int32_t arg0, int32_t arg1, void (*visit)(void *context, int32_t result), void *context);"));
         assert!(!header.contains("oxid_library_call"));
     }
+    for (directory, export, profile, fuel, kind) in [
+        ("batch", "crate::ratio", "release", "1000000", "shared"),
+        ("flags", "crate::positive", "dev", "1000000", "shared"),
+        (
+            "empty_args",
+            "crate::answer",
+            "release",
+            "1000000",
+            "shared",
+        ),
+        ("limited", "crate::ratio", "dev", "12", "shared"),
+        ("batch_archive", "crate::ratio", "dev", "1000000", "static"),
+    ] {
+        successful(
+            fixture
+                .command(export, directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args([
+                    "--batch",
+                    "--profile",
+                    profile,
+                    "--fuel",
+                    fuel,
+                    "--kind",
+                    kind,
+                ]),
+        );
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["symbol"], "oxid_library_batch_v1");
+        assert_eq!(metadata["finish"], "void(void*,int32_t,uint64_t)");
+        let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
+        assert!(header.contains("int32_t oxid_library_batch_v1("));
+        assert!(!header.contains("oxid_library_call"));
+    }
+    fs::write(
+        fixture.0.join("batch.c"),
+        include_str!("fixtures/native_library/batch.c"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("batch.rs"),
+        include_str!("fixtures/native_library/batch.rs"),
+    )
+    .unwrap();
     fs::remove_file(fixture.0.join("input.ox")).unwrap();
     fs::write(
         fixture.0.join("visit.c"),
@@ -344,7 +390,12 @@ int main(void) {
     } else {
         "-Wl,-rpath,$ORIGIN"
     };
-    for directory in ["shared", "archive"] {
+    for (directory, source, archive) in [
+        ("shared", "visit.c", false),
+        ("archive", "visit.c", true),
+        ("batch", "batch.c", false),
+        ("batch_archive", "batch.c", true),
+    ] {
         let dest = fixture.0.join(directory);
         let exe = dest.join(if cfg!(windows) {
             "client.exe"
@@ -360,12 +411,12 @@ int main(void) {
             "-Werror",
             "-I",
             directory,
-            "visit.c",
+            source,
         ]);
         if cfg!(windows) {
             cc.args(["--target=x86_64-pc-windows-msvc", "-fuse-ld=lld"])
                 .arg(dest.join("oxid_library.lib"));
-        } else if directory == "archive" {
+        } else if archive {
             cc.arg(dest.join("liboxid_library.a"));
         } else {
             cc.args(["-L", directory, "-loxid_library", rpath]);
@@ -397,20 +448,25 @@ fn main() {
     for worker in workers { worker.join().unwrap(); }
 }
 "#).unwrap();
-    let exe = fixture.0.join("shared").join(if cfg!(windows) {
-        "rust-client.exe"
-    } else {
-        "rust-client"
-    });
-    let mut build = Command::new(rustc);
-    build
-        .current_dir(&fixture.0)
-        .args(["--edition=2021", "visit.rs", "-L", "native=shared"]);
-    if !cfg!(windows) {
-        build.arg("-C").arg(format!("link-arg={rpath}"));
+    for (directory, source, search) in [
+        ("shared", "visit.rs", "native=shared"),
+        ("batch", "batch.rs", "native=batch"),
+    ] {
+        let exe = fixture.0.join(directory).join(if cfg!(windows) {
+            "rust-client.exe"
+        } else {
+            "rust-client"
+        });
+        let mut build = Command::new(rustc);
+        build
+            .current_dir(&fixture.0)
+            .args(["--edition=2021", source, "-L", search]);
+        if !cfg!(windows) {
+            build.arg("-C").arg(format!("link-arg={rpath}"));
+        }
+        successful(build.arg("-o").arg(&exe));
+        successful(Command::new(exe).current_dir(&fixture.0));
     }
-    successful(build.arg("-o").arg(&exe));
-    successful(Command::new(exe).current_dir(&fixture.0));
     let shared = if cfg!(windows) {
         "oxid_library.dll"
     } else if cfg!(target_os = "macos") {
@@ -445,6 +501,13 @@ for name in ('shared','predicate','exhausted'):
     a, b = (1, 0) if name == 'predicate' else (7, -7)
     assert seen == [(c.addressof(value), a, threading.get_ident()), (None, b, threading.get_ident())]
 "#,shared]));
+    successful(Command::new(python).current_dir(&fixture.0).args([
+        "-I",
+        "-B",
+        "-c",
+        include_str!("fixtures/native_library/batch.py"),
+        shared,
+    ]));
 }
 
 #[cfg(all(

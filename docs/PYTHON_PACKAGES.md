@@ -97,6 +97,29 @@ its own execution allowance. The module keeps its native library alive until
 every active call has returned; separately installed packages have separate
 library handles.
 
+## Run a batch
+
+With a compiler that supports `library --batch`, add `batch = true` under
+`[tool.oxid]` before building the wheel. The extension keeps the single-row
+function and adds a second function named after the export with `_batch` appended.
+
+```python
+from oxid_pricing import line_total, line_total_batch
+
+assert line_total(1250, 3, 2) == 1875
+assert line_total_batch([(1250, 3, 2), (450, 2, 1)]) == [1875, 900]
+```
+
+Pass a list or tuple of argument tuples. An empty batch returns `[]`.
+Use `()` for each row of a zero-argument function. Each call accepts at most
+65,536 rows. Larger batches raise `ValueError`. All rows share the configured
+execution allowance, so expensive functions may need smaller batches.
+
+The extension checks and copies every row before releasing the GIL for one
+[native batch call](NATIVE_LIBRARIES.md#process-a-batch-and-release-its-buffers).
+It returns a new list in input order. A failed call raises an exception and
+discards partial results. Input and output buffers are private to each call.
+
 ## Build artifacts
 
 A wheel includes the extension, a private digest-named copy of the original
@@ -105,7 +128,7 @@ The extension opens that adjacent library by its absolute installed path and
 looks up symbols through its own handle. It does not search for an Oxid library
 on `PATH` or `LD_LIBRARY_PATH`.
 
-The backend checks the compiler identity, source closure, exact scalar header,
+The backend checks the compiler identity, source closure, exact generated header,
 ABI metadata, target and output hashes before publishing the wheel. Wheel
 `RECORD` entries describe its installed bytes. These checks do not authenticate
 an untrusted compiler or prevent later modification of an installed wheel;

@@ -179,7 +179,7 @@ def snapshot(app, destination):
     return config, inventory
 
 
-def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=None, export=None):
+def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=None, export=None, batch=False):
     shutil.copytree(source, destination)
     config = project_config(destination)
     config['name'] += '-' + suffix
@@ -207,6 +207,9 @@ def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=
     parts.extend(('', '[tool.oxid]'))
     for name in ('module', 'source', 'sources', 'export', 'profile', 'fuel'):
         parts.append(name + ' = ' + json.dumps(config[name]))
+    if batch:
+        config['batch'] = True
+        parts.append('batch = true')
     (destination / 'pyproject.toml').write_text('\n'.join(parts) + '\n', encoding='utf-8')
     return config
 
@@ -400,7 +403,37 @@ for row in spec['packages']:
     function = getattr(package, row['export'])
     check(function is getattr(native, row['export']) and isinstance(function, types.BuiltinFunctionType), 'Python fallback instead of native function')
     functions[row['module']] = function
-main, peer, exhausted, zero, zerolow, wide, modules, predicate = [functions[row['module']] for row in spec['packages']]
+main, peer, exhausted, zero, zerolow, wide, modules, predicate = [functions[row['module']] for row in spec['packages'][:8]]
+batch_rows = spec['packages'][8:]
+check(len(batch_rows) == 3, 'incomplete batch wheel coverage')
+def method(row):
+    name = row['export'] + '_batch'
+    function = getattr(importlib.import_module(row['module']), name)
+    native = importlib.import_module(row['module'] + '._native')
+    check(function is getattr(native, name) and isinstance(function, types.BuiltinFunctionType),
+          'batch function must be native')
+    return function
+batch, batch_bool, batch_zero = map(method, batch_rows)
+check(invoke(functions[batch_rows[0]['module']], 1250, 3, 2) == 1875, 'batch scalar entry')
+check(invoke(batch, [(1250, 3, 2), (450, 2, 1)]) == [1875, 900], 'batch results')
+check(invoke(batch, []) == [] and invoke(batch_zero, [(), ()]) == [73, 73], 'empty inputs')
+flags = invoke(batch_bool, ((3, 2), (-3, 2)))
+check(flags[0] is True and flags[1] is False, 'batch bool conversion')
+rejects(TypeError, batch, iter([]))
+rejects(TypeError, batch, [[1, 2, 3]])
+rejects(TypeError, batch, [(1, 2)])
+rejects(TypeError, batch, [(1, False, 2)])
+rejects(OverflowError, batch, [(2**31, 1, 2)])
+rejects(OverflowError, batch, [(2**30, 2, 1)])
+rejects(ZeroDivisionError, batch, [(1, 2, 3), (1, 2, 0)])
+rejects(ValueError, batch, [(1, 1, 1)] * 65537)
+rejects(RuntimeError, batch_zero, [(), (), ()])
+check(invoke(batch, [(19, 3, 2)]) == [28], 'recover after failed batch')
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as workers:
+    jobs = [workers.submit(batch, [(i, 2, 1)] * 256) for i in range(32)]
+    for i, job in enumerate(jobs):
+        check(job.result(timeout=30) == [i * 2] * 256, 'batch storage aliased across callers')
+        calls += 1
 check(invoke(main, 1250, 3, 2) == 1875, 'pricing result')
 check(invoke(peer, 1250, 3, 2) == 1255, 'independent symbol binding')
 check(invoke(modules, 1250, 3, 2) == 1875, 'declared helper module source closure')
@@ -865,6 +898,12 @@ def main():
         packages.extend((output / ('source-' + suffix), row) for suffix, row in
                         (('peer', peer), ('fuel', exhausted), ('zero', zero), ('zerolow', zerolow),
                          ('wide', wide), ('modules', modules), ('bool', predicate)))
+        for suffix, body, fuel in (
+                ('batch', (source / config['source']).read_text(), 1000000),
+                ('batchbool', f'pub fn {export}(a:i32,b:i32)->bool{{return a/b>0;}}\n', 1000000),
+                ('batchzero', zero_source, 8)):
+            project = output / ('source-' + suffix)
+            packages.append((project, variant(source, project, suffix, body, fuel=fuel, batch=True)))
         wheel_rows, wheels = [], []
         for index, (project, row) in enumerate(packages):
             wheelhouse = output / 'wheels' / str(index)
@@ -885,6 +924,8 @@ def main():
                         and {item['path']: item['sha256'] for item in wheel['native_sources']} == expected_sources,
                         'multi-file compiler closure does not match both declared source identities and hashes')
             expected_abi = ('bool', 'oxid_library_call_bool_v1') if row['module'] == predicate['module'] else ('i32', 'oxid_library_call_v1')
+            if row.get('batch'):
+                expected_abi = ('bool' if row['module'].endswith('_batchbool') else 'i32', 'oxid_library_batch_v1')
             require((wheel['native_result'], wheel['native_symbol']) == expected_abi,
                     'wheel selected the wrong native result type or symbol')
             wheel['expected'] = 1255 if index == 1 else 1875
