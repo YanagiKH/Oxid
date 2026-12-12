@@ -20,6 +20,20 @@ requires Python, Clang 19.1.7 and LLD 19.1.7. On Linux, install the system
 development libraries. On macOS, install the Command Line Tools or Xcode SDK.
 Set `OXID_LLVM_BIN` to the directory containing `clang` and `ld64.lld`.
 
+After verifying and unpacking a trusted compiler kit, rebuild it from the
+unpacked directory with one command. Choose a new output filename.
+
+```sh
+python3 -I compiler/native/rebuild.py ./rebuilt-compiler --clang "$OXID_LLVM_BIN/clang"
+```
+
+This command checks the files against the kit manifest, rebuilds the scalar
+compiler three times and compares the last two LLVM modules and executables.
+It then compiles and runs a small program that must print `42` before saving
+the new compiler. The JSON output lists each generation's SHA-256 hashes.
+The command needs no Rust installation or network access. The manifest helps
+detect damaged files. Verify the archive's origin separately before running it.
+
 The project uses process entry mode: a successful compiler exits 0 and writes
 only one complete LLVM module to stdout, with no printed main return value.
 The driver rejects failed status, stderr diagnostics, missing framing, partial
