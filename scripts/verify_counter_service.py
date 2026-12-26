@@ -77,10 +77,11 @@ def exchange(port, body=None, path="/counter", context=None):
 def metrics(port, context=None, **expected):
     status, counts = exchange(port, path="/metrics", context=context)
     require(status == 200 and set(counts) == {"reads", "updates", "conflicts", "busy",
-                                             "timeouts", "active", "peak"},
+                                             "timeouts", "active", "peak", "db_active", "db_peak", "db_waits"},
             f"invalid metrics response: {counts}")
     require(all(type(n) is int and n >= 0 for n in counts.values()), "invalid counter")
     require(1 <= counts["active"] <= counts["peak"] <= 8, f"incorrect connection counts: {counts}")
+    require(0 <= counts["db_active"] <= counts["db_peak"] <= 4, f"invalid pool counts: {counts}")
     for key, value in expected.items():
         require(counts[key] == value, f"{key} expected {value}, got {counts[key]}")
     return counts
@@ -104,7 +105,7 @@ def short_write():
 
 @contextmanager
 def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False, identity=None, context=None,
-            sqlite=False):
+            sqlite=False, processes=None):
     port = free_port()
     args = [*command, str(port)]
     if sqlite:
@@ -125,6 +126,8 @@ def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False, iden
                 except ConnectionRefusedError:
                     require(time.monotonic() < deadline, "server did not start")
                     time.sleep(.025)
+            if processes is not None:
+                processes.append(child)
             yield port
             if not limit:
                 child.send_signal(signum)
@@ -194,7 +197,7 @@ def connections(port, value):
 
 
 @contextmanager
-def test_identity():
+def test_identity(days=1):
     # Never copy private keys into the source package or the uploaded evidence.
     with tempfile.TemporaryDirectory(prefix="oxid-test-") as folder:
         root = Path(folder)
@@ -202,7 +205,7 @@ def test_identity():
         key = root / "key.pem"
         identity = root / "server.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                        "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
+                        "-keyout", key, "-out", cert, "-days", str(days), "-subj", "/CN=localhost",
                         "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=30)
         identity.write_bytes(cert.read_bytes() + key.read_bytes())
@@ -244,6 +247,53 @@ def secure_requests(command, cwd, env):
     return ["tls-invalid-identity", "tls-1.2", "tls-1.3", "tls-incomplete-handshake",
             "tls-untrusted-certificate", "tls-reject-plaintext", "https-update",
             "https-eight-simultaneous-updates", "https-restart", "https-metrics"]
+
+
+def pooled_requests(command, cwd, env):
+    # Open seven incomplete requests first. Pause our test server while sending
+    # the last bytes so the requests become runnable together on slow CI hosts.
+    children = []
+    with serving(command, cwd, env, 0, sqlite=True, processes=children) as port:
+        server = children[0]
+        metrics(port, reads=1, db_peak=1, db_active=0, db_waits=0)
+
+        def batch(request):
+            with ExitStack() as stack:
+                clients = [stack.enter_context(socket.create_connection((HOST, port), timeout=10))
+                           for _ in range(7)]
+                for client in clients:
+                    client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    client.sendall(request[:-1])
+                metrics(port, active=8)
+                server.send_signal(signal.SIGSTOP)
+                try:
+                    pid, status = os.waitpid(server.pid, os.WUNTRACED)
+                    require(pid == server.pid and os.WIFSTOPPED(status), "server did not pause")
+                    for client in clients:
+                        client.sendall(request[-1:])
+                finally:
+                    server.send_signal(signal.SIGCONT)
+                replies = []
+                for client in clients:
+                    reply = http.client.HTTPResponse(client)
+                    reply.begin()
+                    replies.append(response(reply))
+                return replies
+
+        reads = batch(b"GET /counter HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        require(reads == [(200, {"value": 0})] * 7, f"pooled read failed: {reads}")
+        observed = metrics(port, reads=8, db_peak=3, db_active=0)
+        require(observed["db_waits"] > 0, "a fourth reader did not wait for a connection")
+        data = b'{"expected":0,"value":37}'
+        updates = batch(b"PUT /counter HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                        + b"Content-Length: %d\r\n\r\n" % len(data) + data)
+        require(updates.count((200, {"value": 37})) == 1 and updates.count((409, {"value": 37})) == 6,
+                f"writers did not serialize: {updates}")
+        final = metrics(port, db_peak=3, db_active=0, updates=1, conflicts=6, busy=0)
+        require(final["db_waits"] > observed["db_waits"], "writers never queued")
+        read_value(port, 37)
+        require(update(port, 37, 0) == (200, {"value": 0}), "database was not reusable")
+    return ["sqlite-read-pool", "sqlite-writer-queue", "sqlite-reuse-after-exhaustion"]
 
 
 def database_requests(command, cwd, env, native):
@@ -302,6 +352,7 @@ def database_requests(command, cwd, env, native):
                 read_value(second, current, trust)
         with serving(command, cwd, env, current, **options) as port:
             require(update(port, current, 0, trust) == (200, {"value": 0}), "reset failed")
+    additional = pooled_requests(command, cwd, env) if native else []
     db = sqlite3.connect(database)
     try:
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "database integrity failed")
@@ -315,7 +366,7 @@ def database_requests(command, cwd, env, native):
     database.unlink()
     return ["sqlite-https", "sqlite-isolation", "sqlite-conflict", "sqlite-busy-writer",
             "sqlite-commit-rollback", "sqlite-second-reader", "sqlite-two-process-writers",
-            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database", "sqlite-process-metrics"]
+            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database", "sqlite-process-metrics"] + additional
 
 
 def exercise(command, cwd, env, native):
@@ -329,7 +380,7 @@ def exercise(command, cwd, env, native):
         with serving(command, cwd, env, 0) as port:
             run([*command, str(free_port())], cwd, env, 73,
                 b"Cannot open counter.db. Check permissions and stop other instances.\n")
-            metrics(port, reads=1, updates=0, conflicts=0, busy=0, timeouts=0)
+            metrics(port, reads=1, updates=0, conflicts=0, busy=0, timeouts=0, db_active=0, db_peak=0, db_waits=0)
             require(exchange(port, path="/missing") == (404, {"error": True}), "missing route")
             require(exchange(port, {"value": 7}) == (400, {"error": True}), "missing precondition")
             require(update(port, 0, -1) == (400, {"error": True}), "negative counter")

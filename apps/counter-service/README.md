@@ -36,13 +36,18 @@ the counter in `counter.sqlite3` in the working directory.
 ```
 
 You can start another instance on a different port in the same directory.
-Both read the same row. Each update checks the current value and saves the
-new value in one transaction. HTTP 409 means another update changed the
+Each instance shares the same row. It uses three read-only connections and
+one writer. Requests wait for a free connection in arrival order. While
+SQLite runs a statement in the background, the server can process other
+requests. Each update checks the current value and saves the new value
+in one transaction. HTTP 409 means another update changed the
 value. HTTP 503 means the database is busy. Wait briefly, read the current
 value and decide whether to retry.
 
 The SQLite and default file stores are independent. Switching stores leaves
 the other file unchanged. Use SQLite's backup tools for a live database.
+Keep the database in place while the service is running. Stop all instances
+before replacing the file or restoring a backup.
 
 ## Use HTTPS on Linux
 
@@ -82,7 +87,10 @@ the counter.
   `Content-Length`. Keep the JSON body within 512 bytes and the entire
   request within 4096 bytes. Chunked uploads are unsupported.
 - Up to eight requests can be in progress. Each connection has five seconds
-  after acceptance to complete. Press Ctrl+C to stop the service.
+  after acceptance to complete. The service requests cancellation of overdue
+  SQLite work and releases the connection after cleanup. An update that
+  already committed remains saved. Press Ctrl+C to stop accepting new
+  requests and finish pending transactions.
 - Only one process can open `counter.db` for updates. A successful write
   syncs the new record before replying. If a connection drops, read the
   counter again to see whether the update took effect.
@@ -107,7 +115,12 @@ Reading this endpoint leaves the stored counter unchanged.
 | `busy` | Requests refused because SQLite was busy or locked |
 | `timeouts` | Connections closed at the five-second deadline |
 | `active` | Connections in use, including this request |
-| `peak` | Most connections in use at the same time |
+| `peak` | Most client connections in use at the same time |
+| `db_active` | SQLite connections currently assigned to requests |
+| `db_peak` | Most SQLite connections assigned at once |
+| `db_waits` | Requests that waited for a free SQLite connection |
+
+The three database fields stay at zero with the default file store.
 
 ## Measure local HTTPS updates
 
@@ -120,7 +133,23 @@ python3 ../../scripts/load_counter_service.py .oxid/bin/counter-service \
   --clients 8 --seconds 60 --output /tmp/counter-results.json
 ```
 
-Pass `--sqlite` to measure the SQLite store. Each successful request adds one. The report records request latency,
-conflicts and successful updates. It compares the responses with the server's
-metrics. The test restarts the server and checks
-that the saved value equals the number of successful updates.
+Pass `--sqlite` to measure the SQLite store. Each successful update adds one.
+The report records latency, reads, conflicts and successful updates. It checks
+the responses against the server's metrics and verifies the saved value
+after restarting the service. With SQLite it also checks the file for
+corruption and reads the stored row directly after shutdown.
+
+For a mix of reads and updates, use `--readers` to choose how many clients
+only read. The remaining clients compete to update the counter. This example
+runs for ten minutes at a target of 120 requests per second across all clients.
+
+```sh
+python3 ../../scripts/load_counter_service.py .oxid/bin/counter-service \
+  --clients 8 --readers 3 --sqlite --seconds 600 --rate 120 \
+  --sample-seconds 30 --output /tmp/counter-mixed.json
+```
+
+Omit `--rate` to run without a rate limit. Each sample includes service
+counters, resident memory in KiB, thread count and open file descriptors on
+Linux. The test prints samples as it runs and includes them in the final
+report. Use a new output path for each run.
