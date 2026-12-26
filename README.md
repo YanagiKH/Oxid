@@ -83,7 +83,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 
 ### Files, networking, and other languages
 
-- **Local I/O** supports text files, directory listings, clocks and environment variables. Native projects also support binary streams and [exclusive file locks](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers).
+- **Local I/O** supports text files, directory listings, clocks and environment variables. Native projects also support binary streams, background reads and [exclusive file locks](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers).
 - **External programs:** launch processes, collect exit codes or standard output, and call Python, Java, or Go through process adapters
 - **C/C++ and host adapters:** four linked native helpers plus generated Python, Java, Go, C, and C++ adapters that launch Oxid
 - **Local HTTP and Discord logic:** reusable TCP listeners, timeout-bounded HTTP helpers, routing, and Discord command/interaction dispatch; gateway transport remains external
@@ -145,7 +145,7 @@ The [byte counter](apps/byte-count/README.md) shows how to split a command-line 
 
 Read fields with the [JSON library](packages/json/README.md) or look up values by name in a [UTF-8 text map](packages/text_map/README.md).
 
-Use the [file worker](apps/file-worker/README.md) to try job queues, retries and cancellation.
+Try queues, retries and cancellation with the [file worker](apps/file-worker/README.md). Pass `--timeout-ms 2000` to allow two seconds to read each file.
 
 Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once.
 

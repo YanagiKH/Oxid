@@ -83,7 +83,7 @@ oxid test
 
 ### ファイルとネットワーク、言語間連携
 
-- **ローカル I/O** でテキストファイルの読み書き、ディレクトリ一覧の取得、時刻や環境変数の確認ができます。ネイティブプロジェクトではバイナリストリームと[ファイルの排他ロック](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)も使えます。
+- **ローカル I/O** でテキストファイルの読み書き、ディレクトリ一覧の取得、時刻や環境変数の確認ができます。ネイティブプロジェクトではバイナリストリーム、バックグラウンドでの読み込み、[ファイルの排他ロック](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)も使えます。
 - **外部プログラム：** プロセスの起動、終了コードや標準出力の取得、プロセスアダプターによる Python・Java・Go の呼び出し
 - **C/C++ とホストアダプター：** リンク済みの四つのネイティブ補助関数と、Oxid を起動する Python・Java・Go・C・C++ アダプターの生成
 - **ローカル HTTP と Discord ロジック：** 再利用可能な TCP リスナー、タイムアウト付き HTTP 関数、ルーティング、Discord コマンドとインタラクションの振り分け。ゲートウェイ通信は外部で処理
@@ -145,7 +145,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [JSON ライブラリ](packages/json/README.md)でオブジェクトのフィールドを読み取ったり、[UTF-8 文字列マップ](packages/text_map/README.md)で名前から値を検索したりできます。
 
-[ファイル処理ワーカー](apps/file-worker/README.md)でキュー、再試行、キャンセルを試せます。
+[ファイル処理ワーカー](apps/file-worker/README.md)でキュー、再試行、キャンセルを試せます。`--timeout-ms 2000` を指定すると、ファイルごとに読み込みの制限時間を2秒に設定できます。
 
 C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。
 
