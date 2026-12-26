@@ -1,4 +1,4 @@
-//! Bounded GET requests with system TLS verification and explicit credentials.
+//! Bounded download and publication requests with system TLS verification and explicit credentials.
 use std::{
     env,
     io::{Read, Write},
@@ -77,6 +77,37 @@ pub(crate) fn download(
     timeout: u32,
     output: &mut impl Write,
 ) -> Result<(), Error> {
+    request(url, variable, limit, timeout, output, None)
+}
+
+pub(crate) fn publish(
+    url: &str,
+    variable: &str,
+    archive: &std::path::Path,
+    sha256: &str,
+) -> Result<(), String> {
+    request(
+        url,
+        Some(variable),
+        8192,
+        180,
+        &mut std::io::sink(),
+        Some((archive, sha256)),
+    )
+    .map_err(|error| match error {
+        Error::TooLarge => "registry publication response exceeds 8192 bytes".to_owned(),
+        Error::Request(message) => message,
+    })
+}
+
+fn request(
+    url: &str,
+    variable: Option<&str>,
+    limit: u64,
+    timeout: u32,
+    output: &mut impl Write,
+    upload: Option<(&std::path::Path, &str)>,
+) -> Result<(), Error> {
     check_url(url)?;
     let token = variable.map(read_token).transpose()?;
     let max_size = limit.to_string();
@@ -103,6 +134,19 @@ pub(crate) fn download(
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some((archive, sha256)) = upload {
+        command
+            .args([
+                "--header",
+                "If-None-Match: *",
+                "--header",
+                "Content-Type: application/x-tar",
+            ])
+            .arg("--header")
+            .arg(format!("X-Oxid-SHA256: {sha256}"))
+            .arg("--upload-file")
+            .arg(archive);
+    }
     if let Some(variable) = variable {
         command
             .env_remove(variable)
@@ -156,7 +200,11 @@ pub(crate) fn download(
             return Err("HTTPS request failed; check the address and certificate".into());
         }
         match &status {
-            b"200" => Ok(()),
+            b"200" if upload.is_none() => Ok(()),
+            b"201" if upload.is_some() => Ok(()),
+            b"409" | b"412" if upload.is_some() => {
+                Err("registry versions are immutable. Publish a new version".into())
+            }
             b"401" | b"403" => {
                 Err("HTTPS authorization failed; check your token and --token-env".into())
             }

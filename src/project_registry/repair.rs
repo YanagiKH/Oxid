@@ -19,13 +19,23 @@ pub(super) fn command(args: &[String]) -> Result<String, String> {
         }
         _ => return Err(usage.into()),
     };
-    let remote = match flags {
-        [] => None,
-        [flag, base] if flag == "--from" => Some((base.as_str(), None)),
-        [flag, base, token, name] if flag == "--from" && token == "--token-env" => {
-            Some((base.as_str(), Some(name.as_str())))
+    let remote = if source.starts_with("https://") {
+        super::fetch::validate_base(source)?;
+        let token_env = match flags {
+            [] => None,
+            [flag, name] if flag == "--token-env" => Some(name.as_str()),
+            _ => return Err("use registry repair-cache HTTPS_BASE PACKAGE VERSION or HTTPS_BASE --all [--token-env NAME]".into()),
+        };
+        Some((source.as_str(), token_env))
+    } else {
+        match flags {
+            [] => None,
+            [flag, base] if flag == "--from" => Some((base.as_str(), None)),
+            [flag, base, token, name] if flag == "--from" && token == "--token-env" => {
+                Some((base.as_str(), Some(name.as_str())))
+            }
+            _ => return Err(usage.into()),
         }
-        _ => return Err(usage.into()),
     };
     let owner = crate::project_cli::registry_cache_owner()?;
     let mut budget = Budget::new()?;
