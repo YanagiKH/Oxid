@@ -619,10 +619,10 @@ pub(crate) fn registry_cache_owner() -> Result<PathBuf, String> {
     if let Some(workspace) = workspace::discover()? {
         return Ok(workspace.into_root());
     }
-    let manifest =
-        find_manifest(None)?.ok_or("repair-cache requires a typed project or workspace")?;
+    let manifest = find_manifest(None)?
+        .ok_or("registry cache operations require a typed project or workspace")?;
     if runtime::manifest_edition(&manifest)?.as_deref() != Some("typed-preview") {
-        return Err("repair-cache requires a typed project or workspace".into());
+        return Err("registry cache operations require a typed project or workspace".into());
     }
     fs::canonicalize(manifest.parent().ok_or("project manifest has no parent")?)
         .map_err(|error| format!("cannot find project cache: {error}"))

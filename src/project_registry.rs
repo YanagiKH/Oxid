@@ -1,5 +1,6 @@
 //! Explicit, immutable private library releases. Registry work stays outside
 //! compiler carriers; ordinary path/Git projects do not allocate this session.
+mod fetch;
 mod mirror;
 mod repair;
 mod resources;
@@ -31,6 +32,7 @@ pub(crate) struct Dependency {
     pub source: String,
     pub name: String,
     pub version: String,
+    pub sha256: Option<String>,
 }
 
 /// Immutable parsed declarations share both identity and the operation's
@@ -94,7 +96,8 @@ impl Declarations {
                     Ok(std::mem::size_of::<Dependency>()
                         + dependency.source.capacity()
                         + dependency.name.capacity()
-                        + dependency.version.capacity())
+                        + dependency.version.capacity()
+                        + dependency.sha256.as_ref().map_or(0, String::capacity))
                 },
             )?;
             budget.reserve(&mut self.entries, 1)?;
@@ -183,17 +186,18 @@ impl Dependency {
             return Err("registry dependency descriptor exceeds 4096 bytes".into());
         }
         let bad = || {
-            "registry dependencies require exactly { registry = \"file:///DIRECTORY\", package = \"name\", version = \"1.2.3\" } without unknown or duplicate fields".to_owned()
+            "registry dependencies require registry, package and version without unknown or duplicate fields. HTTPS sources also require sha256".to_owned()
         };
         let mut rest = raw.trim().strip_prefix('{').ok_or_else(bad)?;
-        let mut fields = [None; 3];
-        for ordinal in 0..3 {
+        let mut fields = [None; 4];
+        loop {
             rest = rest.trim_start();
             let (key, tail) = rest.split_once('=').ok_or_else(bad)?;
             let slot = match key.trim() {
                 "registry" => 0,
                 "package" => 1,
                 "version" => 2,
+                "sha256" => 3,
                 _ => return Err(bad()),
             };
             let tail = tail.trim_start().strip_prefix('"').ok_or_else(bad)?;
@@ -207,31 +211,65 @@ impl Dependency {
                 return Err(bad());
             }
             rest = tail.trim_start();
-            rest = if ordinal == 2 {
-                rest.strip_prefix('}')
-            } else {
-                rest.strip_prefix(',')
+            if let Some(tail) = rest.strip_prefix('}') {
+                rest = tail;
+                break;
             }
-            .ok_or_else(bad)?;
+            rest = rest.strip_prefix(',').ok_or_else(bad)?;
         }
         if !rest.trim().is_empty() && !rest.trim_start().starts_with('#') {
             return Err(bad());
         }
         let source = fields[0].ok_or_else(bad)?;
-        if source != "self" {
-            uri_path(source)?;
-        }
         name(fields[1].ok_or_else(bad)?)?;
         let requirement = fields[2].ok_or_else(bad)?;
-        version(requirement.strip_prefix('^').unwrap_or(requirement))?;
+        if source.starts_with("https://") {
+            fetch::validate_base(source)?;
+            version(requirement)?;
+            if !fields[3].is_some_and(valid_hash) {
+                return Err(
+                    "HTTPS registry dependencies require a lowercase SHA-256 for the exact version"
+                        .into(),
+                );
+            }
+        } else {
+            if fields[3].is_some() {
+                return Err(bad());
+            }
+            if source != "self" {
+                uri_path(source)?;
+            }
+            version(requirement.strip_prefix('^').unwrap_or(requirement))?;
+        }
         Ok(Self {
             source: source.into(),
             name: fields[1].unwrap().into(),
             version: requirement.into(),
+            sha256: fields[3].map(str::to_owned),
         })
     }
 
+    fn verify_hash(&self, actual: &str) -> Result<(), String> {
+        if self
+            .sha256
+            .as_deref()
+            .is_some_and(|expected| expected != actual)
+        {
+            return Err(format!(
+                "registry release {} {} differs from the manifest SHA-256",
+                self.name, self.version
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn encode(&self) -> String {
+        if let Some(hash) = &self.sha256 {
+            return format!(
+                r#"{{ registry = "{}", package = "{}", version = "{}", sha256 = "{}" }}"#,
+                self.source, self.name, self.version, hash
+            );
+        }
         format!(
             "{{ registry = \"{}\", package = \"{}\", version = \"{}\" }}",
             self.source, self.name, self.version
@@ -295,6 +333,10 @@ pub(crate) fn uri_path(uri: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn normalized_uri(uri: &str) -> Result<String, String> {
+    if uri.starts_with("https://") {
+        fetch::validate_base(uri)?;
+        return Ok(uri.to_owned());
+    }
     let path = uri_path(uri)?;
     let path = path.to_str().ok_or("registry directory must be UTF-8")?;
     let width = path
@@ -793,6 +835,10 @@ impl Budget {
     }
 
     pub(crate) fn normalized_uri(&mut self, uri: &str) -> Result<String, String> {
+        if uri.starts_with("https://") {
+            fetch::validate_base(uri)?;
+            return self.text(uri);
+        }
         let path = self.uri_path(uri)?;
         let path = path.to_str().ok_or("registry directory must be UTF-8")?;
         let width = path
@@ -1258,6 +1304,7 @@ impl Session {
                 && origin.pin.name == dependency.name
                 && origin.pin.version == version
         }) {
+            dependency.verify_hash(&origin.pin.artifact)?;
             return budget.path(&origin.root);
         }
         if self.origins.len() >= 256 {
@@ -1276,6 +1323,9 @@ impl Session {
         if !existing && self.no_fetch {
             return Err("registry release is not cached; locked/offline/frozen commands never fetch, including file registries".into());
         }
+        if !existing && source.starts_with("https://") {
+            return Err(format!("{} {} is not cached. Use oxid registry fetch with the registry URL, package, version and trusted SHA-256", dependency.name, version));
+        }
         let release = if existing {
             budget.path(&cache)?
         } else {
@@ -1290,6 +1340,7 @@ impl Session {
         if record.name != dependency.name || record.version != version {
             return Err("registry release name/version differs from the requested identity".into());
         }
+        dependency.verify_hash(&record.artifact)?;
         if self
             .trusted
             .as_ref()
@@ -1991,6 +2042,7 @@ fn command(args: &[String]) -> Result<String, String> {
                 let results = search_file(source, "", &mut budget)?;
                 return render_search(results, true, &mut budget);
             }
+            Some("fetch") => return fetch::command(args),
             Some("mirror") => return mirror::command(args),
             Some("repair-cache") => return repair::command(args),
             Some("yank") => return change_yank_status(args, true),
@@ -1998,7 +2050,7 @@ fn command(args: &[String]) -> Result<String, String> {
             _ => {}
         }
         if args.len() != 3 || args[1] != "init" || args[2].starts_with('-') {
-            return Err("use oxid registry init NEW_DIRECTORY, search SOURCE [PREFIX], catalog FILE_URI, mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX, repair-cache FILE_URI PACKAGE VERSION, or yank/unyank FILE_URI PACKAGE VERSION".into());
+            return Err("use oxid registry init NEW_DIRECTORY, search SOURCE [PREFIX], catalog FILE_URI, fetch HTTPS_BASE PACKAGE VERSION --sha256 HEX, mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX, repair-cache FILE_URI PACKAGE VERSION, or yank/unyank FILE_URI PACKAGE VERSION".into());
         }
         let mut budget = Budget::new()?;
         if args[2].len() > 8192 {

@@ -327,6 +327,99 @@ def verify_registry_mirror(compiler, root, base, releases, authorized, requests)
             and len(requests) == before + 4, "bulk repair queried an unpinned registry")
 
 
+def verify_https_dependencies(compiler, root, base, releases, authorized, requests):
+    client = root / "direct-client"
+    (client / "src").mkdir(parents=True)
+    (client / "src/main.ox").write_text(
+        "use crate::bridge::answer;\nfn main() -> i32 { return answer(); }\n"
+    )
+    manifest = client / "oxid.toml"
+    cache = client / ".oxid/registry"
+    lock = client / "oxid.lock"
+    credentials = ["--token-env", "OXID_REGISTRY_TOKEN"]
+    versions = {"math": "1.2.0", "bridge": "1.0.0"}
+    digests = {name: hashlib.sha256(releases[f"/packages/{name}/{version}/artifact.tar"]).hexdigest()
+               for name, version in versions.items()}
+    project = (
+        '[project]\nname = "direct-client"\nversion = "0.1.0"\nedition = "typed-preview"\n'
+        '[build]\nentry-mode = "result"\n[dependencies]\n'
+        f'bridge = {{ registry = "{base}", package = "bridge", version = "1.0.0", '
+        f'sha256 = "{digests["bridge"]}" }}\n'
+    )
+    manifest.write_text(project)
+
+    def fetch(name, digest=None, token=credentials, origin=base, status=0):
+        return invoke(compiler, client, authorized, [
+            "registry", "fetch", origin, name, versions[name], "--sha256", digest or digests[name], *token,
+        ], status=status)
+
+    start = len(requests)
+    result = invoke(compiler, client, authorized, ["lock"], status=1)
+    require(b"oxid registry fetch" in result.stderr and not lock.exists(),
+            "a missing dependency did not request explicit admission")
+    fetch("math", origin=base + "/../packages", status=1)
+    fetch("math", digest="ABC", status=1)
+    require(len(requests) == start, "an invalid origin, digest or manifest initiated a download")
+    for tokens, digest, error in (([], None, b"authorization failed"),
+                                  (credentials, "0" * 64, b"does not match the supplied SHA-256")):
+        result = fetch("math", digest=digest, token=tokens, status=1)
+        require(error in result.stderr and not any(cache.iterdir()), "failed fetch left cache entries")
+    fetch("bridge")
+    start = len(requests)
+    result = invoke(compiler, client, authorized, ["lock"], status=1)
+    require(b"math 1.2.0" in result.stderr and len(requests) == start and not lock.exists(),
+            "a transitive release was not independently admitted")
+    fetch("math")
+    start = len(requests)
+    require(fetch("bridge", token=[]).stdout.startswith(b"already cached "), "cache hit failed")
+    for mismatch in (
+        project.replace(digests["bridge"], "0" * 64),
+        project + f'z = {{ registry="{base}", package="math", version="1.2.0", sha256="{"0" * 64}" }}\n',
+    ):
+        manifest.write_text(mismatch)
+        result = invoke(compiler, client, authorized, ["lock"], status=1)
+        require(b"manifest SHA-256" in result.stderr and not lock.exists(),
+                "a conflicting manifest pin reached the lock")
+    manifest.write_text(project)
+    invoke(compiler, client, authorized, ["lock"])
+    expected_lock = lock.read_bytes()
+    require(base.encode() in expected_lock and all(h.encode() in expected_lock for h in digests.values())
+            and TOKEN.encode() not in expected_lock, "lock did not preserve the trusted identities")
+    result = fetch("math", digest="0" * 64, status=1)
+    require(b"conflicts with oxid.lock" in result.stderr, "fetch accepted a conflicting locked digest")
+    require(invoke(compiler, client, authorized, ["run", "--frozen"]).stdout == b"42\n",
+            "the locked HTTPS client produced the wrong result")
+    cache.rename(root / "original-cache")
+    for mode in ("--locked", "--offline", "--frozen"):
+        result = invoke(compiler, client, authorized, ["run", mode], status=1)
+        require(b"not cached" in result.stderr, "an absent cache was not diagnosed")
+    repair = ["registry", "repair-cache", base, "--all"]
+    invoke(compiler, client, authorized, [*repair, "--from", base, *credentials], status=1)
+    require(len(requests) == start and lock.read_bytes() == expected_lock,
+            "an offline command changed the lock or contacted the registry")
+    result = invoke(compiler, client, authorized, [*repair, *credentials])
+    require(result.stdout == b"restored 2 cached releases from oxid.lock\n"
+            and len(requests) == start + 4 and lock.read_bytes() == expected_lock,
+            "direct cache restoration failed")
+    return client
+
+
+def verify_disconnected(compiler, root, client, environment):
+    require(invoke(compiler, client, environment, ["run", "--frozen"]).stdout == b"42\n",
+            "the direct client failed after server shutdown")
+    archive = root / "direct.oxpkg.tar"
+    invoke(compiler, client, environment, ["package", "--frozen", "--output", str(archive)])
+    require(TOKEN.encode() not in archive.read_bytes(), "credentials were bundled in the source package")
+    output = root / "direct-extracted"
+    result = invoke(compiler, client, environment, [
+        "package", "--extract", str(archive), "--output", str(output),
+        "--sha256", hashlib.sha256(archive.read_bytes()).hexdigest(), "--message-format=json",
+    ])
+    restored = output / json.loads(result.stdout)["root"]
+    require(invoke(compiler, restored, environment, ["run", "--frozen"]).stdout == b"42\n",
+            "a restored package depended on the original registry")
+
+
 def verify(compiler, root):
     environment = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
     for key in ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "OXID_REGISTRY_TOKEN"):
@@ -379,7 +472,9 @@ def verify(compiler, root):
         require(requests[0] == ("/catalog", "Bearer " + TOKEN), "request did not authenticate")
         verify_source_download(compiler, root, base, package, authorized, requests)
         verify_registry_mirror(compiler, root, base, releases, authorized, requests)
-    print("HTTPS search, source package restore, registry mirroring and cache repair passed")
+        client = verify_https_dependencies(compiler, root, base, releases, authorized, requests)
+    verify_disconnected(compiler, root, client, environment)
+    print("HTTPS search, source packages, registry mirroring, pinned dependencies and cache repair passed")
 
 
 def main():
