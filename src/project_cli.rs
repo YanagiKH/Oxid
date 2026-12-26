@@ -3,6 +3,7 @@
 //! Explicit file editions retain the original pure frontend option boundary.
 //! Projects never reinterpret typed sources using the legacy interpreter.
 use crate::{frontend, project_lock, runtime};
+mod build_session;
 mod documentation;
 mod editor;
 mod formatting;
@@ -40,10 +41,12 @@ struct Options {
     workspace: bool,
     versioned_docs: bool,
     build_timings: bool,
+    build_session: bool,
     package: Option<String>,
     workspace_option_error: Option<String>,
     lock_option_error: Option<String>,
     profile_value_missing: bool,
+    build_jobs_missing: bool,
     test_jobs: Option<NonZeroUsize>,
     invalid_test_jobs: bool,
     test_filter: Option<String>,
@@ -56,6 +59,7 @@ struct Options {
 
 #[derive(Clone, Copy, Default)]
 struct BuildOptions {
+    jobs: Option<NonZeroUsize>,
     incremental: bool,
     reproducible: Option<bool>,
     debug_info: Option<bool>,
@@ -123,12 +127,12 @@ impl Options {
             let name = args[index].split('=').next().unwrap_or("");
             // Preserve adjacency before the scan removes global options. A
             // later word cannot supply a value across an intervening flag.
-            if args[index] == "--profile"
-                && args
-                    .get(index + 1)
-                    .is_none_or(|value| value.is_empty() || value.starts_with('-'))
+            if args
+                .get(index + 1)
+                .is_none_or(|value| value.is_empty() || value.starts_with('-'))
             {
-                result.profile_value_missing = true;
+                result.profile_value_missing |= args[index] == "--profile";
+                result.build_jobs_missing |= args[index] == "--jobs" && result.command() == "build";
             }
             if (matches!(name, "--jobs" | "--filter") && result.command() == "test")
                 || (name == "--filter" && result.project_test_seen)
@@ -184,6 +188,7 @@ impl Options {
                 "--workspace" => Some(&mut result.workspace),
                 "--versioned" if result.command() == "doc" => Some(&mut result.versioned_docs),
                 "--timings" if result.command() == "build" => Some(&mut result.build_timings),
+                "--session" if result.command() == "build" => Some(&mut result.build_session),
                 "--doc" if result.command() == "test" => Some(&mut result.test_doc),
                 "--list" if result.command() == "test" => Some(&mut result.test_list),
                 _ => None,
@@ -321,6 +326,17 @@ impl Options {
 /// Returns `None` only when the original file/legacy router owns this request.
 pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
     let options = Options::scan(args);
+    if options.build_session {
+        return Some(build_session::run(args, &options));
+    }
+    dispatch_once(args, options, None)
+}
+
+fn dispatch_once(
+    args: &mut Vec<String>,
+    options: Options,
+    sessions: Option<&mut Vec<frontend::BuildSession>>,
+) -> Option<i32> {
     if options.project_test_seen
         && (options.invalid
             || options.command() != "run"
@@ -421,7 +437,7 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
             let result = if location.is_some() {
                 Err("workspace file operations require an explicit --edition; use source-less project commands for member graphs".into())
             } else {
-                workspace.execute(&options)
+                workspace.execute(&options, sessions)
             };
             return Some(match result {
                 Ok(code) => code,
@@ -542,7 +558,13 @@ pub(crate) fn dispatch(args: &mut Vec<String>) -> Option<i32> {
     let root = manifest_path.parent().expect("manifest has a parent");
     let result = match command {
         "lock" => lock_project(root, &snapshot, &options),
-        "build" => build(root, &snapshot, &options, process),
+        "build" => {
+            let session = sessions.map(|graphs| {
+                graphs.resize_with(1, frontend::BuildSession::default);
+                &mut graphs[0]
+            });
+            build(root, &snapshot, &options, process, session)
+        }
         "test" => test(root, &snapshot, &options),
         "doc" => documentation::command(root, &snapshot, &options),
         "fmt" if format_project => (|| {
@@ -1334,8 +1356,7 @@ fn project_check_run(
         options,
         process,
         command,
-        entry_override,
-        None,
+        ProjectInput::Entry(entry_override),
     )
 }
 
@@ -1458,15 +1479,26 @@ impl BuildTimings {
     }
 }
 
+enum ProjectInput<'a> {
+    Entry(Option<&'a str>),
+    Build {
+        settings: &'a frontend::NativeBuildSettings,
+        session: Option<&'a mut frontend::BuildSession>,
+    },
+}
+
 fn execute_project(
     root: &Path,
     snapshot: &runtime::ManifestSnapshot,
     options: &Options,
     process: bool,
     command: frontend::PackageCommand<'_>,
-    entry_override: Option<&str>,
-    native_settings: Option<&frontend::NativeBuildSettings>,
+    input: ProjectInput<'_>,
 ) -> Result<i32, String> {
+    let (entry_override, native_settings, mut session) = match input {
+        ProjectInput::Entry(entry) => (entry, None, None),
+        ProjectInput::Build { settings, session } => (None, Some(settings), session),
+    };
     if options.command() == "run" && process && options.json() {
         // Retain the pure process-option rejection before source loading.
         return Ok(frontend::process_package_project(
@@ -1496,8 +1528,11 @@ fn execute_project(
     let pure_test = frontend::NativeBuildSettings::windows_msvc_host()
         && matches!(command, frontend::PackageCommand::Run)
         && options.project_test.is_some();
-    let prepared = match frontend::prepare_package_project(&graph.specs, entry_override.as_deref())
-    {
+    let preparation = match session.as_deref_mut() {
+        Some(session) => session.prepare(&graph.specs),
+        None => frontend::prepare_package_project(&graph.specs, entry_override.as_deref()),
+    };
+    let prepared = match preparation {
         Ok(prepared) => prepared,
         Err(error) => return Ok(error.report(command, options.json(), process && !pure_test)),
     };
@@ -1535,6 +1570,9 @@ fn execute_project(
             execution_policy(&snapshot.manifest)?,
         ),
     };
+    if let Some(session) = session {
+        session.retain(prepared);
+    }
     if status == 0 {
         if let Some(mut timings) = timings {
             timings.record("Compile and link");
@@ -1632,6 +1670,7 @@ fn build(
     snapshot: &runtime::ManifestSnapshot,
     options: &Options,
     process: bool,
+    session: Option<&mut frontend::BuildSession>,
 ) -> Result<i32, String> {
     let build_options = validate_build_options(options)?;
     let settings = build_options.resolve(&snapshot.manifest)?;
@@ -1654,10 +1693,12 @@ fn build(
         frontend::PackageCommand::Compile {
             output: output.to_str().ok_or("project output path is not UTF-8")?,
             managed: true,
-            incremental: build_options.incremental,
+            incremental: build_options.incremental || session.is_some(),
         },
-        None,
-        Some(&settings),
+        ProjectInput::Build {
+            settings: &settings,
+            session,
+        },
     )
 }
 
@@ -1705,6 +1746,19 @@ fn validate_build_options(options: &Options) -> Result<BuildOptions, String> {
         let (name, inline) = word
             .split_once('=')
             .map_or((word.as_str(), None), |(n, v)| (n, Some(v)));
+        if name == "--jobs" {
+            let value = inline.or_else(|| words.next().map(String::as_str));
+            let jobs = value
+                .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|value| value.parse::<NonZeroUsize>().ok());
+            if options.build_jobs_missing || result.jobs.is_some() || jobs.is_none() {
+                return Err(
+                    "--jobs requires a positive integer and may only be specified once".into(),
+                );
+            }
+            result.jobs = jobs;
+            continue;
+        }
         if name == "--profile" {
             if result.optimization.is_some() {
                 return Err("--profile may only be specified once".into());

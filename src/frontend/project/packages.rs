@@ -358,6 +358,17 @@ impl<'a, S: ModuleSyntax> PackageSources<'a, S> {
         limits: ProjectLimits,
         overlay: Option<&SourceOverlay<'_>>,
     ) -> Result<Self, LoadFailure> {
+        Self::load_syntax_cached(specs, entry_override, limits, overlay, None)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(in crate::frontend) fn load_syntax_cached(
+        specs: &'a [PackageSpec],
+        entry_override: Option<&Path>,
+        limits: ProjectLimits,
+        overlay: Option<&SourceOverlay<'_>>,
+        mut cache: Option<&mut ModuleCache<S>>,
+    ) -> Result<Self, LoadFailure> {
         let mut allocator = Allocator::default();
         let mut builder = SourceSetBuilder {
             entry: "",
@@ -405,8 +416,8 @@ impl<'a, S: ModuleSyntax> PackageSources<'a, S> {
                 };
                 builder.entry = entry.to_str().expect("validated UTF-8 entry");
                 let start = builder.project.modules.len();
-                if overlay.is_some() {
-                    builder.load_package_root_with_editor(spec, overlay)?;
+                if overlay.is_some() || cache.is_some() {
+                    builder.load_package_root_with_editor(spec, overlay, &mut cache)?;
                 } else {
                     builder.load_package_root(spec)?;
                 }
@@ -442,6 +453,17 @@ impl<S: ModuleSyntax> ProjectSources<S> {
         limits: ProjectLimits,
         overlay: Option<&SourceOverlay<'_>>,
     ) -> Result<Self, LoadFailure> {
+        Self::load_local_package_cached(spec, entry, limits, overlay, None)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub(in crate::frontend) fn load_local_package_cached(
+        spec: &PackageSpec,
+        entry: &Path,
+        limits: ProjectLimits,
+        overlay: Option<&SourceOverlay<'_>>,
+        mut cache: Option<&mut ModuleCache<S>>,
+    ) -> Result<Self, LoadFailure> {
         let mut allocator = Allocator::default();
         let mut builder = SourceSetBuilder {
             entry: entry.to_str().expect("validated UTF-8 entry"),
@@ -468,7 +490,7 @@ impl<S: ModuleSyntax> ProjectSources<S> {
             target_pointer_width = "64",
             target_endian = "little"
         )) {
-            builder.load_package_root_with_editor(spec, overlay)
+            builder.load_package_root_with_editor(spec, overlay, &mut cache)
         } else {
             Err(one(failure(
                 "package source policy is not qualified on this host",
@@ -534,13 +556,14 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
     }
 
     fn load_package_root(&mut self, spec: &PackageSpec) -> Result<(), Errors> {
-        self.load_package_root_with_editor(spec, None)
+        self.load_package_root_with_editor(spec, None, &mut None)
     }
 
     fn load_package_root_with_editor(
         &mut self,
         spec: &PackageSpec,
         overlay: Option<&SourceOverlay<'_>>,
+        cache: &mut Option<&mut ModuleCache<S>>,
     ) -> Result<(), Errors> {
         let id = ModuleId(self.project.modules.len());
         if id.0 >= self.limits.modules.min(256) {
@@ -583,7 +606,11 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
             .string(&mut display, self.entry.len(), "package entry display")
             .map_err(|e| one(reserve_error(e, None)))?;
         display.push_str(self.entry);
-        let program = self.parse_file(display, text, None)?;
+        let program = if cache.is_some() {
+            self.parse_file_in_build(display, text, None, &mut None, cache)?
+        } else {
+            self.parse_file(display, text, None)?
+        };
         let at = self.project.sources.get(SourceFileId(id.0)).span(0, 0);
         // Manifest aliases are separate capabilities, never synthetic AST items.
         // Reject conflicts before following any ordinary module declaration.
@@ -639,8 +666,8 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
                 continue;
             }
             stack[height - 1].next += 1;
-            let child = if overlay.is_some() {
-                self.load_child_with_inputs(frame.module, frame.next, &mut None, overlay)?
+            let child = if overlay.is_some() || cache.is_some() {
+                self.load_child_with_inputs(frame.module, frame.next, &mut None, overlay, cache)?
             } else {
                 self.load_child(frame.module, frame.next)?
             };

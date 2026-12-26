@@ -30,7 +30,7 @@ mod windows_native;
 pub(crate) use build_config::{ExecutionPolicy, NativeBuildSettings, NativeOptimization};
 pub use driver::dispatch;
 pub(crate) use driver::{
-    check_generated_module, prepare_package_project, prepare_package_project_bounded,
+    check_generated_module, prepare_package_project, prepare_package_project_bounded, BuildSession,
     PreparedPackageProject,
 };
 pub(crate) use driver::{process_package_project, PackageCommand};

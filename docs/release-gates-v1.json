@@ -59,7 +59,7 @@
         "Multi-version dependencies, registry publishing, lockfiles, offline/frozen/vendor builds, integrity and supply-chain verification."
       ],
       "remaining": [
-        "Typed projects have input locks, offline source bundles, native object reuse and private file registries with exact versions, compatible ranges and yanks. Private HTTPS registries support authenticated publication, search, exact and compatible downloads with explicit SHA-256 pins, mirroring and lock-based restoration. Per-module frontend incrementality and broader native artifact qualification remain incomplete."
+        "Typed projects have input locks, offline source bundles, native object reuse and private file registries with exact versions, compatible ranges and yanks. Private HTTPS registries support authenticated publication, search, exact and compatible downloads with explicit SHA-256 pins, mirroring and lock-based restoration. Project and workspace build sessions reuse unchanged parsed modules. Workspace builds can compile independent executables in parallel with ordered reports. Incremental type checking and large-scale native artifact qualification remain incomplete."
       ]
     },
     {
@@ -107,7 +107,7 @@
         "Fixed workload comparisons preserve equivalent outputs and safety semantics, with raw measurements, environment, uncertainty and upgrade/recovery results."
       ],
       "remaining": [
-        "Native f64 training includes an MLP and a recurrent model with shared weights. Read-only f64 views support arbitrary rank, signed strides, broadcasting, slicing, sums and rank-two matrix products without copying input values. The computation graph gathers views into matrices and accumulates gradients for repeated coordinates. The streaming trainer can read ahead on one background thread. Multi-worker loading and full performance acceptance remain incomplete.",
+        "Native f64 training includes an MLP and a recurrent model with shared weights. Read-only f64 views support arbitrary rank, signed strides, broadcasting, slicing, sums and rank-two matrix products without copying input values. The computation graph gathers views into matrices, accumulates gradients for repeated coordinates and accepts user-supplied Jacobians and elementwise derivatives. Inference graphs omit backward edges and gradient buffers. The streaming trainer can read ahead on one background thread. Multi-worker loading and full performance acceptance remain incomplete.",
         "The six complete applications and comparative performance acceptance corpus remain incomplete."
       ]
     },

@@ -1115,7 +1115,12 @@ oxid build --workspace --frozen
 At the root, commands select the default members. Inside a member, commands
 select that member. `--workspace` selects every member; `--package` or `-p`
 selects a member by name or relative path. The shared lock covers all members.
-Libraries are checked during workspace builds; each binary gets its own output.
+Libraries are checked during workspace builds. Each binary gets its own output.
+
+Use `oxid build --workspace --jobs 4` to build up to four members at a time.
+The default is one. Values above four use four workers. Oxid checks all selected
+members before invoking native tools and prints results in selection order.
+You can combine `--jobs` with `--session`, `--frozen` and `--incremental`.
 
 ## Repeatable builds
 
@@ -1131,6 +1136,26 @@ moving an unchanged relative source layout preserves executable bytes.
 `--incremental` reuses a matching native program object. Sources and locks are
 still checked, and the runtime and executable are rebuilt. The cache reports
 `hit`, `miss` or `unavailable`. [Build details](../rfcs/0039-reproducible-native-builds.md).
+
+For a series of edits, keep the compiler running in your terminal.
+
+```sh
+oxid build --session --profile release
+```
+
+The first build starts immediately. Save your edits and press Enter to rebuild.
+Close standard input to exit with the last build's status. The same command
+works with `--workspace` or `--package NAME` and enables native object reuse.
+
+Each build reloads the manifests, dependency graph, lock and sources. Within
+each graph the compiler reuses a parsed module only when its path, position
+and bytes still match. It checks visibility, types and ownership again.
+Closing the session discards the parsed modules.
+
+For scripts, add `--message-format=json`. Wait for a `build-session` record
+with `success`, `parsed_modules` and `reused_modules` before sending a blank
+line (LF or CRLF). Counts include each copy of a shared dependency in the
+graphs checked for the workspace lock.
 
 ## Share source packages
 

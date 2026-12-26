@@ -995,7 +995,113 @@ fn tensor_views() -> i32 {
     }
 }
 
+fn no_grad_checks(tape: &mut Graph, input: &Variable, source: &Tensor, jacobian: &Tensor) -> bool {
+    let produced = crate::tensor::graph::custom(&mut *tape, &*input, &*source, &*jacobian);
+    match produced {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(variable) => {
+            let combined = crate::tensor::graph::multiply(&mut *tape, &variable, &*input);
+            match combined {
+                TensorResult::Err(error) => { return false; },
+                TensorResult::Ok(product) => {
+                    if !value_is(crate::tensor::graph::value_at(&*tape, &product, 0, 1), 4.0) { return false; }
+                    let blocked = backward_with(&mut *tape, &product, &*source);
+                    match blocked {
+                        TensorResult::Ok(done) => { return false; },
+                        TensorResult::Err(error) => { if !invalid_node(error) { return false; } },
+                    }
+                    let scalar = crate::tensor::graph::gradient_at(&*tape, &variable, 0, 1);
+                    match scalar {
+                        TensorResult::Ok(num) => { return false; },
+                        TensorResult::Err(error) => { if !invalid_node(error) { return false; } },
+                    }
+                    let gradient = crate::tensor::graph::gradient(&*tape, &*input);
+                    match gradient {
+                        TensorResult::Ok(matrix) => { return false; },
+                        TensorResult::Err(error) => { if !invalid_node(error) { return false; } },
+                    }
+                    let checked = crate::tensor::graph::validate_sgd_update(&*source, &*tape, &product, 0.5);
+                    match checked {
+                        TensorResult::Ok(done) => { return false; },
+                        TensorResult::Err(error) => { if !invalid_node(error) { return false; } },
+                    }
+                },
+            }
+        },
+    }
+    return crate::tensor::graph::count(&*tape) == 3;
+}
+
+fn custom_checks(tape: &mut Graph, input: &Variable, source: &Tensor, jacobian: &mut Tensor) -> bool {
+    let mut inference = crate::tensor::graph::no_grad();
+    let foreign = crate::tensor::graph::custom(&mut inference, &*input, &*source, &*jacobian);
+    match foreign {
+        TensorResult::Ok(value) => { return false; },
+        TensorResult::Err(error) => { if !invalid_node(error) { return false; } },
+    }
+    let added = crate::tensor::graph::input(&mut inference, &*source);
+    match added {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(leaf) => { if !no_grad_checks(&mut inference, &leaf, &*source, &*jacobian) { return false; } },
+    }
+    let wrong = crate::tensor::graph::custom(&mut *tape, &*input, &*source, &*source);
+    match wrong {
+        TensorResult::Ok(value) => { return false; },
+        TensorResult::Err(error) => { if !expected_error(error, false) { return false; } },
+    }
+    let bad_shape = crate::tensor::graph::custom_elementwise(&mut *tape, &*input, &*source, &*jacobian);
+    match bad_shape {
+        TensorResult::Ok(value) => { return false; },
+        TensorResult::Err(error) => { if !expected_error(error, false) { return false; } },
+    }
+    if crate::tensor::graph::count(&*tape) != 1 { return false; }
+    let recorded = crate::tensor::graph::custom(&mut *tape, &*input, &*source, &*jacobian);
+    match recorded {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(root) => {
+            // Editing caller storage cannot change the saved derivative.
+            let nan_bits = 9221120237041090560u64;
+            let nan = f64::from_bits(nan_bits);
+            if rejected_shape(crate::tensor::set(&mut *jacobian, 0, 0, nan)) { return false; }
+            let bad = crate::tensor::graph::custom(&mut *tape, &*input, &*source, &*jacobian);
+            match bad { TensorResult::Ok(value) => { return false; }, TensorResult::Err(error) => {} }
+            if crate::tensor::graph::count(&*tape) != 2 { return false; }
+            for repeat in 0..2 {
+                if rejected_shape(backward_with(&mut *tape, &root, &*source)) { return false; }
+                let expected = [7.0, 10.0];
+                if !matches_gradient(&*tape, &*input, &expected) { return false; }
+            }
+        },
+    }
+    return true;
+}
+
+fn custom_gradients() -> bool {
+    let numbers = [1.0, 2.0];
+    let slopes = [1.0, 2.0, 3.0, 4.0];
+    let made = crate::tensor::from_slice(1, 2, &numbers);
+    match made {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(source) => {
+            let derivative = crate::tensor::from_slice(2, 2, &slopes);
+            match derivative {
+                TensorResult::Err(error) => { return false; },
+                TensorResult::Ok(matrix) => {
+                    let mut jacobian = matrix;
+                    let mut tape = crate::tensor::graph::create();
+                    let added = crate::tensor::graph::input(&mut tape, &source);
+                    match added {
+                        TensorResult::Err(error) => { return false; },
+                        TensorResult::Ok(input) => { return custom_checks(&mut tape, &input, &source, &mut jacobian); },
+                    }
+                },
+            }
+        },
+    }
+}
+
 fn main() -> i32 {
+    if !custom_gradients() { return 251; }
     let views = tensor_views(); if views != 0 { return views; }
     let layers = dense_layers(); if layers != 0 { return layers; }
     let strided = strided_inputs(); if strided != 0 { return strided; }
