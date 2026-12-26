@@ -35,6 +35,7 @@ const FLOAT_FORMAT: &[u8] = &[];
 const INTEGER128_RUNTIME: &str = include_str!("../../native/typed_integer128.c");
 const BYTEBUF_RUNTIME: &str = include_str!("../../native/typed_bytebuf.c");
 const BYTEBUF_CORE: &str = include_str!("../../native/experimental_bytebuf.c");
+const CHILD_CORE: &str = include_str!("../../native/experimental_child.c");
 const SQLITE_CORE: &str = include_str!("../../native/experimental_sqlite.c");
 const TLS_CORE: &str = include_str!("../../native/experimental_tls.c");
 const TCP_CORE: &str = include_str!("../../native/experimental_tcp.c");
@@ -538,6 +539,12 @@ fn compile_inner(
                         .any(|code| module.contains(&format!("call i32 @{helper}(i32 {code},")))
                 })
         };
+        let child = if uses_file_op(&[23, 24, 25]) {
+            fs::write(workspace.0.join("experimental_child.c"), CHILD_CORE).map_err(io)?;
+            "#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#define OXID_CHILD_RUNTIME 1\n"
+        } else {
+            ""
+        };
         let sqlite = if uses_file_op(&[16, 17, 18, 19, 20, 21, 22]) {
             fs::write(workspace.0.join("experimental_sqlite.c"), SQLITE_CORE).map_err(io)?;
             "#define OXID_SQLITE_RUNTIME 1\n"
@@ -601,7 +608,7 @@ fn compile_inner(
         };
         fs::write(
             workspace.0.join("runtime.c"),
-            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{record_schemas}{owned_vectors}{sqlite}{tcp}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
+            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{child}{record_schemas}{owned_vectors}{sqlite}{tcp}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
         )
         .map_err(io)?;
     }

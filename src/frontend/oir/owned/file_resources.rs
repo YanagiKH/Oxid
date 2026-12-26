@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "file_read_ahead.rs"]
 mod ahead;
+#[path = "child.rs"]
+mod child;
 #[path = "sqlite.rs"]
 mod sqlite;
 #[path = "tcp.rs"]
@@ -37,6 +39,8 @@ pub(super) const fn supported_host() -> bool {
 }
 
 pub(super) const FILE_NODE: u32 = u32::MAX;
+pub(super) const CHILD_NODE: u32 = u32::MAX - 6;
+pub(super) const CHILD_CONTROL: u32 = 8;
 pub(super) const DB_NODE: u32 = u32::MAX - 5;
 pub(super) const DB_CONTROL: u32 = 8;
 pub(super) const TCP_NODE: u32 = u32::MAX - 4;
@@ -69,6 +73,7 @@ pub(in crate::frontend::oir::owned) enum FileOpenMode {
     CreateNew,
     Append,
     Sqlite,
+    Child,
 }
 
 pub(in crate::frontend::oir::owned) enum OpenValue {
@@ -224,8 +229,10 @@ impl Heap {
             // SAFETY: Only this execution links and releases these live nodes.
             let header = unsafe { node.as_ref() };
             if header.identity == value.identity {
-                return if matches!(header.capacity, FILE_NODE | ASYNC_NODE | TCP_NODE | DB_NODE)
-                    && header.initialized <= i32::MAX as u32
+                return if matches!(
+                    header.capacity,
+                    FILE_NODE | ASYNC_NODE | TCP_NODE | DB_NODE | CHILD_NODE
+                ) && header.initialized <= i32::MAX as u32
                 {
                     Ok(Some(node))
                 } else {
@@ -372,6 +379,9 @@ impl Heap {
             .and_then(|n| n.checked_add(1))
             .ok_or(Failure::Fuel)?;
         *fuel = fuel.checked_sub(work).ok_or(Failure::Fuel)?;
+        if matches!(mode, FileOpenMode::Child) {
+            return self.spawn_child(path);
+        }
         if path.contains(&0) {
             return Ok(OpenValue::Error(22));
         }
@@ -453,6 +463,7 @@ impl Heap {
             let flags = libc::O_CLOEXEC
                 | libc::O_NOCTTY
                 | match mode {
+                    FileOpenMode::Child => unreachable!("child spawned separately"),
                     FileOpenMode::Sqlite => unreachable!("database opened separately"),
                     FileOpenMode::Read => libc::O_RDONLY,
                     FileOpenMode::Locked => libc::O_RDWR | libc::O_NONBLOCK | libc::O_CREAT,
@@ -561,7 +572,7 @@ impl Heap {
                 let worker = unsafe { &*node.as_ptr().add(1).cast::<Worker>() };
                 FileKind::Buffered(Arc::clone(&worker.reader))
             }
-            DB_NODE => FileKind::Ordinary(None),
+            DB_NODE | CHILD_NODE => FileKind::Ordinary(None),
             TCP_NODE => {
                 // SAFETY: A registered socket owns one initialized endpoint.
                 let endpoint = unsafe { &*node.as_ptr().add(1).cast::<tcp::Endpoint>() };
@@ -740,6 +751,10 @@ pub(super) unsafe fn close_node(node: NonNull<Header>) -> std::result::Result<()
     let header = unsafe { node.as_ref() };
     if header.initialized == u32::MAX {
         return Ok(());
+    }
+    if header.capacity == CHILD_NODE {
+        // SAFETY: a live child node owns its initialized process handle.
+        return unsafe { child::close(node) };
     }
     if header.capacity == DB_NODE {
         // SAFETY: a live database node owns one initialized connection.
