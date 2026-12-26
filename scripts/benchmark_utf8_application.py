@@ -245,13 +245,18 @@ def record_confidence_intervals(report: dict) -> None:
 
 def evaluate_budget(workloads: dict, rounds: int) -> dict:
     """Apply the elapsed time and memory budgets to the measured streaming inputs."""
-    if rounds < MIN_BUDGET_SAMPLES:
+    return evaluate_workloads(workloads, rounds, WORKLOADS, "UTF-8 streaming")
+
+
+def evaluate_workloads(workloads: dict, rounds: int, expected: dict, scope: str) -> dict:
+    """Evaluate exactly the named corpus, including every time and memory sample."""
+    if type(rounds) is not int or rounds < MIN_BUDGET_SAMPLES:
         raise ValueError(f"need at least {MIN_BUDGET_SAMPLES} rounds")
-    if set(workloads) != set(WORKLOADS):
-        raise ValueError("expected every fixed UTF-8 workload")
+    if not expected or set(workloads) != set(expected):
+        raise ValueError(f"expected every fixed {scope} workload")
     violations = []
     product = Fraction(1)
-    for name in WORKLOADS:
+    for name in expected:
         row = workloads[name]
         for metric in ("times_ns", "rss_samples_bytes"):
             samples = row[metric]
@@ -270,10 +275,10 @@ def evaluate_budget(workloads: dict, rounds: int) -> dict:
             violations.append(f"{name} median time")
         if peak > PEAK_RSS_LIMIT:
             violations.append(f"{name} peak RSS")
-    if product > MEAN_TIME_LIMIT ** len(WORKLOADS):
+    if product > MEAN_TIME_LIMIT ** len(expected):
         violations.append("geometric mean time")
     return {
-        "scope": "UTF-8 streaming on the measured host",
+        "scope": scope + " on the measured host",
         "rounds_per_workload": rounds,
         "maximum_oxid_over_rust": {
             "geometric_mean_time": float(MEAN_TIME_LIMIT),
