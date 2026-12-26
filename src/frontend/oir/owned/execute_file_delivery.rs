@@ -593,28 +593,41 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Err(code) => Value::status(if reading { 2 } else { 1 }, Some(code), 4),
                 }
             }
-            Function::EnableTls | Function::SqliteExecute | Function::SqliteQueryI32 => {
+            Function::EnableTls
+            | Function::SqliteExecute
+            | Function::SqliteQueryI32
+            | Function::SqliteStartExecute
+            | Function::SqliteStartQueryI32
+            | Function::SqlitePoll
+            | Function::SqliteCancel => {
                 let (_, file) = self.file_parameter(frame, span)?;
-                let region = self.byte_region(
-                    frame,
-                    AccessBase::Parameter(ReferenceParamId(1)),
-                    Access::Read,
-                    span,
-                )?;
-                let bytes = match region {
-                    ByteRegion::Activation { frame, bytes } => {
-                        self.resource_bytes(&BufferPlace::Activation { frame, bytes })
-                    }
-                    ByteRegion::Cell(address) => self.resource_bytes(&BufferPlace::Cell(address)),
-                    ByteRegion::Buffer { value, start, end } => self
-                        .heap
-                        .range(&value, start, end)
-                        .map_err(|failure| heap_failure(failure, span))?,
-                    ByteRegion::Vector { value, start, end } => self
-                        .heap
-                        .vector_range(&value, byte_buffer::VectorElement::U8, start, end)
-                        .map_err(|failure| heap_failure(failure, span))?,
-                };
+                let bytes: &[u8] =
+                    if matches!(operation, Function::SqlitePoll | Function::SqliteCancel) {
+                        &[]
+                    } else {
+                        let region = self.byte_region(
+                            frame,
+                            AccessBase::Parameter(ReferenceParamId(1)),
+                            Access::Read,
+                            span,
+                        )?;
+                        match region {
+                            ByteRegion::Activation { frame, bytes } => {
+                                self.resource_bytes(&BufferPlace::Activation { frame, bytes })
+                            }
+                            ByteRegion::Cell(address) => {
+                                self.resource_bytes(&BufferPlace::Cell(address))
+                            }
+                            ByteRegion::Buffer { value, start, end } => self
+                                .heap
+                                .range(&value, start, end)
+                                .map_err(|failure| heap_failure(failure, span))?,
+                            ByteRegion::Vector { value, start, end } => self
+                                .heap
+                                .vector_range(&value, byte_buffer::VectorElement::U8, start, end)
+                                .map_err(|failure| heap_failure(failure, span))?,
+                        }
+                    };
                 fuel = fuel
                     .checked_sub(bytes.len())
                     .ok_or(RunFailure::Fuel(span))?;
@@ -628,10 +641,11 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                         Err(code) => Value::status(1, Some(code), 4),
                     }
                 } else {
-                    let query = operation == Function::SqliteQueryI32;
+                    let query =
+                        matches!(operation, Function::SqliteQueryI32 | Function::SqlitePoll);
                     match self
                         .heap
-                        .sqlite_run(&file, bytes, query)
+                        .sqlite_run(&file, bytes, operation)
                         .map_err(|failure| heap_failure(failure, span))?
                     {
                         Ok(Some(value)) => Value::status(0, Some(value), 4),

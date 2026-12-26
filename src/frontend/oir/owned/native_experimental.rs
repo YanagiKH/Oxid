@@ -836,6 +836,10 @@ fn file_operation<W: PlanWitness>(
         Function::SqliteOpen => 16,
         Function::SqliteExecute => 17,
         Function::SqliteQueryI32 => 18,
+        Function::SqliteStartExecute => 19,
+        Function::SqliteStartQueryI32 => 20,
+        Function::SqlitePoll => 21,
+        Function::SqliteCancel => 22,
         _ => unreachable!("closed file primitive"),
     };
     let opening = matches!(code, 0 | 1 | 6..=10 | 13 | 16);
@@ -862,7 +866,7 @@ fn file_operation<W: PlanWitness>(
             },
         );
         ("null".to_owned(), timeout)
-    } else if opening || code < 4 || matches!(code, 11 | 15 | 17 | 18) {
+    } else if opening || code < 4 || matches!(code, 11 | 15 | 17..=20) {
         let parameter = ReferenceParamId(usize::from(!opening));
         (
             base_pointer(

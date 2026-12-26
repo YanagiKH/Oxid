@@ -47,7 +47,7 @@
         "A concurrent HTTPS/database service with load, timeout, cancellation, restart, connection exhaustion and graceful-shutdown acceptance results."
       ],
       "remaining": [
-        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 loopback listeners and streams, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. Linux listeners support TLS 1.2 and 1.3 through OpenSSL 3. Multiple counter service processes can share SQLite transactions. General threads, remote network I/O, cancellation, database connection pooling and sustained load acceptance remain incomplete."
+        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 loopback listeners and streams, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. Linux listeners support TLS 1.2 and 1.3 through OpenSSL 3. Multiple counter service processes can share SQLite transactions. Each process pools three readers and one writer, supports cancellable SQLite statements and reports request and connection counts. General threads, remote network I/O, general task cancellation and sustained load acceptance remain incomplete."
       ]
     },
     {
