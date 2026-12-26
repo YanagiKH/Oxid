@@ -1944,6 +1944,29 @@ fn process_file_with_lexical(
     process_loaded(&project, json, operation, output, executable)
 }
 
+/// Validate a generated, self-contained scalar module before exposing it to the caller.
+pub(crate) fn check_generated_module(text: &str) -> Result<(), String> {
+    use super::project::editor_sources::SourceOverlay;
+    // The source comes entirely from the in-memory overlay. Disallow loading
+    // children even if a future emitter accidentally introduces a module.
+    let entry = if cfg!(windows) {
+        r"C:\generated.ox"
+    } else {
+        "/generated.ox"
+    };
+    let files = [(Path::new(entry), text)];
+    let overlay = SourceOverlay::new(&files)?;
+    let limits = ProjectLimits {
+        modules: 1,
+        ..Default::default()
+    };
+    let project = ProjectSources::load_typed_editor(entry, limits, &overlay)
+        .map_err(|error| preparation_message(&error.sources, &error.diagnostics))?;
+    check_loaded_project(&project)
+        .map(|_| ())
+        .map_err(|errors| preparation_message(project.sources(), &errors))
+}
+
 fn check_loaded_project(
     project: &ProjectSources,
 ) -> Result<oir::CheckedSourceProgram<'_>, Vec<Diagnostic>> {
