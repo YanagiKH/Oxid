@@ -142,6 +142,38 @@ includes startup overhead. On Linux and macOS the OS may include work done by
 children the program waited for. Windows reports the launched process alone.
 Repeat runs with identical inputs on the same machine when comparing builds.
 
+### Find where time is spent
+
+On Linux, build with `--instrument-functions` and run the program with
+`--functions`. Each invocation runs your program once.
+
+```sh
+oxid build --profile release --instrument-functions
+oxid profile --functions .oxid/bin/hello
+oxid profile --functions --json calls.json .oxid/bin/hello
+```
+
+The table lists functions by time spent inside each one, starting with the
+slowest. The JSON report adds a `functions` array.
+
+| Field | Meaning |
+|---|---|
+| `name`, `file`, `line` | Function name and location of its definition |
+| `calls`, `completed` | Calls started and calls that returned |
+| `self_ns` | Elapsed nanoseconds excluding calls to other measured functions |
+| `total_ns` | Elapsed nanoseconds including those calls |
+
+For example, if `main` takes 10 ms and spends 7 ms in `read_data`, its own
+time is 3 ms. A recursive call contributes to the total of each caller.
+Only completed calls add time. Waiting for I/O and work done by runtime
+helpers count toward the calling function. Generic specializations can
+produce separate rows for the same source definition.
+
+The program keeps its usual output and exit code. The profiler collects
+counters when the process exits normally. A signal can prevent collection.
+Use `--reproducible` when building to keep local directory names out of the
+report. Rebuild without `--instrument-functions` to measure normal performance.
+
 ## Edit with live diagnostics
 
 Configure your editor's language server command as `oxid lsp --stdio` and use
