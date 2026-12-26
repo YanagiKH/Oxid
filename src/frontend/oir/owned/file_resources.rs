@@ -795,6 +795,8 @@ enum FileKind {
     Buffered(Arc<ahead::Reader>),
     Listening(tcp::Handle),
     Stream(tcp::Handle),
+    #[cfg(target_os = "linux")]
+    Encrypted(std::rc::Rc<tcp::tls::Session>),
 }
 
 /// A short-lived capability validated before the byte loan becomes active.
@@ -817,6 +819,8 @@ impl FileAccess {
         match self.kind {
             FileKind::Buffered(reader) => reader.wait(milliseconds),
             FileKind::Listening(socket) | FileKind::Stream(socket) => socket.wait(milliseconds),
+            #[cfg(target_os = "linux")]
+            FileKind::Encrypted(socket) => socket.wait(milliseconds),
             FileKind::Ordinary(fd) => Err(if fd.is_some() { 22 } else { 9 }),
         }
     }
@@ -836,6 +840,8 @@ impl FileAccess {
             FileKind::Buffered(reader) => return Ok(reader.read(bytes, self.poll)),
             FileKind::Listening(_) => return Ok(Err(22)),
             FileKind::Stream(socket) => return Ok(socket.read(bytes)),
+            #[cfg(target_os = "linux")]
+            FileKind::Encrypted(socket) => return Ok(socket.read(bytes)),
             FileKind::Ordinary(fd) => fd,
         };
         if self.poll && fd.is_some() {
@@ -902,6 +908,8 @@ impl FileAccess {
             FileKind::Buffered(_) => return Ok(Err(9)),
             FileKind::Listening(_) => return Ok(Err(22)),
             FileKind::Stream(socket) => return Ok(socket.write(bytes)),
+            #[cfg(target_os = "linux")]
+            FileKind::Encrypted(socket) => return Ok(socket.write(bytes)),
             FileKind::Ordinary(fd) => fd,
         };
         let Some(fd) = fd else {

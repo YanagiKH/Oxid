@@ -583,6 +583,29 @@ endpoint, seeking or syncing a socket returns error 9. Other socket
 errors use the host's error numbers. TCP provides no encryption,
 authentication or message framing.
 
+### TLS listeners
+
+On Linux, `std::net::enable_tls(listener: &mut File, identity: &[u8])`
+returns `std::fs::FileStatus`. The byte slice names a PEM file with the
+certificate chain and a matching unencrypted private key. The path must
+contain 1 through 4095 bytes and no NUL. OpenSSL 3 headers must be available
+when building the interpreter or native program, and `libssl.so.3` must be
+available when enabling TLS. Unavailable TLS support returns error 38.
+A non-listener, a repeated setup or an invalid identity returns error 22
+on supported hosts. A failed call leaves the listener's current mode intact.
+
+After success, every subsequent accept creates a TLS server session with
+a minimum protocol version of TLS 1.2. Earlier connections keep their
+original mode. A session retains its context even after the listener closes.
+OpenSSL manages its own memory outside the language heap.
+
+Reads and writes drive the handshake without blocking. Error 11 may mean
+that either direction needs more progress. Retry a pending write with the
+same bytes and length. Readiness includes decrypted bytes buffered by
+OpenSSL. A received TLS close notification yields EOF. A protocol failure
+returns a stream error. Release the failed stream. Closing a live session
+attempts a close notification without waiting for the peer's reply.
+
 ## Scalar native libraries
 
 `oxid --edition typed-preview library --export crate::NAME --output NEW_DIRECTORY SOURCE`

@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define OXID_BYTEBUF_TESTING
 #define OXID_TCP_RUNTIME
+#define OXID_TLS_RUNTIME
 #include <assert.h>
 #include <pthread.h>
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -117,6 +118,14 @@ static void loopback_connections(void) {
     execution_heap.limit = charge * 2;
     assert(operation(13, NULL, NULL, port, &bound) == 0 && bound.tag == 0);
     oxid_file server = bound.value.file;
+    uint8_t invalid_path[] = {'a', 0, 'b'};
+    uint64_t tls_fuel = 9;
+    assert(__oxid_file_delivery(15, &server, invalid_path, 3, &tls_fuel, &result, 7)
+           == OXID_BUFFER_FUEL && tls_fuel == 9);
+    ++tls_fuel;
+    assert(__oxid_file_delivery(15, &server, invalid_path, 3, &tls_fuel, &result, 7) == 0 &&
+           tls_fuel == 0 && result.tag == 1 && (result.value == 22 || result.value == 38));
+    assert(operation(15, &server, (uint8_t *)&server, 1, &result) == OXID_BUFFER_DESCRIPTOR);
     oxid_socket local = endpoint_for(execution_heap.head)->handle;
     assert((fcntl(local, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(local, F_GETFL) & O_NONBLOCK) != 0);
     struct sockaddr_in actual;
@@ -146,6 +155,7 @@ static void loopback_connections(void) {
     oxid_socket peer = endpoint_for(execution_heap.head)->handle;
     assert((fcntl(peer, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(peer, F_GETFL) & O_NONBLOCK) != 0);
     assert(operation(14, &stream, NULL, 0, &accepted) == 0 && accepted.tag == 1 && accepted.value.error == EINVAL);
+    assert(operation(15, &stream, invalid_path, 3, &result) == 0 && result.tag == 1 && result.value == EINVAL);
     uint8_t byte = 0;
     assert(operation(11, &stream, &byte, 1, &result) == 0 && result.tag == 2 && result.value == 11);
     assert(operation(4, &stream, NULL, 0, &result) == 0 && result.tag == 1 && result.value == EBADF);
@@ -156,6 +166,7 @@ static void loopback_connections(void) {
     assert(recv(client, &byte, 1, 0) == 1 && byte == 'x');
     __oxid_file_drop(&server);
     assert(operation(14, &server, NULL, 0, &accepted) == 0 && accepted.tag == 1 && accepted.value.error == EBADF);
+    assert(operation(15, &server, invalid_path, 3, &result) == 0 && result.tag == 1 && result.value == EBADF);
     oxid_heap_cleanup(&execution_heap);
     assert(__oxid_file_valid(&stream) == OXID_BUFFER_DESCRIPTOR);
     assert(fcntl(peer, F_GETFD) < 0 && errno == EBADF);

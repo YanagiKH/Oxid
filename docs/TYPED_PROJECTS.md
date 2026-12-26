@@ -515,8 +515,22 @@ Use `std::fs::read_some` and `std::fs::write_some` on an accepted client.
 Both return immediately. Keep any unsent bytes after a short write.
 Error 11 means the operation would block. Handle another client or try
 again later. Use `wait_readable` on a client to wait for data or EOF.
-Closing the listener leaves accepted clients connected. TCP sends plain
-bytes. See the [socket rules](../spec/typed-preview.md#loopback-tcp).
+Closing the listener leaves accepted clients connected. See the
+[socket rules](../spec/typed-preview.md#loopback-tcp).
+
+### Serve HTTPS on Linux
+
+Install the OpenSSL 3 development headers before building Oxid or your native
+program. Use `std::net::enable_tls(&mut listener, &path)` before the first
+`try_accept`. The path points to a PEM file containing a certificate chain
+and its matching unencrypted private key. Keep this file outside your project.
+Only start accepting clients after `FileStatus::Ok`. On error, close the
+listener. See the [HTTPS example](../apps/counter-service/README.md#use-https-on-linux).
+
+Handshake progress happens during reads and writes. On error 11, give other
+clients time to run and retry the operation. Retry a pending write with the
+same bytes. Close the connection if the handshake fails or the deadline
+expires.
 
 ## Build profiles
 

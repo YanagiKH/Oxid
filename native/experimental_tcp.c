@@ -44,14 +44,44 @@ static int configure_socket(oxid_socket handle) {
 }
 #endif
 
-typedef struct { oxid_socket handle; int listener; } oxid_endpoint;
+#if defined(OXID_TLS_RUNTIME) && defined(__linux__)
+#include "experimental_tls.c"
+#define OXID_TLS_ENDPOINT 1
+#endif
+typedef struct {
+    oxid_socket handle;
+    int listener;
+#ifdef OXID_TLS_ENDPOINT
+    void *tls;
+#endif
+} oxid_endpoint;
+
+#ifdef OXID_TLS_RUNTIME
+static int32_t enable_listener_tls(oxid_endpoint *endpoint, const uint8_t *bytes, int32_t length) {
+    if (!endpoint || !endpoint->listener) return 22;
+#ifdef OXID_TLS_ENDPOINT
+    if (endpoint->tls) return 22;
+    return oxid_tls_identity(bytes, length, &endpoint->tls);
+#else
+    (void)bytes; (void)length;
+    return 38;
+#endif
+}
+#endif
 _Static_assert(sizeof(oxid_endpoint) <= OXID_TCP_STORAGE, "TCP control extent");
 _Static_assert(_Alignof(oxid_endpoint) <= _Alignof(oxid_allocation), "TCP control alignment");
 static oxid_endpoint *endpoint_for(oxid_allocation *node) {
     return (oxid_endpoint *)(node + 1);
 }
 static void close_endpoint(oxid_allocation *node) {
-    release_socket(endpoint_for(node)->handle);
+    oxid_endpoint *endpoint = endpoint_for(node);
+#ifdef OXID_TLS_ENDPOINT
+    if (endpoint->tls) {
+        if (endpoint->listener) oxid_tls_free_identity(endpoint->tls);
+        else oxid_tls_free_session(endpoint->tls);
+    }
+#endif
+    release_socket(endpoint->handle);
 }
 
 static int start_loopback(oxid_socket handle, int32_t port) {
@@ -110,7 +140,19 @@ static int32_t open_endpoint(oxid_byte_heap *heap, oxid_file *file, int32_t port
         result->tag = 1; result->value.error = error;
         return 0;
     }
-    *endpoint_for(node) = (oxid_endpoint){ handle, !accepting };
+    oxid_endpoint *endpoint = endpoint_for(node);
+    *endpoint = (oxid_endpoint){ .handle = handle, .listener = !accepting };
+#ifdef OXID_TLS_ENDPOINT
+    if (accepting && endpoint_for(listener)->tls) {
+        endpoint->tls = oxid_tls_session(endpoint_for(listener)->tls, handle);
+        if (!endpoint->tls) {
+            release_socket(handle);
+            unlink_node(heap, node);
+            result->tag = 1; result->value.error = EIO;
+            return 0;
+        }
+    }
+#endif
     node->initialized = 0;
     result->tag = 0;
     result->value.file = (oxid_file){ node->identity, 0 };
@@ -134,11 +176,23 @@ static int wait_endpoint(oxid_socket handle, int32_t milliseconds) {
 static void socket_delivery(oxid_endpoint *endpoint, int operation, int reading,
     uint8_t *bytes, int32_t length, int32_t milliseconds, oxid_binary_result *result) {
     if (operation == 12) {
+#ifdef OXID_TLS_ENDPOINT
+        if (milliseconds >= 0 && endpoint->tls && !endpoint->listener &&
+            oxid_tls_pending(endpoint->tls) > 0) return;
+#endif
         result->value = wait_endpoint(endpoint->handle, milliseconds);
         if (result->value) result->tag = 1;
     } else if (operation == 4 || endpoint->listener) {
         result->tag = reading ? 2 : 1;
         result->value = operation == 4 ? EBADF : EINVAL;
+#ifdef OXID_TLS_ENDPOINT
+    } else if (endpoint->tls && length) {
+        int32_t count = reading ? oxid_tls_read(endpoint->tls, bytes, length)
+                                : oxid_tls_write(endpoint->tls, bytes, length);
+        if (count < 0) { result->tag = reading ? 2 : 1; result->value = -count; }
+        else if (!count && reading) result->tag = 1;
+        else result->value = count;
+#endif
     } else if (length) {
 #if defined(_WIN32)
         int count = reading ? recv(endpoint->handle, (char *)bytes, length, 0)

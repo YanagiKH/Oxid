@@ -15,6 +15,7 @@ use alloc::bytes::GrowStatus as ByteStatus;
 use alloc::bytes::try_resize;
 use std::net::listen_loopback;
 use std::net::try_accept;
+use std::net::enable_tls;
 use std::fs::File;
 use std::fs::FileStatus;
 use std::fs::OpenResult;
@@ -165,7 +166,7 @@ fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut
     return 0;
 }
 
-fn listen(port: i32, database: &mut File) -> i32 {
+fn listen(port: i32, database: &mut File, identity: &[u8]) -> i32 {
     let mut state = crate::storage::load(&mut *database);
     if state.revision < 0 { return 74; }
     if state.revision == 0 && !crate::storage::save(&mut *database, &mut state, 0) { return 74; }
@@ -181,6 +182,13 @@ fn listen(port: i32, database: &mut File) -> i32 {
     match bound {
         OpenResult::Opened(handle) => {
             let mut listener = handle;
+            if identity.len() > 0 {
+                let configured = enable_tls(&mut listener, &*identity);
+                match configured {
+                    FileStatus::Ok => {},
+                    FileStatus::Error(code) => { return 78; },
+                }
+            }
             return serve(&mut listener, &mut bytes, &mut *database, &mut state);
         },
         OpenResult::Error(code) => { return 69; },
@@ -191,7 +199,7 @@ fn listen(port: i32, database: &mut File) -> i32 {
 
 fn port_number() -> i32 {
     if arg_count() == 1 { return 7878; }
-    if arg_count() != 2 { return -1; }
+    if arg_count() != 2 && arg_count() != 4 { return -1; }
     let mut bytes = b"     ";
     let argument = arg_bytes(1, &mut bytes);
     match argument {
@@ -210,14 +218,14 @@ fn port_number() -> i32 {
     }
 }
 
-fn run(port: i32) -> i32 {
+fn run(port: i32, identity: &[u8]) -> i32 {
     if !enable_termination_notifications() { return 74; }
     let path = b"counter.db";
     let opened = try_open_locked(&path);
     match opened {
         OpenResult::Opened(handle) => {
             let mut database = handle;
-            return listen(port, &mut database);
+            return listen(port, &mut database, &*identity);
         },
         OpenResult::Error(code) => { return 73; },
         OpenResult::MemoryLimit => { return 74; },
@@ -225,14 +233,48 @@ fn run(port: i32) -> i32 {
     }
 }
 
+fn identity_path(output: &mut [u8]) -> i32 {
+    if arg_count() != 4 { return 0; }
+    let expected = b"--tls";
+    let mut flag = b"     ";
+    let option = arg_bytes(2, &mut flag);
+    match option {
+        ArgStatus::Copied(count) => {
+            if count != 5 { return -1; }
+            for i in 0..5 {
+                if flag[i] != expected[i] { return -1; }
+            }
+        },
+        ArgStatus::Missing => { return -1; },
+        ArgStatus::TooSmall(required) => { return -1; },
+        ArgStatus::TooLong => { return -1; },
+    }
+    let path = arg_bytes(3, &mut *output);
+    match path {
+        ArgStatus::Copied(length) => {
+            if length == 0 { return -1; }
+            return length;
+        },
+        ArgStatus::Missing => { return -1; },
+        ArgStatus::TooSmall(required) => { return -1; },
+        ArgStatus::TooLong => { return -1; },
+    }
+}
+
 fn main() -> i32 {
     let port = port_number();
-    if port < 1 || port > 65535 {
-        let usage = b"Usage: counter-service [PORT]\n";
+    let mut path = b"                                                                                                                                                                                                                                                                ";
+    let length = identity_path(&mut path);
+    if port < 1 || port > 65535 || length < 0 {
+        let usage = b"Usage: counter-service [PORT [--tls IDENTITY.pem]]\n";
         write_stderr(&usage);
         return 64;
     }
-    let result = run(port);
+    let result = run(port, &path[0..length]);
+    if result == 78 {
+        let config = b"Cannot enable HTTPS. Check OpenSSL 3 and the PEM certificate and private key.\n";
+        write_stderr(&config);
+    }
     if result == 69 {
         let busy = b"Cannot listen on this port. Try a different port.\n";
         write_stderr(&busy);

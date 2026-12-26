@@ -51,6 +51,7 @@ fn main() {
 
     cc::Build::new()
         .file("native/oxid_ffi.c")
+        .file("native/experimental_tls.c")
         .include("native")
         .warnings(false)
         .compile("oxidffi_c");
