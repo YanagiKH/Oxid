@@ -9,15 +9,18 @@ use alloc::vec::Vec;
 use alloc::vec::new as new_values;
 use alloc::vec::len as value_len;
 use alloc::vec::try_resize as resize_values;
+use alloc::vec::try_reserve as reserve_views;
+use alloc::vec::push_reserved;
+use crate::view::Layout;
 use crate::Tensor;
 use crate::TensorResult;
 use crate::Error;
 
-pub struct Graph { nodes: ByteBuf, arena: Vec<f64>, identity: i64, has_gradients: bool }
+pub struct Graph { nodes: ByteBuf, arena: Vec<f64>, views: Vec<Layout>, identity: i64, has_gradients: bool }
 // The arena may move as the graph grows. Offsets and shapes stay fixed.
 pub struct Variable { index: i32, graph_identity: i64, rows: i32, columns: i32, start: i32, gradient_start: i32 }
 
-pub fn create() -> Graph { return Graph { nodes: new(), arena: new_values::<f64>(), identity: 0i64, has_gradients: false }; }
+pub fn create() -> Graph { return Graph { nodes: new(), arena: new_values::<f64>(), views: new_values::<Layout>(), identity: 0i64, has_gradients: false }; }
 pub fn count(graph: &Graph) -> i32 { return len(&*graph.nodes) / 32; }
 
 fn word(bytes: &[u8], index: i32) -> i32 {
@@ -415,6 +418,42 @@ fn axis_sum_kernel(arena: &mut [f64], source_start: i32, output: i32, rows: i32,
     return;
 }
 
+/// Gather through a checked layout and retain it for reverse-mode accumulation.
+pub fn gather(graph: &mut Graph, source: &Variable, layout: Layout, rows: i32, columns: i32) -> TensorResult<Variable> {
+    if !live(&*graph, &*source) { return TensorResult::<Variable>::Err(Error::InvalidNode); }
+    if rows < 0 || columns < 0 { return TensorResult::<Variable>::Err(Error::NegativeShape); }
+    if crate::view::storage_len(&layout) != source.rows * source.columns {
+        return TensorResult::<Variable>::Err(Error::InvalidStorage);
+    }
+    let elements = crate::view::count(&layout);
+    if rows.to_i64_checked() * columns.to_i64_checked() != elements.to_i64_checked() {
+        return TensorResult::<Variable>::Err(Error::ShapeMismatch);
+    }
+    let slot = value_len(&*graph.views);
+    let reserved = reserve_views(&mut *graph.views, 1);
+    match reserved {
+        GrowStatus::Ok => {},
+        GrowStatus::CapacityOverflow => { return TensorResult::<Variable>::Err(Error::GraphCapacity); },
+        GrowStatus::AllocationFailed => { return TensorResult::<Variable>::Err(Error::AllocationFailed); },
+        GrowStatus::MemoryLimit => { return TensorResult::<Variable>::Err(Error::MemoryLimit); },
+    }
+    let added = append(&mut *graph, 15, source.index, slot, rows, columns);
+    match added {
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+        TensorResult::Ok(variable) => {
+            let start = source.start;
+            let output = variable.start;
+            for index in 0..elements {
+                let from = crate::view::storage_index(&layout, index);
+                let value = graph.arena[start + from];
+                graph.arena[output + index] = value;
+            }
+            push_reserved(&mut *graph.views, layout);
+            return TensorResult::Ok(variable);
+        },
+    }
+}
+
 pub fn slice_rows(graph: &mut Graph, source: &Variable, start: i32, end: i32) -> TensorResult<Variable> {
     if !live(&*graph, &*source) { return TensorResult::<Variable>::Err(Error::InvalidNode); }
     let source_index = source.index;
@@ -472,8 +511,9 @@ fn reachable(nodes: &[u8], flags: &mut [u8], root: i32) -> () {
             let bias = word(&*nodes, node + 7);
             if bias > 0 { flags[bias - 1] = 1u8; }
             if left > 0 { flags[left - 1] = 1u8; }
-            // A row slice stores its starting row in the second operand slot.
-            if right > 0 && word(&*nodes, node) != 11 { flags[right - 1] = 1u8; }
+            // Slice and gather store a row or layout index in the right slot.
+            let operation = word(&*nodes, node);
+            if right > 0 && operation != 11 && operation != 15 { flags[right - 1] = 1u8; }
         }
     }
     return;
@@ -498,7 +538,7 @@ pub fn backward(graph: &mut Graph, root: &Variable) -> TensorResult<()> {
         TensorResult::Ok(flags) => {
             let start = root.gradient_start;
             graph.arena[start] = 1.0;
-            differentiate(&*graph.nodes, &mut *graph.arena, &flags);
+            differentiate(&*graph.nodes, &mut *graph.arena, &flags, &*graph.views);
             return TensorResult::Ok(());
         },
         TensorResult::Err(error) => { return TensorResult::<()>::Err(error); },
@@ -516,7 +556,7 @@ pub fn backward_with(graph: &mut Graph, root: &Variable, seed: &Tensor) -> Tenso
         TensorResult::Ok(flags) => {
             let start = root.gradient_start;
             copy_into_graph(&*seed.data, &mut *graph.arena, start, seed.rows * seed.columns);
-            differentiate(&*graph.nodes, &mut *graph.arena, &flags);
+            differentiate(&*graph.nodes, &mut *graph.arena, &flags, &*graph.views);
             return TensorResult::Ok(());
         },
         TensorResult::Err(error) => { return TensorResult::<()>::Err(error); },
@@ -548,7 +588,7 @@ fn prepare_backward(graph: &mut Graph, root: i32) -> TensorResult<ByteBuf> {
     return TensorResult::Ok(flags);
 }
 
-fn differentiate(nodes: &[u8], arena: &mut [f64], flags: &[u8]) -> () {
+fn differentiate(nodes: &[u8], arena: &mut [f64], flags: &[u8], views: &Vec<Layout>) -> () {
     let total = flags.len();
     for offset in 0..total {
         let index = total - offset;
@@ -562,6 +602,16 @@ fn differentiate(nodes: &[u8], arena: &mut [f64], flags: &[u8]) -> () {
         let output_gradient = node_field(&*nodes, index, 6);
         let rows = node_field(&*nodes, left, 3);
         let columns = node_field(&*nodes, left, 4);
+        if operation == 15 {
+            let layout = &*views[right];
+            let elements = crate::view::count(&*layout);
+            for entry in 0..elements {
+                let target = crate::view::storage_index(&*layout, entry);
+                let delta = arena[output_gradient + entry];
+                accumulate(&mut *arena, da + target, delta);
+            }
+            continue;
+        }
         if operation == 13 || operation == 14 {
             let bias = node_field(&*nodes, index, 7);
             let bias_gradient = node_field(&*nodes, bias, 6);

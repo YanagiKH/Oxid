@@ -145,6 +145,7 @@ CPU_PROJECTS = {
         "tensor/src/data/sampler_checkpoint.ox", "tensor/src/data/session.ox", "tensor/src/graph.ox",
         "tensor/src/lib.ox", "tensor/src/model.ox", "tensor/src/model/checkpoint.ox",
         "tensor/src/model/session.ox", "tensor/src/optimizer.ox", "tensor/src/optimizer/checkpoint.ox",
+        "tensor/src/view.ox",
         "trainer/src/main.ox", "trainer/src/options.ox", "trainer/src/report.ox", "trainer/src/training.ox",
         "trainer/tests/optimizers.ox", "trainer/tests/tensor.ox",
     )),
@@ -797,7 +798,7 @@ class PublishedRegistrationTests(unittest.TestCase):
                                if name not in GENERIC_OWNED_VECTOR_PROJECTS and name not in CORE_TYPE_PROJECTS
                                and name not in LIBRARY_PROJECTS and name not in {"compiler/native", FILE_IO_PROJECT, *SERVICE_PROJECTS}),
                          (ENUM_LIBRARY, "apps/byte-reverse", "packages/utf8_text", "apps/utf8-normalize", "examples/typed-unicode-range", "packages/float_vector", "packages/matrix", "apps/cpu-training", "apps/minibatch-training", "apps/streaming-training", "apps/sequence-training"))
-        self.assertEqual(len(CPU_MEMBERS), 38)
+        self.assertEqual(len(CPU_MEMBERS), 39)
         self.assertEqual(sorted(name for name in language if name in CPU_MEMBERS), sorted(CPU_MEMBERS))
         self.assertEqual([row for row in check_inventory if row[0] in CPU_PROJECTS], [("apps/cpu-training", True), ("apps/minibatch-training", True), ("apps/streaming-training", True), ("apps/sequence-training", True)])
         self.assertFalse(any(name in CPU_MEMBERS for name, _ in check_inventory + run_inventory))
