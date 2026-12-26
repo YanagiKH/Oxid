@@ -22,6 +22,9 @@ RELEASE_FILES = {
     "LICENSE": b"MIT\n",
     "LICENSE-APACHE": b"Apache-2.0\n",
     "docs/OFFLINE.md": b"# Run Oxid offline\n",
+    "docs/START.md": b"# Oxid guide\n",
+    "docs/START_ZH.md": "# Oxid 繁體中文\n".encode(),
+    "docs/START_JP.md": "# Oxid 日本語\n".encode(),
     "install.sh": b"#!/bin/sh\n",
     "install.ps1": b"# Windows installer\n",
     ".oxid/bootstrap/compiler.oxb": b"OXB\x00\x01synthetic-compiler\xff\xfe\n",
@@ -169,7 +172,10 @@ class PackageReleaseTests(unittest.TestCase):
         )
 
     def expected_members(self, staged_name):
-        return {staged_name: BINARY_BYTES, "VERSION": b"1.2.3-rc.4+test\n", **RELEASE_FILES}
+        expected = {staged_name: BINARY_BYTES, "VERSION": b"1.2.3-rc.4+test\n", **RELEASE_FILES}
+        for name in ("docs/START.md", "docs/START_ZH.md", "docs/START_JP.md"):
+            expected[name] = expected[name].replace(b"# Oxid ", b"# Oxid 1.2.3-rc.4+test ", 1)
+        return expected
 
     def assert_member_name_safe(self, name):
         self.assertNotIn("\\", name)
@@ -244,7 +250,7 @@ class PackageReleaseTests(unittest.TestCase):
         )
 
         members = reader(asset)
-        self.assertEqual(len(members), 12, sorted(members))
+        self.assertEqual(len(members), 15, sorted(members))
         self.assertEqual(members, self.expected_members(staged_name))
 
         digest = hashlib.sha256(asset.read_bytes()).hexdigest()
