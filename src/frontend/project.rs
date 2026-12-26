@@ -329,7 +329,6 @@ impl ProjectSources {
             ProjectEnumSyntax::Enabled,
         )
     }
-    #[cfg(not(windows))]
     pub(super) fn load_typed_editor(
         entry: &str,
         limits: ProjectLimits,

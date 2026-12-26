@@ -130,6 +130,30 @@ fn owned_vector_public_route_zero_key_types_and_unused_new_imports_choose_real_d
 }
 
 #[test]
+fn owned_vector_unknown_local_points_to_the_name_after_a_valid_import() {
+    let source = workflow().replace("make(41)", "make(missing_value)");
+    let start = source.find("missing_value").unwrap();
+    let fixture = Fixture::new(&source);
+    let project = fixture.project();
+    let errors = check_project_executable_candidate(
+        &project,
+        IndexLimits::default(),
+        &WorkMeter::default(),
+        &mut Allocator::default(),
+    )
+    .unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let error = &errors[0];
+    assert_eq!((error.code, error.stage), ("E0200", "resolve"));
+    assert_eq!(error.message, "unknown local `missing_value`");
+    let span = error.primary.unwrap();
+    assert_eq!(
+        (span.start, span.end),
+        (start, start + "missing_value".len())
+    );
+}
+
+#[test]
 fn owned_vector_public_route_explains_overlapping_field_borrows_at_the_call() {
     let source = format!(
         r#"{TYPES}

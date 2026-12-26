@@ -84,6 +84,13 @@ In a process entry, import `enable_termination_notifications`,
 let your program return from `main` and release its owned resources. Waits
 take milliseconds. A zero wait checks immediately. Standard input readiness
 includes end of input.
+
+On Linux with glibc 2.34 or newer, use `std::process::spawn` with an absolute
+executable path and zero-separated arguments. Match `OpenResult` to get
+the child handle. Call `try_wait` to check its exit status or `terminate` to
+request a stop. Dropping the handle kills and reaps a running child.
+See [child processes](../../docs/TYPED_PROJECTS.md#start-and-stop-a-child-process).
+
 Use `alloc::bytes::new()` to create an empty `ByteBuf`. Use `try_resize`,
 `try_push` or `try_extend` to add bytes, and match `GrowStatus` to check
 whether the operation succeeded. Borrow the buffer as `&[u8]` or

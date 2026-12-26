@@ -32,6 +32,11 @@ pub(super) const fn file_helper_control_bytes() -> usize {
 }
 pub(super) use files::regular_file_control_bytes as file_regular_control_bytes;
 
+// Includes platform socket setup, Winsock startup, addresses, poll and result conversion.
+pub(super) const fn tcp_control_bytes() -> usize {
+    2048
+}
+
 pub(super) const fn file_seek_helper_control_bytes() -> usize {
     files::seek_helper_control_bytes()
 }
@@ -500,13 +505,30 @@ impl Heap {
             let header = node.as_ref();
             let vector = header.capacity == vectors::VECTOR_NODE;
             let owned_vector = header.capacity == owned_vectors::OWNED_VECTOR_NODE;
-            let capacity = if header.capacity == files::FILE_NODE {
-                let _ = files::close_node(header);
-                0
-            } else {
-                header.capacity
+            let capacity = match header.capacity {
+                files::FILE_NODE
+                | files::ASYNC_NODE
+                | files::TCP_NODE
+                | files::DB_NODE
+                | files::CHILD_NODE => {
+                    let _ = files::close_node(node);
+                    if header.capacity == files::ASYNC_NODE {
+                        files::ASYNC_CONTROL
+                    } else if header.capacity == files::TCP_NODE {
+                        files::TCP_CONTROL
+                    } else if header.capacity == files::CHILD_NODE {
+                        files::CHILD_CONTROL
+                    } else if header.capacity == files::DB_NODE {
+                        files::DB_CONTROL
+                    } else {
+                        0
+                    }
+                }
+                other => other,
             };
-            let charge = if vector {
+            let charge = if header.capacity == files::ASYNC_NODE {
+                files::ASYNC_CHARGE
+            } else if vector {
                 vectors::node_charge(header)
             } else if owned_vector {
                 owned_vectors::node_charge(header)

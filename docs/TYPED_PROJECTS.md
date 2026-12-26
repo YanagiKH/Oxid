@@ -142,6 +142,38 @@ includes startup overhead. On Linux and macOS the OS may include work done by
 children the program waited for. Windows reports the launched process alone.
 Repeat runs with identical inputs on the same machine when comparing builds.
 
+### Find where time is spent
+
+On Linux, build with `--instrument-functions` and run the program with
+`--functions`. Each invocation runs your program once.
+
+```sh
+oxid build --profile release --instrument-functions
+oxid profile --functions .oxid/bin/hello
+oxid profile --functions --json calls.json .oxid/bin/hello
+```
+
+The table lists functions by time spent inside each one, starting with the
+slowest. The JSON report adds a `functions` array.
+
+| Field | Meaning |
+|---|---|
+| `name`, `file`, `line` | Function name and location of its definition |
+| `calls`, `completed` | Calls started and calls that returned |
+| `self_ns` | Elapsed nanoseconds excluding calls to other measured functions |
+| `total_ns` | Elapsed nanoseconds including those calls |
+
+For example, if `main` takes 10 ms and spends 7 ms in `read_data`, its own
+time is 3 ms. A recursive call contributes to the total of each caller.
+Only completed calls add time. Waiting for I/O and work done by runtime
+helpers count toward the calling function. Generic specializations can
+produce separate rows for the same source definition.
+
+The program keeps its usual output and exit code. The profiler collects
+counters when the process exits normally. A signal can prevent collection.
+Use `--reproducible` when building to keep local directory names out of the
+report. Rebuild without `--instrument-functions` to measure normal performance.
+
 ## Edit with live diagnostics
 
 Configure your editor's language server command as `oxid lsp --stdio` and use
@@ -187,8 +219,11 @@ Type `point.` to complete fields of a record parameter (`Point`, `&Point`, or
 follow unsaved declarations and module visibility. Partial names replace the
 whole identifier, including when the cursor is in its middle.
 
-Field completion supports records without type parameters. Use a local name,
-an imported name or alias, or a full path such as `crate::model::Point`.
+For generic records, specify the scalar type arguments. For example, type
+`point.` after declaring a parameter `point: &Point<i32>` or a local such as
+`let point = Point::<i32> { x: 20, y: 22 };`. Local names, imports, aliases
+and full paths such as `crate::model::Point<i32>` all work. The editor skips
+field suggestions when it would have to infer type arguments.
 
 Workspace checks include every member and declared test entry. Dependencies are
 resolved offline; prepare Git dependencies with ordinary project commands first.
@@ -223,11 +258,55 @@ With the project's Cargo toolchain installed, run `oxid migrate rust`. You can a
 pass a project directory or its `Cargo.toml`. The report lists workspace members,
 targets and direct dependencies. It flags build scripts, procedural macros and
 native library interfaces, and gives file and line locations for constructs
-such as unsafe blocks, traits and async functions. It reads target source files
-and their local modules. Review generated code alongside the report. Add
+such as unsafe blocks, trait bounds, mutable globals and async functions.
+It checks target files and local modules for paths to threads and synchronization
+in `std`, `core` and `tokio`, including grouped and renamed imports. The report
+shows the first location for each kind of finding in each file. Review aliases,
+macro expansions and generated code separately. Add
 `--message-format=json` to save the details for another tool. The command reads
 Cargo metadata offline. It leaves the project files unchanged and does not
 build Rust code.
+
+### Convert standalone Rust functions
+
+Save these Rust functions in `range.rs`.
+
+```rust
+pub fn clamp(x: i32, low: i32, high: i32) -> i32 {
+    if x < low { low } else { at_most(x, high) }
+}
+
+fn at_most(x: i32, high: i32) -> i32 {
+    if x > high { high } else { x }
+}
+```
+
+```sh
+oxid migrate rust --emit-oxid range.rs
+```
+
+The command prints a complete, type-checked Oxid module. Save it to a new
+`range.ox` file alongside your entry file. Add `mod range;` and call
+`crate::range::clamp(9, 0, 5)` to get `5`. The converter reads a single file
+without running Cargo or compiling the Rust code. Start with valid Rust and
+compare both versions with your own tests.
+
+Use `i32` and `bool` parameters and results, immutable bindings, comparisons,
+logical operators and a final expression or `return`. A conditional result
+needs both `if` and `else` branches. Public functions stay public.
+Functions can call each other directly by name within the same file,
+including recursive calls and calls to functions declared later.
+For addition,
+subtraction, multiplication, division, remainder or negating a variable, add
+`--checked-arithmetic`. Oxid reports integer overflow even in optimized builds.
+Check code that depends on Rust's wrapping or panic behavior before porting it.
+
+The command rejects the entire input if a function needs manual changes.
+Examples include methods, indirect calls, calls to external or qualified names,
+mutable parameters, borrowed values, lifetimes, trait bounds, unsafe blocks,
+attributes, documentation comments and macros. Ordinary
+comments are omitted. Each file can contain up to 64 KiB of source, 256 Rust
+tokens and 24 nested groups.
 
 ## Generate API documentation
 
@@ -320,6 +399,38 @@ The wait returns true when a read can proceed, including when the input closes. 
 or unavailable input returns false. Check `termination_requested()` to decide
 when to exit. Pass zero to check immediately.
 
+## Start and stop a child process
+
+On Linux with glibc 2.34 or newer, import `spawn`, `try_wait` and `terminate`
+from `std::process`. Pass an absolute executable path with arguments separated
+by zero bytes. A final separator adds an empty argument.
+
+```oxid
+let command = b"/usr/bin/printf\0%s\\n\0hello world";
+let started = spawn(&command);
+```
+
+Match `started` as `std::fs::OpenResult`. The `Opened` case contains an owned
+`File` representing the child. The program receives the current directory,
+environment and standard streams. It starts directly without a shell or
+a PATH search. The command can contain up to 64 arguments and 4,095 bytes
+including separators. Use a trusted executable and validate arguments
+before assembling the command. Reject embedded zero bytes in individual
+arguments.
+
+| Call | Result |
+| --- | --- |
+| `try_wait(&mut child)` | `ReadSomeStatus::Error(11)` while running. `Data(code)` after exit. Repeated calls return the same code. |
+| `terminate(&mut child)` | `FileStatus::Ok` after sending SIGTERM or if the child has already exited. |
+| `close(&mut child)` | Kills a still-running child with SIGKILL and waits for it. Dropping the handle does the same. |
+
+A child terminated by a signal returns 128 plus the signal number. Other
+errors carry the operating system error number. Error 38 means this build
+lacks child process support. The process must keep the default SIGCHLD
+disposition and leave child collection to Oxid. Only the direct child is
+managed. See [Retry a command](../apps/retry/README.md) for timeouts,
+graceful shutdown and cancellation.
+
 ## Reading environment variables
 
 In a process entry, import `std::env::read_variable` and
@@ -369,12 +480,40 @@ It returns `OpenResult::Opened(file)` or an error. On Linux and macOS it
 rejects named pipes immediately, even when the path is a symbolic link.
 Use `open_read(&path)` when you want to read from a pipe.
 
+Use `std::fs::open_async(&path)` to read a regular file while your program
+does other work. The file opens synchronously. A worker then reads up to
+16 KiB at a time. Call `try_read_some(&mut file, &mut bytes)` to check for
+data. If it returns `ReadSomeStatus::Error(11)`, the buffer is unchanged.
+Do other work or call `read_some` to wait for the next bytes. To wait up
+to 500 milliseconds without consuming data, call
+`wait_readable(&mut file, 500)`. It returns `FileStatus::Ok` when a read
+can report bytes, EOF or a file error. A timeout returns
+`FileStatus::Error(11)`.
+
+Read only the first `n` bytes after `ReadSomeStatus::Data(n)`. Keep reading
+until `ReadSomeStatus::Eof`. Closing the file stops further reads and waits
+for any read in progress. Each program can keep up to eight such files open.
+See the [file operations](../spec/typed-preview.md#native-files) for limits
+and errors.
+
 Use `open_append(&path)` from `std::fs` to add bytes at the end of a file.
 It creates the file when needed and preserves existing contents.
 
 Use `create_new(&path)` to acquire a new file without overwriting an existing
 one. The existence check and creation happen together. An existing file returns
 `OpenResult::Error(17)` on Linux, macOS and Windows.
+
+Use `std::fs::try_open_locked(&path)` when several processes update the same
+local file. It opens a regular file for reading and writing, creating it if
+needed and keeping existing bytes. If a competing process holds the lock,
+the call returns `OpenResult::Error(11)` without waiting for the lock.
+Retry later or report that the file is busy.
+
+Keep the returned `File` open while working. Call `sync_all` if you need to
+flush writes, then `close` to release the lock. Leaving scope also releases
+it. All writers should use the same locking protocol. Keep the file in place
+while it is locked. Replacing the path can let another process lock a
+different file.
 
 Add the [file I/O library](../packages/file_io/oxid.toml) as a local dependency
 and import `read_exact` and `write_all` through its dependency name. `read_exact`
@@ -385,6 +524,256 @@ if an I/O error occurs.
 `copy` uses a nonempty buffer you provide, reads until EOF and returns the
 number of bytes written. It leaves both files open and reports read or write
 failures with the byte count so far.
+
+For an asynchronous file, use `read_exact_until` from the same library.
+Pass a deadline in milliseconds from `std::time::monotonic_millis`.
+`TimedRead::Complete` means the buffer is full. Both
+`TimedRead::TimedOut(n)` and `TimedRead::EndOfFile(n)` leave the first
+`n` bytes available to you. After a timeout you can resume with the rest
+of the buffer and a new deadline. `TimedRead::Error(error)` includes
+`error.transferred` and `error.code`. See the
+[file worker](../apps/file-worker/README.md#limit-time-spent-reading-each-file)
+for a command-line example.
+
+## Connect to an IPv4 server
+
+Run the [local listener](#accept-local-tcp-connections) below in one
+terminal, then run this client in another. It returns 0 when connected,
+1 when it runs out of retries, or 2 on failure. The socket closes when
+the function returns.
+
+```oxid
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::net::connect_ipv4;
+use std::net::poll_connect;
+use std::time::sleep_millis;
+
+fn main() -> i32 {
+    let address = b"127.0.0.1:7878";
+    let started = connect_ipv4(&address);
+    match started {
+        OpenResult::Opened(handle) => {
+            let mut stream = handle;
+            let mut tries = 500;
+            while tries > 0 {
+                let status = poll_connect(&mut stream);
+                match status {
+                    FileStatus::Ok => { return 0; },
+                    FileStatus::Error(code) => { if code != 11 { return 2; } },
+                }
+                sleep_millis(10);
+                tries = tries - 1;
+            }
+            return 1;
+        },
+        OpenResult::Error(code) => { return 2; },
+        OpenResult::MemoryLimit => { return 2; },
+        OpenResult::AllocationFailed => { return 2; },
+    }
+}
+```
+
+After a successful poll, use `std::fs::read_some` and `std::fs::write_some`
+on the stream. To stop a pending attempt, call `std::fs::close(&mut stream)`.
+Use a numeric IPv4 address and a port from 1 to 65535. This client sends
+[plain TCP](../spec/typed-preview.md#outbound-tcp) traffic. Keep passwords
+and other private data off the connection.
+
+### Verify a TLS server on Linux
+
+For an encrypted connection, replace both uses of `connect_ipv4` in the
+client above with `connect_tls_ipv4`. Set the address to a TLS server whose
+certificate lists that IP address. For example, use `b"127.0.0.1:8443"`
+with the [HTTPS counter](../apps/counter-service/README.md#use-https-on-linux)
+if its certificate includes `IP:127.0.0.1`.
+
+For a server with a DNS name, use `std::net::connect_tls_host` instead.
+Pass the name and port together, for example `b"api.example.com:443"`.
+Oxid looks up the name with the system resolver, connects to the first IPv4
+address and verifies the certificate against the original name. The lookup
+can block. Use the numeric API for certificates issued to an IP address.
+
+Install the OpenSSL 3 development headers before building the client.
+OpenSSL checks the system trust store. For a private server, set
+`SSL_CERT_FILE` to a PEM file containing the trusted CA certificate.
+Wait for `poll_connect` to succeed before sending data. Error 71 means the
+handshake failed. Check the certificate chain, expiration and server name or IP address.
+See [TLS client behavior](../spec/typed-preview.md#tls-clients-on-linux).
+
+## Accept local TCP connections
+
+Use `std::net::listen_loopback(port)` to listen on `127.0.0.1`. Choose a
+free port between 1 and 65535. Only programs on the same machine can
+connect. Other local users can connect too, so authenticate clients before
+sharing private data.
+
+Try the [counter service](../apps/counter-service/README.md) to handle several
+HTTP requests at once and save updates between restarts.
+
+This program waits up to five seconds for a connection on port 7878.
+It returns 0 after accepting one client, 1 on timeout, or 2 on failure.
+
+```oxid
+use std::net::listen_loopback;
+use std::net::try_accept;
+use std::fs::OpenResult;
+use std::fs::FileStatus;
+use std::fs::wait_readable;
+
+fn main() -> i32 {
+    let bound = listen_loopback(7878);
+    match bound {
+        OpenResult::Opened(handle) => {
+            let mut listener = handle;
+            let ready = wait_readable(&mut listener, 5000);
+            match ready {
+                FileStatus::Error(code) => {
+                    if code == 11 { return 1; }
+                    return 2;
+                },
+                FileStatus::Ok => {},
+            }
+            let incoming = try_accept(&mut listener);
+            match incoming {
+                OpenResult::Opened(client) => { return 0; },
+                OpenResult::Error(code) => { return 2; },
+                OpenResult::MemoryLimit => { return 2; },
+                OpenResult::AllocationFailed => { return 2; },
+            }
+        },
+        OpenResult::Error(code) => { return 2; },
+        OpenResult::MemoryLimit => { return 2; },
+        OpenResult::AllocationFailed => { return 2; },
+    }
+}
+```
+
+Use `std::fs::read_some` and `std::fs::write_some` on an accepted client.
+Both return immediately. Keep any unsent bytes after a short write.
+Error 11 means the operation would block. Handle another client or try
+again later. Use `wait_readable` on a client to wait for data or EOF.
+Closing the listener leaves accepted clients connected. See the
+[socket rules](../spec/typed-preview.md#loopback-tcp).
+
+### Serve HTTPS on Linux
+
+Install the OpenSSL 3 development headers before building Oxid or your native
+program. Use `std::net::enable_tls(&mut listener, &path)` before the first
+`try_accept`. The path points to a PEM file containing a certificate chain
+and its matching unencrypted private key. Keep this file outside your project.
+Only start accepting clients after `FileStatus::Ok`. On error, close the
+listener. See the [HTTPS example](../apps/counter-service/README.md#use-https-on-linux).
+
+Handshake progress happens during reads and writes. On error 11, give other
+clients time to run and retry the operation. Retry a pending write with the
+same bytes. Close the connection if the handshake fails or the deadline
+expires.
+
+### Use SQLite on Linux
+
+Install SQLite 3.31 or later and its development headers before building
+Oxid or a native program. On Debian or Ubuntu the package is `libsqlite3-dev`.
+Open a file with `std::sqlite::open`. For a temporary database, pass
+`b":memory:"`.
+
+```oxid
+use std::sqlite::open;
+use std::sqlite::execute;
+use std::sqlite::query_i32;
+use std::fs::OpenResult;
+use std::fs::FileStatus;
+use std::io::ReadSomeStatus;
+
+fn main() -> i32 {
+    let path = b":memory:";
+    let opened = open(&path);
+    match opened {
+        OpenResult::Opened(handle) => {
+            let mut database = handle;
+            let create = b"CREATE TABLE items(id INTEGER PRIMARY KEY)";
+            let created = execute(&mut database, &create);
+            match created {
+                FileStatus::Ok => {},
+                FileStatus::Error(code) => { return 2; },
+            }
+            let count = b"SELECT count(*) FROM items";
+            let rows = query_i32(&mut database, &count);
+            match rows {
+                ReadSomeStatus::Data(value) => { return value; },
+                ReadSomeStatus::Eof => { return 3; },
+                ReadSomeStatus::Error(code) => { return 4; },
+            }
+        },
+        OpenResult::Error(code) => { return 1; },
+        OpenResult::MemoryLimit => { return 1; },
+        OpenResult::AllocationFailed => { return 1; },
+    }
+}
+```
+
+Use one trusted SQL statement per call. The interface does not bind parameters.
+Keep user input out of SQL text. `execute` takes a statement without result
+columns. `query_i32` reads one integer or returns `Eof` for an empty result.
+Extra rows, multiple columns and out-of-range values return errors.
+
+Use `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` to group writes. A busy
+database returns an error so your application can retry later. See the
+[shared counter](../apps/counter-service/README.md#use-sqlite-on-linux)
+and the [SQLite API](../spec/typed-preview.md#sqlite-connections).
+
+### Run a query in the background
+
+Use `start_query_i32` for a single integer or `start_execute` for a statement
+without result columns. Once a statement starts, you can handle other work
+before calling `poll`. This example returns 42.
+
+```oxid
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::io::ReadSomeStatus;
+use std::sqlite::open;
+use std::sqlite::poll;
+use std::sqlite::start_query_i32;
+use std::time::sleep_millis;
+
+fn main() -> i32 {
+    let path = b":memory:";
+    let opened = open(&path);
+    match opened {
+        OpenResult::Opened(handle) => {
+            let mut database = handle;
+            let sql = b"SELECT 6 * 7";
+            let started = start_query_i32(&mut database, &sql);
+            match started {
+                FileStatus::Ok => {},
+                FileStatus::Error(code) => { return 2; },
+            }
+            while true {
+                let result = poll(&mut database);
+                match result {
+                    ReadSomeStatus::Data(value) => { return value; },
+                    ReadSomeStatus::Eof => { return 3; },
+                    ReadSomeStatus::Error(code) => {
+                        if code != -1 { return 4; }
+                        sleep_millis(1);
+                    },
+                }
+            }
+            return 5;
+        },
+        OpenResult::Error(code) => { return 1; },
+        OpenResult::MemoryLimit => { return 1; },
+        OpenResult::AllocationFailed => { return 1; },
+    }
+}
+```
+
+Each connection accepts one statement at a time. Use separate connections
+for concurrent work. Up to eight can use background workers. If you need
+to stop a query, call `std::sqlite::cancel(&mut database)` and keep polling
+until the result arrives. See [background statements](../spec/typed-preview.md#background-statements)
+for error codes and transaction behavior.
 
 ## Build profiles
 
@@ -508,6 +897,35 @@ author lock and the library's declared tests without running their bodies.
 Use dependencies from the same registry when publishing. The published library
 records the dependency versions from your lockfile.
 
+To publish directly to a private HTTPS registry, use its base URL and the
+name of the environment variable containing your publish token.
+
+```sh
+oxid publish --registry https://packages.example.com/ox --token-env OXID_PUBLISH_TOKEN
+```
+
+The server accepts each version once. Oxid downloads the result and checks it
+against the original archive before printing its SHA-256. Share that checksum
+with consumers. If the upload was accepted but the check failed, inspect the
+published version before trying again.
+
+To host a small private registry, initialize its storage with `oxid registry init`
+and point a TLS-enabled Python WSGI server at
+[`scripts/private_registry.py`](../scripts/private_registry.py). From the
+repository root, set `OXID_COMPILER` to the absolute path of your Oxid executable
+and `OXID_REGISTRY_ROOT` to the registry directory. Supply different random
+bearer tokens of at least 32 characters in `OXID_READ_TOKEN` and
+`OXID_PUBLISH_TOKEN`. Anyone with the publish token can publish any new version.
+For example, with Gunicorn installed and a certificate for your hostname, run
+
+```sh
+gunicorn --chdir scripts --bind 127.0.0.1:8443 --certfile "$CERT_FILE" --keyfile "$KEY_FILE" --timeout 210 'private_registry:create_app()'
+```
+
+This example listens on the loopback address. Allow only the server account
+to write the registry. The catalog is available at `/packages.txt`. Use a
+read token for search and download. Keep both tokens outside the project.
+
 Find packages by name or prefix. The search lists the newest available version
 of each match and skips releases that have been yanked.
 
@@ -528,6 +946,55 @@ an environment variable and pass the variable's name with `--token-env`.
 
 ```sh
 oxid registry search https://packages.example.com/ox/packages.txt math --token-env OXID_REGISTRY_TOKEN
+```
+
+You can fetch an exact release directly into your project or workspace on Linux
+and macOS. Get the SHA-256 from the publisher through a trusted channel. Replace
+`<sha256>` with the 64 lowercase hexadecimal digits in your `oxid.toml` and set
+`MATH_SHA256` to the same value in your shell.
+
+```toml
+[dependencies]
+math = { registry = "https://packages.example.com/ox", package = "math", version = "1.2.0", sha256 = "<sha256>" }
+```
+
+```sh
+oxid registry fetch https://packages.example.com/ox math 1.2.0 --sha256 "$MATH_SHA256" --token-env OXID_REGISTRY_TOKEN
+oxid lock
+oxid run --frozen
+```
+
+For a compatible release, use the same range in the project and the fetch
+command. For example, `^1.2.0` selects the newest available version from
+`1.2.0` up to but excluding `2.0.0`. Use the checksum of that release.
+
+```toml
+[dependencies]
+math = { registry = "https://packages.example.com/ox", package = "math", version = "^1.2.0", sha256 = "<sha256>" }
+```
+
+```sh
+oxid registry fetch https://packages.example.com/ox math '^1.2.0' --sha256 "$MATH_SHA256" --token-env OXID_REGISTRY_TOKEN
+oxid lock --update
+oxid run --frozen
+```
+
+If a newer compatible release appears, verify its checksum with the publisher
+before updating both the manifest and the fetch command. A mismatch stops
+the download. A withdrawn version stays available to existing locked builds.
+The [private registry](../scripts/private_registry.py) serves the version list
+at `/versions/math.txt`. For a static mirror, generate that file with
+`oxid registry versions file:///home/me/oxid-registry math` after publishing
+or withdrawing a release.
+
+Omit `--token-env` for public downloads. Fetch each dependency with its own
+checksum, including libraries used by other libraries. The lock command tells
+you which release is missing. Reading a manifest never starts an HTTPS download.
+Commit `oxid.lock` so another checkout can restore the entire locked graph.
+
+```sh
+oxid registry repair-cache https://packages.example.com/ox --all --token-env OXID_REGISTRY_TOKEN
+oxid run --frozen
 ```
 
 To mirror a published release, serve your registry's `packages/` directory
@@ -686,6 +1153,13 @@ Use a streaming decoder when a character can span two file or network reads.
 [Streaming UTF-8](../packages/utf8_stream/README.md).
 See the [language reference](../spec/typed-preview.md) for supported syntax.
 
+## Look up values by key
+
+Use a [text map](../packages/text_map/README.md) for UTF-8 names or an
+[integer map](../packages/int_map/README.md) for numeric IDs. Both support
+insertion, replacement, lookup, removal and reading entries in key order.
+Try the [tea price example](../examples/typed-text-map/src/main.ox).
+
 ## Range loops
 
 Use `for` to visit each integer before the end of a range:
@@ -706,6 +1180,32 @@ left to right. The index is immutable and available inside the loop body.
 Empty and reversed ranges run no iterations. `break`, `continue` and `return`
 perform the usual resource cleanup. Inclusive ranges and general iterators
 are not available yet.
+
+## Collection loops
+
+Use `for value in values` when you need each value. The same loop works with
+arrays, borrowed slices and vectors of numbers or other copyable elements.
+
+```oxid
+fn total(values: &[i32]) -> i32 {
+    let mut sum = 0;
+    for value in values {
+        sum = sum + value;
+    }
+    return sum;
+}
+
+fn main() -> i32 {
+    let prices = [10, 20, 12];
+    return total(&prices);
+}
+```
+
+The loop copies one value at a time. It reads the length once, so it skips
+newly appended values. A change to a later element is visible when the loop
+reaches it. If you shorten a vector, break out of the loop before it tries
+to read a removed element. Use a [range loop](#range-loops) when you need
+the index.
 
 ## Generic functions
 
@@ -736,6 +1236,42 @@ Type names at a call resolve in the caller's module. Generic functions work with
 `check`, `run`, tests and native builds. Recursive calls require the `hosted`
 execution policy for native builds. User-defined traits are not available yet.
 
+## Borrow a slice across statements
+
+Give a slice a name to read or edit several elements without copying the data.
+Use `&[T]` for shared access and `&mut [T]` for exclusive access.
+
+```oxid
+fn main() -> i32 {
+    let mut scores = [19, 22];
+    if true {
+        let values: &mut [i32] = &mut scores;
+        values[0] = values[0] + 1;
+    }
+    return scores[0] + scores[1];
+}
+```
+
+The result is `42`. The block releases the slice before the last line reads
+`scores`. You can also borrow a vector or a byte buffer this way. Finish using
+the slice in its block before resizing the original container.
+
+Select part of a collection with `start..end`. The end is excluded.
+
+```oxid
+fn main() -> i32 {
+    let scores = [7, 19, 23, 8];
+    let pair = &scores[1..3];
+    return pair[0] + pair[1];
+}
+```
+
+This also returns `42`. The first element of `pair` is `scores[1]`.
+Inside a function that receives a slice `items`, use `let view = &*items;`
+to borrow it again or `let first = &*items[0..1];` for just the first
+element of a nonempty slice. Use `&mut *items` to edit a mutable slice.
+[Slice rules](../spec/typed-preview.md#local-slice-bindings)
+
 ## Generic structs and enums
 
 Owned vectors can store finite user-defined enums with scalar or owned payloads,
@@ -756,7 +1292,16 @@ Enum vectors do not support indexing, element references, slices, elements
 that contain another owned vector, recursive element layouts or custom
 destructors. `#[derive(Copy)]` on enums remains unsupported.
 
-Give reusable data types their own type parameters:
+Use the [boxed value library](../packages/boxed/README.md) to put one
+value on the heap. `try_box(value)` returns an owner or gives back the
+original value with the allocation error. `replace` returns the old value,
+and `into_inner` takes the value out and releases its storage.
+
+A generic field can store records in `Vec<Packet<T>>` or enum values in
+`Vec<Event<T>>`. Each element needs a finite layout. Moving an element
+into a vector transfers ownership of any file or buffer it contains.
+
+Give reusable data types their own type parameters.
 
 ```oxid
 struct Cell<T> { value: T }

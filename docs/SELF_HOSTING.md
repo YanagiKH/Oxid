@@ -16,6 +16,17 @@ The command verifies the kit, compares consecutive builds and runs a test
 program before writing `rebuilt-compiler`. The executable supports the
 [scalar compiler language subset](../compiler/native/SCOPE.md).
 
+On Linux with glibc 2.34 or newer, use the rebuilt compiler to build
+[retry](../apps/retry/README.md). Set `OXID_SOURCE` to the Oxid source
+directory and run these commands from the unpacked kit.
+
+```sh
+python3 -I compiler/native/build.py "$OXID_SOURCE/apps/retry/src/main.ox" ./retry \
+  --compiler ./rebuilt-compiler --clang "$OXID_LLVM_BIN/clang" \
+  --entry-mode process --profile release
+./retry --attempts 2 -- /usr/bin/printf 'hello\n'
+```
+
 The published Oxid 0.9 executable uses the Rust implementation. Run the
 downloaded executable directly. Rebuilding that implementation requires Rust and
 a C/C++ compiler.

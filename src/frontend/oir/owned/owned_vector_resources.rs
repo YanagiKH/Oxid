@@ -188,6 +188,14 @@ unsafe fn registered_extent(node: NonNull<Header>) -> Result<(usize, usize)> {
     let header = unsafe { node.as_ref() };
     let charge = match header.capacity {
         super::files::FILE_NODE => super::ALLOCATION_CHARGE,
+        super::files::CHILD_NODE => {
+            super::ALLOCATION_CHARGE + u64::from(super::files::CHILD_CONTROL)
+        }
+        super::files::DB_NODE => super::ALLOCATION_CHARGE + u64::from(super::files::DB_CONTROL),
+        super::files::TCP_NODE => super::ALLOCATION_CHARGE + u64::from(super::files::TCP_CONTROL),
+        super::files::ASYNC_NODE => {
+            super::ALLOCATION_CHARGE + u64::from(super::files::ASYNC_CONTROL)
+        }
         super::vectors::VECTOR_NODE => unsafe { super::vectors::node_charge(header) },
         OWNED_VECTOR_NODE => unsafe { node_charge(header) },
         capacity => u64::from(capacity) + super::ALLOCATION_CHARGE,

@@ -1396,7 +1396,7 @@ fn preflight_hir(
     let shared_selectors = crate::frontend::builtin_catalog::termination::shared_selector_bytes();
     plan.fixed = add(plan.fixed, shared_selectors, at)?;
     plan.total = admit(plan.total, shared_selectors, MAX_HIR_BYTES, at)?;
-    if !index.builtin_set().experimental().is_empty() {
+    if index.builtin_set().has_extensions() {
         let extra = crate::frontend::builtin_catalog::experimental::compiler_carrier_bytes();
         plan.fixed = add(plan.fixed, extra, at)?;
         plan.total = admit(plan.total, extra, MAX_HIR_BYTES, at)?;
@@ -1568,9 +1568,15 @@ fn count_statement(
     match &statement.kind {
         ast::StmtKind::Let { init, .. } => {
             increment(&mut c.bindings, 1, at)?;
-            if let ast::ExprKind::BorrowElement { index, .. } = ast.expressions[init.0].kind {
+            if let ast::ExprKind::BorrowElement {
+                index, range_end, ..
+            } = ast.expressions[init.0].kind
+            {
                 visit(work, 1, at)?;
                 count_expression(ast, index, at, work, c)?;
+                if let Some(end) = range_end {
+                    count_expression(ast, end, at, work, c)?;
+                }
             } else if matches!(ast.expressions[init.0].kind, ast::ExprKind::Borrow { .. }) {
                 visit(work, 1, at)?;
             } else {
@@ -1579,7 +1585,9 @@ fn count_statement(
         }
         ast::StmtKind::ForRange { start, end, .. } => {
             increment(&mut c.bindings, 1, at)?;
-            count_expression(ast, *start, at, work, c)?;
+            if let Some(first) = start {
+                count_expression(ast, *first, at, work, c)?;
+            }
             count_expression(ast, *end, at, work, c)?;
         }
         ast::StmtKind::DestructureRecord { fields, init, .. } => {
@@ -1687,10 +1695,14 @@ fn count_expression(
                 | ast::ExprKind::BitNot { operand: inner, .. }
                 | ast::ExprKind::Negate { operand: inner, .. }
                 | ast::ExprKind::Not { operand: inner, .. }
-                | ast::ExprKind::IndexRead { index: inner, .. }
-                | ast::ExprKind::BorrowElement { index: inner, .. } => {
-                    (next == 0).then_some(*inner)
-                }
+                | ast::ExprKind::IndexRead { index: inner, .. } => (next == 0).then_some(*inner),
+                ast::ExprKind::BorrowElement {
+                    index, range_end, ..
+                } => match next {
+                    0 => Some(*index),
+                    1 => *range_end,
+                    _ => None,
+                },
                 ast::ExprKind::Bitwise { left, right, .. }
                 | ast::ExprKind::Arithmetic { left, right, .. }
                 | ast::ExprKind::Comparison { left, right, .. }
@@ -2087,16 +2099,17 @@ mod process_suffix_tests {
                 );
             }
         }
-        assert_eq!(experimental::Function::ALL.len(), 26);
+        assert_eq!(experimental::Function::ALL.len(), 47);
+        let outside = experimental::Function::ALL.len() + 1;
         assert!(
             HirPlan::calculate_with_vectors(
                 HirCounts {
                     functions: 1,
-                    signatures: 28,
+                    signatures: 1 + outside,
                     ..Default::default()
                 },
                 at,
-                27,
+                outside,
                 0
             )
             .is_err(),

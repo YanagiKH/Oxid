@@ -11,7 +11,7 @@
         "Versioned language specification, support matrix, compatibility and migration rules, and conformance tests covering the stable semantics."
       ],
       "remaining": [
-        "The typed edition is experimental; stable semantics and their complete conformance suite are not implemented."
+        "The typed edition is experimental. Selected examples check values, errors and source positions in the interpreter and native profiles. Stable semantics and complete conformance coverage remain unfinished."
       ]
     },
     {
@@ -23,7 +23,7 @@
         "No known blocking miscompilation, soundness, data-corruption or security defect in the supported scope; applicable fuzzing and dynamic checks."
       ],
       "remaining": [
-        "Ownership supports bounded records, fixed arrays, local references to whole values and call-only borrowing of distinct record fields; general containers, heap/destructor semantics and references stored in values or returned from functions are incomplete."
+        "Fixed arrays, scalar and record slices, growable vectors, text maps and single-value boxes have ownership checks. Recursive heap structures, general destructors, retained and returned references, and cross-thread ownership remain incomplete."
       ]
     },
     {
@@ -47,7 +47,7 @@
         "A concurrent HTTPS/database service with load, timeout, cancellation, restart, connection exhaustion and graceful-shutdown acceptance results."
       ],
       "remaining": [
-        "Typed native programs support binary files, process control and time. Threads, asynchronous I/O, cancellation and the concurrent HTTPS and database acceptance project remain incomplete."
+        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 clients and loopback listeners, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. Linux listeners and clients support TLS 1.2 and 1.3 through OpenSSL 3. Clients verify certificate chains and IPv4 addresses or DNS names with SNI. Multiple counter service processes can share SQLite transactions. Each process pools three readers and one writer, supports cancellable SQLite statements and reports request and connection counts. General threads, asynchronous DNS resolution, general task cancellation and sustained load acceptance remain incomplete."
       ]
     },
     {
@@ -59,7 +59,7 @@
         "Multi-version dependencies, registry publishing, lockfiles, offline/frozen/vendor builds, integrity and supply-chain verification."
       ],
       "remaining": [
-        "Typed projects have input locks, offline source bundles, native object reuse and private file registries with exact versions, compatible ranges and yanks. Private registries can list available packages by name prefix. Authenticated remote registries, per-module frontend incrementality and broader native artifact qualification remain incomplete."
+        "Typed projects have input locks, offline source bundles, native object reuse and private file registries with exact versions, compatible ranges and yanks. Private HTTPS registries support authenticated publication, search, exact and compatible downloads with explicit SHA-256 pins, mirroring and lock-based restoration. Per-module frontend incrementality and broader native artifact qualification remain incomplete."
       ]
     },
     {
@@ -70,7 +70,7 @@
         "LSP, formatter, test runner, debugger integration, versioned documentation and profiling support the same ordinary project workflow."
       ],
       "remaining": [
-        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and monomorphic record-field completion use unsaved editor buffers. GDB inspection includes flat numeric Copy records. Definitions for typed record reads and assignments link to the original field declarations. General receiver completion, navigation for other member uses, general aggregate debugging, publication of versioned language documentation and profiling remain incomplete. Projects can generate separate API pages for each package version."
+        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and record-field completion (including explicit scalar type arguments) use unsaved editor buffers. GDB inspection includes flat numeric Copy records. Definitions for typed record reads and assignments link to the original field declarations. General receiver completion, navigation for other member uses, general aggregate debugging, publication of versioned language documentation and function profiling on additional hosts remain incomplete. Instrumented Linux builds report call counts, self time and inclusive elapsed time by source location. The process profiler reports elapsed time, CPU time and peak resident memory. Projects can generate separate API pages for each package version."
       ]
     },
     {
@@ -82,7 +82,7 @@
         "Migration tooling explicitly reports unsupported features, and Python native extensions support standard packaging."
       ],
       "remaining": [
-        "Scalar libraries support C, Rust and Python callers, returning errors and synchronous result callbacks with borrowed host contexts. An experimental PEP 517 backend builds and installs real CPython extension wheels and source distributions. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration tooling remain incomplete."
+        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks, caller-owned batches and owned batch results with paired allocator callbacks. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts i32 and bool functions with direct calls within one source file. Ownership of arbitrary Oxid resources, callbacks from Oxid source, broader ABI support and migration of dependent Rust code remain incomplete."
       ]
     },
     {
@@ -94,7 +94,7 @@
         "Reproducible same-target C1/C2/C3 compiler rebuilds demonstrate a C2/C3 fixed point and compile other supported programs."
       ],
       "remaining": [
-        "The Oxid-authored native compiler reproducibly rebuilds its own Linux compiler source and can rebuild from an offline seed package. Rebuilding the complete Oxid toolchain and standard library and publishing and qualifying their seeds remain incomplete."
+        "The Oxid-authored native compiler reproducibly rebuilds its own Linux compiler source and can rebuild from an offline seed package. On Linux with glibc 2.34 or newer the rebuilt compiler can build the retry application. Rebuilding the complete Oxid toolchain and standard library and publishing and qualifying their seeds remain incomplete."
       ]
     },
     {
@@ -107,7 +107,7 @@
         "Fixed workload comparisons preserve equivalent outputs and safety semantics, with raw measurements, environment, uncertainty and upgrade/recovery results."
       ],
       "remaining": [
-        "Native f64 training includes an MLP and a recurrent model with shared weights. Strided inputs are copied into row-major matrices. General tensor views, parallel data loading and full performance acceptance remain incomplete.",
+        "Native f64 training includes an MLP and a recurrent model with shared weights. Read-only f64 views support arbitrary rank, signed strides, broadcasting, slicing, sums and rank-two matrix products without copying input values. The computation graph gathers views into matrices and accumulates gradients for repeated coordinates. The streaming trainer can read ahead on one background thread. Multi-worker loading and full performance acceptance remain incomplete.",
         "The six complete applications and comparative performance acceptance corpus remain incomplete."
       ]
     },
@@ -120,7 +120,7 @@
         "Installation, update, rollback and offline deployment are exercised; two release candidates pass technical acceptance, with affected checks rerun after core changes."
       ],
       "remaining": [
-        "Linux x86_64 CI checks offline upgrades from the published v0.8.0 archive, rejects a damaged archive, and verifies rollback. Signed release artifacts, upgrade and rollback tests for the remaining platforms, and two qualified v1 release candidates remain unverified."
+        "All five hosts completed the 0.8.0 to 0.9.0 upgrade, damaged archive rejection, rollback and reinstallation in run 49026938082. Linux ARM64 used an older compiler built from pinned source. The other hosts used published archives. The v1.0 workflow checks signed predecessors before upgrade and rollback. Two consecutive candidates still need actual five-host verification and passing acceptance results."
       ]
     }
   ]

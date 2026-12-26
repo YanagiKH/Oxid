@@ -17,7 +17,7 @@ static int vector_heap_overlap(const void *pointer, size_t length) {
 #ifdef OXID_OWNED_VECTOR_RUNTIME
             : node->capacity == OXID_OWNED_VECTOR_NODE ? oxid_owned_vector_node_charge(node)
 #endif
-            : OXID_BYTEBUF_HEADER + (node->capacity == UINT32_MAX ? 0 : (uint64_t)node->capacity);
+            : OXID_BYTEBUF_HEADER + oxid_payload_size(node->capacity);
         if (charge > SIZE_MAX || vector_overlaps(pointer, length, node, (size_t)charge)) return 1;
     }
     return 0;

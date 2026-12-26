@@ -207,7 +207,16 @@ fn batch_bytes_are_checked_before_writing() -> bool {
     }
 }
 
+fn word_bits() -> bool {
+    let bytes = [254u8, 16u8, 50u8, 84u8, 118u8, 152u8, 186u8, 220u8, 254u8, 0u8];
+    let unaligned = crate::tensor::codec::get64(&bytes, 1);
+    let prefix = crate::tensor::codec::first_word(&bytes[1..9]);
+    let exact = crate::tensor::codec::load(&bytes[1..9], 0);
+    return unaligned == 18364758544493064720u64 && prefix == unaligned && exact.to_bits() == prefix;
+}
+
 fn main() -> i32 {
+    if arg_count() == 1 && !word_bits() { return 113; }
     if arg_count() == 1 && !batch_bytes_are_checked_before_writing() { return 112; }
     if arg_count() == 1 && !row_bytes_are_checked_before_writing() { return 111; }
     if arg_count() == 1 && !seek_defaults() { return 109; }

@@ -90,6 +90,30 @@ cost from a single shared allowance. Each successful row writes one i32
 (including 0 or 1 for bool). Stop on the first failure. Only the first
 `completed` outputs are written. Empty batches succeed with zero completions.
 
+`--owned-batch` selects a separate contract. The exports are
+`oxid_library_owned_batch_v1` and `oxid_library_release_v1`, recorded in
+metadata as `symbol` and `release`. The public owner holds an i32 data pointer,
+a u64 row count, the caller's context and the deallocator, in that order.
+Initialize it to zero. A live owner is unique. Do not copy it, edit its
+fields, or reenter an allocation with the same owner.
+
+Before allocation, check the owner address and alignment, an empty data
+pointer, both callback addresses, the row count (at most 1,000,000), the
+argument count and the input array address and alignment. Empty requests
+succeed without invoking either callback. For nonempty input, request
+storage for exactly one i32 per row. The allocator provides fresh, aligned
+storage disjoint from the arguments and owner. The library returns any
+non-null storage to the paired deallocator exactly once, immediately on
+failure or on explicit release after success. Row order and fuel match
+`--batch`. Only complete results become visible through the owner.
+
+The caller must keep the library, context and callbacks live until release.
+Release clears the owner before invoking the deallocator, so repeated
+release through the same empty owner succeeds without another callback.
+Access after release is invalid. A synchronized transfer may move the owner
+to another thread if its allocator and context support that thread. No
+callback may throw or unwind through the library.
+
 The concrete header describes the selected interface. Header and
 metadata must accompany the matching library; the ABI version alone is not a
 substitute for checking its signature. Status values are:
@@ -100,7 +124,8 @@ substitute for checking its signature. Status values are:
 | 1 | checked integer overflow, including MIN/-1 division or remainder |
 | 2 | division or remainder by zero |
 | 3 | shared invocation fuel exhausted |
-| 4 | null or misaligned required buffer, invalid batch length, or null callback |
+| 4 | null or misaligned required buffer, invalid batch length, occupied owner, or null callback |
+| 5 | allocator returned null in the owned batch interface |
 
 In the default interface, `out` remains caller-owned and must otherwise identify live, writable, naturally
 aligned `int32_t` or `uint8_t` storage as declared in the header. Its memory
@@ -165,6 +190,6 @@ C, Rust and Python. Required cases include checked arithmetic boundaries, nested
 errors with unchanged output, null/misaligned output, exact fuel exhaustion,
 loops, short-circuit control flow, concurrent calls, independent load/unload,
 symbol visibility and unchanged host signal/descriptor state. Source checking
-alone does not establish these native behaviors. Resource-bearing FFI ownership,
+alone does not establish these native behaviors. Ownership of arbitrary Oxid resources,
 asynchronous callbacks and packaged Python native extensions remain outside this
 experimental contract.

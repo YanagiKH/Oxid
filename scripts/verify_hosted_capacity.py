@@ -27,6 +27,12 @@ def functions(count, owned=False, padding=0):
     return source
 
 
+def array_sum():
+    values = ','.join(str(i) for i in range(1024))
+    return ('fn main()->i32{let values=[' + values + '];let mut total=0;'
+            'for value in values{total=total+value;}return total-523769;}')
+
+
 def inventory(callers, calls=100):
     source = ('struct Value{number:i32}fn read(p:&Value,q:&Value)->i32{return p.number;}'
               'fn main()->i32{f0();return 7;}')
@@ -146,6 +152,11 @@ def verify(args):
                      ('functions-257-record', functions(257, True), False, False, 'function count limit exceeded (256)'),
                      ('functions-1024-scalar', functions(1024), False, False, 'function count limit exceeded (256)'),
                      ('functions-1024-record-process', functions(1024, True), True, True, 'function count limit exceeded (256)'),
+                     ('function-slots-257-scalar', functions(1, padding=256), False, False, 'locals per function limit exceeded (256)'),
+                     ('function-slots-257-record', functions(1, True, 256), False, False, 'scalar slots per function limit exceeded (256)'),
+                     ('function-slots-2048-scalar', functions(1, padding=2047), False, True, 'locals per function limit exceeded (256)'),
+                     ('function-slots-2048-record', functions(1, True, 2047), True, False, 'scalar slots per function limit exceeded (256)'),
+                     ('array-1024', array_sum(), False, True, 'scalar slots per function limit exceeded (256)'),
                      ('slots-32768-scalar', functions(128, padding=255), False, False, 'aggregate locals limit exceeded (8192)'),
                      ('slots-32768-record', functions(128, True, 255), False, False, 'aggregate scalar slots limit exceeded (8192)'),
                      ('blocks-16384-scalar', blocks(), False, False, 'aggregate blocks limit exceeded (4096)'),
@@ -201,8 +212,8 @@ def verify(args):
                         ('functions-1025-record', functions(1025, True), 'function count limit exceeded (1024)'),
                         ('slots-32769-scalar', functions(128, padding=255) + 'fn extra()->i32{return 0;}', 'aggregate locals limit exceeded (32768)'),
                         ('slots-32769-record', functions(128, True, 255) + 'fn extra()->i32{return 0;}', 'aggregate scalar slots limit exceeded (32768)'),
-                        ('function-slots-257-scalar', functions(1, padding=256), 'locals per function limit exceeded (256)'),
-                        ('function-slots-257-record', functions(1, True, 256), 'scalar slots per function limit exceeded (256)')]
+                        ('function-slots-2049-scalar', functions(1, padding=2048), 'locals per function limit exceeded (2048)'),
+                        ('function-slots-2049-record', functions(1, True, 2048), 'scalar slots per function limit exceeded (2048)')]
             negative += [('blocks-16385-scalar', blocks() + 'fn extra()->i32{return 0;}', 'aggregate blocks limit exceeded (16384)'),
                          ('blocks-16385-record', blocks(True) + 'fn extra()->i32{return 0;}', 'aggregate blocks limit exceeded (16384)')]
             for name, text, refusal in negative:

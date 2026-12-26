@@ -6,6 +6,8 @@ use std::fs::File;
 use std::fs::OpenResult;
 use std::fs::FileStatus;
 use std::fs::open_read;
+use std::fs::open_async;
+use std::process::termination_requested;
 use std::fs::open_regular_read;
 use std::fs::read_some;
 use std::fs::close;
@@ -146,17 +148,21 @@ fn read_exact(reader: &mut Reader, target: &mut [u8]) -> Result<()>{
     return Result::Ok(());
 }
 
-fn open_input(path: &[u8], regular: bool) -> OpenResult {
+fn open_input(path: &[u8], regular: bool, prefetch: bool) -> OpenResult {
+    if prefetch { return open_async(&*path); }
     if regular { return open_regular_read(&*path); }
     return open_read(&*path);
 }
 
-fn open_dataset(path: &[u8], size: i32, regular: bool) -> Result<Reader>{
+fn open_dataset(path: &[u8], size: i32, regular: bool, prefetch: bool) -> Result<Reader>{
     if size <= 0 { return Result::<Reader>:: Err(Error::InvalidBatchSize); }
-    let made = allocate(4096);
+    // A full worker block frees the worker to fetch the next block immediately.
+    let mut capacity = 4096;
+    if prefetch { capacity = 16384; }
+    let made = allocate(capacity);
     match made {
         TensorResult::Ok(buffer) => {
-            let opened = open_input(&*path, regular);
+            let opened = open_input(&*path, regular, prefetch);
             match opened {
                 OpenResult::Opened(file) => {
                     let mut reader = Reader { file: file, scratch: buffer, offset: 0, available: 0, rows: 0, features: 0, targets: 0, size: size, cursor: 0, failed: false, checking: false, checksum: 4294967295u32 };
@@ -186,7 +192,7 @@ fn open_dataset(path: &[u8], size: i32, regular: bool) -> Result<Reader>{
 }
 
 pub fn open(path: &[u8], size: i32) -> Result<Reader>{
-    return open_dataset(&*path, size, false);
+    return open_dataset(&*path, size, false, false);
 }
 
 pub fn seek_row(reader: &mut Reader, start_row: i32) -> Result<()> {
@@ -214,7 +220,7 @@ pub fn open_at(path: &[u8], size: i32, start_row: i32) -> Result<Reader>{
     if size <= 0 { return Result::<Reader>:: Err(Error::InvalidBatchSize); }
     if start_row < 0 { return Result::<Reader>:: Err(Error::InvalidStartRow); }
     if start_row == 0 { return open(&*path, size); }
-    let opened = open_dataset(&*path, size, true);
+    let opened = open_dataset(&*path, size, true, false);
     match opened {
         Result::Err(error) => { return Result::<Reader>:: Err(error); },
         Result::Ok(value) => {
@@ -225,6 +231,41 @@ pub fn open_at(path: &[u8], size: i32, start_row: i32) -> Result<Reader>{
                 Result::Ok(done) => { return Result::Ok(reader); }
             }
         }
+    }
+}
+
+pub fn open_prefetched_at(path: &[u8], size: i32, start_row: i32) -> Result<Reader> {
+    if size <= 0 { return Result::<Reader>::Err(Error::InvalidBatchSize); }
+    if start_row < 0 { return Result::<Reader>::Err(Error::InvalidStartRow); }
+    let opened = open_dataset(&*path, size, true, true);
+    match opened {
+        Result::Err(error) => { return Result::<Reader>::Err(error); },
+        Result::Ok(value) => {
+            let mut reader = value;
+            if start_row >= reader.rows { return reject::<Reader>(&mut reader, Error::InvalidStartRow); }
+            // The worker owns the cursor. Discard the prefix without decoding it.
+            let columns = reader.features + reader.targets;
+            let mut skip = start_row.to_i64_checked() * columns.to_i64_checked() * 8i64;
+            while skip > 0i64 {
+                if termination_requested() { return reject::<Reader>(&mut reader, Error::Io(4)); }
+                let buffered = reader.available - reader.offset;
+                if skip <= buffered.to_i64_checked() {
+                    reader.offset = reader.offset + skip.to_i32_checked();
+                    skip = 0i64;
+                } else {
+                    skip = skip - buffered.to_i64_checked();
+                    let loaded = refill(&mut reader);
+                    match loaded {
+                        Result::Ok(more) => {
+                            if !more { return reject::<Reader>(&mut reader, Error::Truncated); }
+                        },
+                        Result::Err(problem) => { return reject::<Reader>(&mut reader, problem); },
+                    }
+                }
+            }
+            reader.cursor = start_row;
+            return Result::Ok(reader);
+        },
     }
 }
 

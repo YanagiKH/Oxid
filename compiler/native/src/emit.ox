@@ -1704,7 +1704,7 @@ pub fn file_io(c: &mut Compiler, operation: i32, file: Value, bytes: Value) -> V
         append(&mut *c, 2, &size); operand(&mut *c, 2, count);
     } else { append(&mut *c, 2, &empty); }
     append(&mut *c, 2, &end);
-    if operation == 2 {
+    if operation == 2 || operation == 24 {
         let read_type = c.read_status;
         return binary_status(&mut *c, id, read_type, true);
     }

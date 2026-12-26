@@ -2538,9 +2538,18 @@ fn projected_array_access(
     let mut field_span = first.span;
     field_span.end = base_span.end;
     let projection = projection(program, function, binding, root, field_span, bindings, paid)?;
-    let element = match program.records()[projection.field.record.0].fields[projection.field.index]
-        .ty
-    {
+    let ty = program.records()[projection.field.record.0].fields[projection.field.index].ty;
+    let element = projected_element(ty, borrow, base_span)?;
+    let base = projection.base;
+    Ok((Some(projection), base, element))
+}
+
+fn projected_element(
+    ty: ValueTy,
+    borrow: bool,
+    base_span: Span,
+) -> Result<Option<ValueTy>, Box<Diagnostic>> {
+    Ok(match ty {
         ValueTy::Owned(AggregateTy::FixedArray(array)) => Some(ValueTy::Scalar(array.element())),
         ValueTy::Owned(AggregateTy::ByteBuf) if borrow => Some(ValueTy::Scalar(Ty::U8)),
         ValueTy::Owned(AggregateTy::Vector(element)) => Some(ValueTy::Scalar(element)),
@@ -2564,9 +2573,7 @@ fn projected_array_access(
                 base_span,
             ))
         }
-    };
-    let base = projection.base;
-    Ok((Some(projection), base, element))
+    })
 }
 
 fn array_access(
@@ -2610,6 +2617,51 @@ fn array_access(
         )
         .owned_secondary(function.bindings[binding.0].span, "binding declared here")),
     }
+}
+
+fn range_type(actual: ParameterTy, span: Span) -> Result<ParameterTy, Box<Diagnostic>> {
+    Ok(match actual {
+        ParameterTy::Reference { referent, kind } if referent.element() == Some(Ty::U8) => {
+            ParameterTy::Reference {
+                referent: BorrowedTy::ScalarSlice(Ty::U8),
+                kind,
+            }
+        }
+        ParameterTy::Reference {
+            referent:
+                BorrowedTy::Exact(AggregateTy::Vector(element)) | BorrowedTy::ScalarSlice(element),
+            kind,
+        } if crate::frontend::builtin_catalog::vector::scalar_admitted(element) => {
+            ParameterTy::Reference {
+                referent: BorrowedTy::ScalarSlice(element),
+                kind,
+            }
+        }
+        ParameterTy::Reference {
+            referent:
+                BorrowedTy::Exact(AggregateTy::RecordVector(record)) | BorrowedTy::RecordSlice(record),
+            kind,
+        } => ParameterTy::Reference {
+            referent: BorrowedTy::RecordSlice(record),
+            kind,
+        },
+        ParameterTy::Reference {
+            referent: BorrowedTy::Exact(AggregateTy::FixedArray(array)),
+            kind,
+        } if crate::frontend::builtin_catalog::vector::scalar_admitted(array.element()) => {
+            ParameterTy::Reference {
+                referent: BorrowedTy::ScalarSlice(array.element()),
+                kind,
+            }
+        }
+        _ => {
+            return Err(error(
+                "E0300",
+                "element subranges require a scalar array, scalar slice, Vec or ByteBuf",
+                span,
+            ))
+        }
+    })
 }
 
 fn borrow_type(
@@ -3132,40 +3184,7 @@ fn expression_type(
                             whole
                         };
                         let actual = if matches!(arg, Argument::BorrowRange { .. }) {
-                            match actual {
-                                ParameterTy::Reference { referent, kind }
-                                    if referent.element() == Some(Ty::U8) =>
-                                {
-                                    ParameterTy::Reference {
-                                        referent: BorrowedTy::ScalarSlice(Ty::U8),
-                                        kind,
-                                    }
-                                }
-                                ParameterTy::Reference {
-                                    referent: BorrowedTy::Exact(AggregateTy::Vector(element))
-                                        | BorrowedTy::ScalarSlice(element),
-                                    kind,
-                                } if crate::frontend::builtin_catalog::vector::scalar_admitted(element) => {
-                                    ParameterTy::Reference {
-                                        referent: BorrowedTy::ScalarSlice(element), kind,
-                                    }
-                                }
-                                ParameterTy::Reference { referent: BorrowedTy::Exact(AggregateTy::RecordVector(record)) | BorrowedTy::RecordSlice(record), kind } => ParameterTy::Reference { referent: BorrowedTy::RecordSlice(record), kind },
-                                ParameterTy::Reference {
-                                    referent: BorrowedTy::Exact(AggregateTy::FixedArray(array)), kind,
-                                } if crate::frontend::builtin_catalog::vector::scalar_admitted(array.element()) => {
-                                    ParameterTy::Reference {
-                                        referent: BorrowedTy::ScalarSlice(array.element()), kind,
-                                    }
-                                }
-                                _ => {
-                                    return Err(error(
-                                        "E0300",
-                                        "element subranges require a scalar array, scalar slice, Vec or ByteBuf",
-                                        *span,
-                                    ))
-                                }
-                            }
+                            range_type(actual, *span)?
                         } else {
                             actual
                         };
@@ -3921,10 +3940,26 @@ fn check_body(
         }
         let root = match statement.kind {
             StmtKind::BorrowLet { .. } => None,
-            StmtKind::BorrowElementLet { index, .. } => Some(index),
+            StmtKind::BorrowElementLet {
+                index, range_end, ..
+            } => {
+                for root in [Some(index), range_end].into_iter().flatten() {
+                    expression_type(
+                        program,
+                        function,
+                        root,
+                        &bindings,
+                        &mut expressions,
+                        &mut projections,
+                        &mut borrow_projections,
+                        paid.as_deref_mut(),
+                    )?;
+                }
+                None
+            }
             StmtKind::Match { .. } => None,
             StmtKind::ForRange { start, end, .. } => {
-                for root in [start, end] {
+                for root in start.into_iter().chain([end]) {
                     expression_type(
                         program,
                         function,
@@ -4085,6 +4120,7 @@ fn check_body(
                 kind,
                 place,
                 index,
+                range_end,
                 borrow_span,
                 annotation,
             } => {
@@ -4096,29 +4132,40 @@ fn check_body(
                     ));
                 }
                 let whole = borrow_type(function, kind, place, borrow_span, &bindings)?;
-                let ParameterTy::Reference {
-                    referent: BorrowedTy::Exact(AggregateTy::OwnedRecordVector(record)),
-                    ..
-                } = whole
-                else {
-                    return Err(error(
-                        "E0300",
-                        "local element references require a concrete non-Copy record vector",
-                        borrow_span,
-                    ));
-                };
-                if program.admission() != SourceAdmission::OwnedVectorPipeline
-                    || !program.index().is_owned_vector_candidate_pipeline()
-                {
-                    return Err(error(
-                        "E0300",
-                        "local element references require checked owned vector source",
-                        borrow_span,
-                    ));
-                }
-                let actual = ParameterTy::Reference {
-                    referent: BorrowedTy::Exact(AggregateTy::Record(record)),
-                    kind,
+                let actual = if let Some(end) = range_end {
+                    if expressions[end.0] != Some(ValueTy::Scalar(Ty::I32)) {
+                        return Err(error(
+                            "E0300",
+                            "slice end must be i32",
+                            function.expressions[end.0].span,
+                        ));
+                    }
+                    range_type(whole, borrow_span)?
+                } else {
+                    let ParameterTy::Reference {
+                        referent: BorrowedTy::Exact(AggregateTy::OwnedRecordVector(record)),
+                        ..
+                    } = whole
+                    else {
+                        return Err(error(
+                            "E0300",
+                            "local element references require a concrete non-Copy record vector",
+                            borrow_span,
+                        ));
+                    };
+                    if program.admission() != SourceAdmission::OwnedVectorPipeline
+                        || !program.index().is_owned_vector_candidate_pipeline()
+                    {
+                        return Err(error(
+                            "E0300",
+                            "local element references require checked owned vector source",
+                            borrow_span,
+                        ));
+                    }
+                    ParameterTy::Reference {
+                        referent: BorrowedTy::Exact(AggregateTy::Record(record)),
+                        kind,
+                    }
                 };
                 if annotation.is_some_and(|expected| expected != actual) {
                     return Err(error(
@@ -4179,23 +4226,30 @@ fn check_body(
                     };
                     statement_projections[block.0][index] = Some(projection);
                 }
-                if let ParameterTy::Reference {
-                    referent: BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_),
-                    ..
-                } = actual
-                {
-                    return Err(error(
-                        "E0300",
-                        "local references require a complete value",
-                        borrow_span,
-                    ));
-                }
-                if annotation.is_some_and(|expected| expected != actual) {
-                    return Err(error(
-                        "E0300",
-                        "reference annotation does not match its initializer",
-                        borrow_span,
-                    ));
+                if let Some(expected) = annotation {
+                    // A named view can narrow an array or buffer to a slice.
+                    // It cannot recover a container or change the requested permission.
+                    match (actual, expected) {
+                        (
+                            ParameterTy::Reference {
+                                referent: authority,
+                                kind: granted,
+                            },
+                            ParameterTy::Reference {
+                                referent: target,
+                                kind: requested,
+                            },
+                        ) if granted == requested && target.accepts(authority) => {
+                            actual = expected;
+                        }
+                        _ => {
+                            return Err(error(
+                                "E0300",
+                                "reference annotation does not match its initializer",
+                                borrow_span,
+                            ));
+                        }
+                    }
                 }
                 bindings[binding.0] = Some(actual);
                 #[cfg(test)]
@@ -4403,27 +4457,45 @@ fn check_body(
                 end,
                 body,
             } => {
-                let expected = expressions[start.0].expect("typed range bound");
-                if !matches!(expected, ValueTy::Scalar(ty) if ty.integer_bits().is_some()) {
-                    return Err(diagnostic(
-                        "E0300",
-                        "type",
-                        "range bounds require matching integer types",
-                        Some(function.expressions[start.0].span),
-                    ));
-                }
-                for root in [start, end] {
-                    let actual = expressions[root.0].expect("typed range bound");
-                    if actual != expected {
-                        return Err(mismatch(
-                            program,
-                            expected,
-                            actual,
-                            function.expressions[root.0].span,
+                let item = if let Some(start) = start {
+                    let expected = expressions[start.0].expect("typed range bound");
+                    if !matches!(expected, ValueTy::Scalar(ty) if ty.integer_bits().is_some()) {
+                        return Err(diagnostic(
+                            "E0300",
+                            "type",
+                            "range bounds require matching integer types",
+                            Some(function.expressions[start.0].span),
                         ));
                     }
-                }
-                bindings[binding.0] = Some(ParameterTy::Value(expected));
+                    for root in [start, end] {
+                        let actual = expressions[root.0].expect("typed range bound");
+                        if actual != expected {
+                            return Err(mismatch(
+                                program,
+                                expected,
+                                actual,
+                                function.expressions[root.0].span,
+                            ));
+                        }
+                    }
+                    expected
+                } else {
+                    let expr = &function.expressions[end.0];
+                    let ExprKind::ArrayLength { base, base_span } = expr.kind else {
+                        return Err(error("E0500", "invalid collection length", expr.span));
+                    };
+                    program
+                        .work()
+                        .debit(1, base_span, "collection element type")?;
+                    if let Some(projection) = &projections[end.0] {
+                        let field = projection.field;
+                        let ty = program.records()[field.record.0].fields[field.index].ty;
+                        projected_element(ty, false, base_span)?.expect("indexed collection")
+                    } else {
+                        array_access(function, base, base_span, &bindings)?.1
+                    }
+                };
+                bindings[binding.0] = Some(ParameterTy::Value(item));
                 assert_eq!(
                     loop_id.0, body.0,
                     "resolved range loop ID is its unique body block"
