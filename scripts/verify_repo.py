@@ -281,6 +281,11 @@ TYPED_MANIFEST_PROJECTS = {
         "examples/typed-random/src/main.ox",
         "examples/typed-random/tests/stream.ox",
     ),
+    "packages/text_map": ("packages/text_map/src/lib.ox",),
+    "examples/typed-text-map": (
+        "examples/typed-text-map/src/main.ox",
+        "examples/typed-text-map/tests/map.ox",
+    ),
     "packages/utf8_stream": ("packages/utf8_stream/src/lib.ox",),
     "examples/typed-utf8-stream": (
         "examples/typed-utf8-stream/src/main.ox",
@@ -309,6 +314,7 @@ TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
     "packages/file_io",
     "packages/core_types",
     "packages/int_map",
+    "packages/text_map",
     "packages/json",
     "packages/random",
     "packages/utf8_stream",
@@ -318,7 +324,7 @@ TYPED_TESTED_MANIFEST_PROJECTS = ("apps/byte-count", "apps/frame-filter", "examp
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/copy-records", "examples/copy-record-vectors")
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/owned-record-vectors",)
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-owned-text", "examples/typed-option-result")
-TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-int-map", "examples/typed-json")
+TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-int-map", "examples/typed-text-map", "examples/typed-json")
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-random", "examples/typed-utf8-stream", "examples/typed-logging")
 # Effectful roots are checked here, but run only by dedicated verifiers that
 # supply their input explicitly. Shared modules count only once below.
