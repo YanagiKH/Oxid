@@ -12,7 +12,7 @@ use crate::frontend::{
     lexer::{Kind, Token},
     parser::{
         editor_query::{
-            members::{Fields, PathNames, Reader, TypePath},
+            members::{Fields, PathNames, Reader, RecordType, TypePath, TypeSite},
             EditorFile,
         },
         MAX_BLOCK_NESTING,
@@ -61,9 +61,31 @@ struct CursorRoles<'a> {
     constructor_close: Option<Token>,
     bound: bool,
     same_name: bool,
-    path: Option<TypePath>,
-    annotation: Option<TypePath>,
-    declared: Option<TypePath>,
+    path: Option<RecordType>,
+    annotation: Option<RecordType>,
+    declared: Option<RecordType>,
+    site: TypeSite,
+    parameter_prefix: Reader<'a>,
+    parameter_start: usize,
+    parameter_name: Token,
+    earlier_name: Token,
+    parameter_index: usize,
+    argument_reader: Reader<'a>,
+    argument_left: Reader<'a>,
+    argument_right: Reader<'a>,
+    argument_start: usize,
+    argument_end: usize,
+    first_argument: usize,
+    arity: usize,
+    argument_index: usize,
+    argument: Token,
+    left: Token,
+    right: Token,
+    bound_name: Token,
+    applied: bool,
+    record_return: Answer<Option<RecordType>>,
+    parameters_result: Answer<bool>,
+    arguments_result: Answer<bool>,
     constructor: Option<Span>,
     type_return: Answer<Option<TypePath>>,
     query_return: Answer<Option<MemberQuery>>,
@@ -290,6 +312,7 @@ pub(super) mod tests {
         {
             assert_eq!(size_of::<Reader<'_>>(), 3 * 8 + 2 * 8);
             assert_eq!(size_of::<TypePath>(), 8 + 8 + 24);
+            assert_eq!(size_of::<RecordType>(), 40 + 2 * 8);
             assert_eq!(size_of::<FieldName>(), 32); // Span24, bool1, padding7.
             assert_eq!(size_of::<Record<'_, '_>>(), 2 * 8);
             assert_eq!(size_of::<Identity>(), 32);
@@ -304,7 +327,13 @@ pub(super) mod tests {
             replacement: Span, receiver: Token, local_name: Token, query_token: Token,
             first_type: Token, last_type: Token, type_colon: Token, type_second_colon: Token, type_name: Token,
             type_count: usize, constructor_open: Token, constructor_close: Option<Token>,
-            bound: bool, same_name: bool, path: Option<TypePath>, annotation: Option<TypePath>, declared: Option<TypePath>,
+            bound: bool, same_name: bool, path: Option<RecordType>, annotation: Option<RecordType>, declared: Option<RecordType>,
+            site: TypeSite, parameter_prefix: Reader<'_>, parameter_start: usize,
+            parameter_name: Token, earlier_name: Token, parameter_index: usize,
+            argument_reader: Reader<'_>, argument_left: Reader<'_>, argument_right: Reader<'_>,
+            argument_start: usize, argument_end: usize, first_argument: usize, arity: usize,
+            argument_index: usize, argument: Token, left: Token, right: Token, bound_name: Token,
+            applied: bool, record_return: Answer<Option<RecordType>>, parameters_result: Answer<bool>, arguments_result: Answer<bool>,
             constructor: Option<Span>, type_return: Answer<Option<TypePath>>, query_return: Answer<Option<MemberQuery>>,
             query_selected: Option<MemberQuery>, query_caller: MemberQuery,
             peek_return: Answer<Option<Token>>, next_return: Answer<Option<Token>>, previous_return: Answer<Option<Token>>,
