@@ -37,6 +37,19 @@ struct Value {
     length: usize,
 }
 impl Value {
+    fn opened(result: byte_buffer::OpenValue) -> Self {
+        match result {
+            byte_buffer::OpenValue::Opened(file) => Value {
+                tag: 0,
+                payload: file.encoding(),
+                offset: 8,
+                length: 16,
+            },
+            byte_buffer::OpenValue::Error(code) => Value::status(1, Some(code), 8),
+            byte_buffer::OpenValue::MemoryLimit => Value::status(2, None, 0),
+            byte_buffer::OpenValue::AllocationFailed => Value::status(3, None, 0),
+        }
+    }
     fn status(tag: u32, payload: Option<i32>, offset: usize) -> Self {
         let mut bytes = [0; 16];
         if let Some(value) = payload {
@@ -170,7 +183,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             return Err(bad("file caller result extent", span));
         }
         let loans = self.plan.function(parent.id).borrowed_loans(resume.call);
-        if loans.is_empty() || loans.len() > 2 {
+        if loans.is_empty() != (operation == Function::ListenLoopback) || loans.len() > 2 {
             return Err(bad("file loan inventory", span));
         }
         let mut releases = [None; 2];
@@ -466,17 +479,34 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     }
                 }
                 .map_err(|failure| heap_failure(failure, span))?;
-                match result {
-                    byte_buffer::OpenValue::Opened(file) => Value {
-                        tag: 0,
-                        payload: file.encoding(),
-                        offset: 8,
-                        length: 16,
-                    },
-                    byte_buffer::OpenValue::Error(code) => Value::status(1, Some(code), 8),
-                    byte_buffer::OpenValue::MemoryLimit => Value::status(2, None, 0),
-                    byte_buffer::OpenValue::AllocationFailed => Value::status(3, None, 0),
-                }
+                Value::opened(result)
+            }
+            Function::ListenLoopback => {
+                let Some(Scalar::I32(port)) = self
+                    .read(
+                        frame,
+                        Operand {
+                            local: LocalId(0),
+                            span,
+                        },
+                    )?
+                    .narrow()
+                else {
+                    return Err(bad("loopback port type", span));
+                };
+                Value::opened(
+                    self.heap
+                        .listen_loopback(port)
+                        .map_err(|failure| heap_failure(failure, span))?,
+                )
+            }
+            Function::TryAccept => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                Value::opened(
+                    self.heap
+                        .try_accept(&file)
+                        .map_err(|failure| heap_failure(failure, span))?,
+                )
             }
             Function::FileReadSome | Function::TryReadSome | Function::FileWriteSome => {
                 let (_, file) = self.file_parameter(frame, span)?;

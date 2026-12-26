@@ -9,12 +9,15 @@
 #endif
 #define OXID_BYTEBUF_HEADER UINT64_C(32)
 #define OXID_ASYNC_FILE_NODE (UINT32_MAX - UINT32_C(3))
+#define OXID_TCP_NODE (UINT32_MAX - UINT32_C(4))
+#define OXID_TCP_STORAGE 16
 #define OXID_READ_AHEAD_BYTES 16384
 #define OXID_READER_SIZE (OXID_READ_AHEAD_BYTES + 256)
 #define OXID_MAX_READERS 8
-#define OXID_FILE_CLASS(capacity) ((capacity) == UINT32_MAX || (capacity) == OXID_ASYNC_FILE_NODE)
+#define OXID_FILE_CLASS(capacity) ((capacity) == UINT32_MAX || (capacity) == OXID_ASYNC_FILE_NODE || (capacity) == OXID_TCP_NODE)
 static inline uint64_t oxid_payload_size(uint32_t capacity) {
     if (capacity == UINT32_MAX) return 0;
+    if (capacity == OXID_TCP_NODE) return OXID_TCP_STORAGE;
     if (capacity == OXID_ASYNC_FILE_NODE) return OXID_READER_SIZE;
     return capacity;
 }

@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "file_read_ahead.rs"]
 mod ahead;
+#[path = "tcp.rs"]
+mod tcp;
 use ahead::Worker;
 use std::sync::Arc;
 
@@ -33,6 +35,8 @@ pub(super) const fn supported_host() -> bool {
 }
 
 pub(super) const FILE_NODE: u32 = u32::MAX;
+pub(super) const TCP_NODE: u32 = u32::MAX - 4;
+pub(super) const TCP_CONTROL: u32 = 16;
 pub(super) const ASYNC_NODE: u32 = u32::MAX - 3;
 pub(super) const ASYNC_CONTROL: u32 = ahead::CONTROL;
 pub(super) const ASYNC_CHARGE: u64 = ALLOCATION_CHARGE + ASYNC_CONTROL as u64 + ahead::BYTES as u64;
@@ -215,7 +219,7 @@ impl Heap {
             // SAFETY: Only this execution links and releases these live nodes.
             let header = unsafe { node.as_ref() };
             if header.identity == value.identity {
-                return if matches!(header.capacity, FILE_NODE | ASYNC_NODE)
+                return if matches!(header.capacity, FILE_NODE | ASYNC_NODE | TCP_NODE)
                     && header.initialized <= i32::MAX as u32
                 {
                     Ok(Some(node))
@@ -254,6 +258,64 @@ impl Heap {
         self.file_open_mode(path, mode, fuel)
     }
 
+    fn reserve_file_node(
+        &mut self,
+        class: u32,
+        control: u32,
+        charge: u64,
+    ) -> Result<std::result::Result<NonNull<Header>, OpenValue>> {
+        if self
+            .ledger
+            .live_bytes
+            .checked_add(charge)
+            .is_none_or(|n| n > self.limit)
+        {
+            return Ok(Err(OpenValue::MemoryLimit));
+        }
+        if self.next_identity == u64::MAX {
+            return Err(Failure::IdentityExhausted);
+        }
+        if self.fail(Boundary::Allocate) {
+            return Ok(Err(OpenValue::AllocationFailed));
+        }
+        // SAFETY: The header and optional resource slot have a checked layout.
+        let Some(node) =
+            NonNull::new(unsafe { alloc(allocation_layout(control)).cast::<Header>() })
+        else {
+            return Ok(Err(OpenValue::AllocationFailed));
+        };
+        let identity = self.next_identity;
+        // Register the pending allocation before any subsequent failure;
+        // its closed marker makes fatal cleanup safe before open succeeds.
+        // SAFETY: The fresh header and the exclusively held list are writable.
+        unsafe {
+            ptr::write(
+                node.as_ptr(),
+                Header {
+                    next: self.head,
+                    previous: ptr::null_mut(),
+                    identity,
+                    capacity: class,
+                    initialized: u32::MAX,
+                },
+            );
+            if !self.head.is_null() {
+                (*self.head).previous = node.as_ptr();
+            }
+        }
+        self.head = node.as_ptr();
+        self.next_identity += 1;
+        self.ledger.live_bytes += charge;
+        self.ledger.live_allocations += 1;
+        self.ledger.allocations += 1;
+        self.ledger.peak_bytes = self.ledger.peak_bytes.max(self.ledger.live_bytes);
+        // Test refusals must happen before open(O_TRUNC) can alter a file.
+        if self.fail(Boundary::Initialize) || self.fail(Boundary::Commit) {
+            self.unlink(node);
+            return Ok(Err(OpenValue::AllocationFailed));
+        }
+        Ok(Ok(node))
+    }
     fn readers_full(&self) -> bool {
         let mut count = 0;
         let mut cursor = self.head;
@@ -367,56 +429,12 @@ impl Heap {
             } else {
                 (FILE_NODE, 0, ALLOCATION_CHARGE)
             };
-            if self
-                .ledger
-                .live_bytes
-                .checked_add(charge)
-                .is_none_or(|n| n > self.limit)
-            {
-                return Ok(OpenValue::MemoryLimit);
-            }
-            if self.next_identity == u64::MAX {
-                return Err(Failure::IdentityExhausted);
-            }
-            if self.fail(Boundary::Allocate) {
-                return Ok(OpenValue::AllocationFailed);
-            }
-            // SAFETY: The header and optional worker slot have a checked layout.
-            let Some(node) =
-                NonNull::new(unsafe { alloc(allocation_layout(control)).cast::<Header>() })
-            else {
-                return Ok(OpenValue::AllocationFailed);
+            let node = match self.reserve_file_node(class, control, charge)? {
+                Ok(node) => node,
+                Err(value) => return Ok(value),
             };
-            let identity = self.next_identity;
-            // Register the pending allocation before any subsequent failure;
-            // its closed marker makes fatal cleanup safe before open succeeds.
-            // SAFETY: The fresh header and the exclusively held list are writable.
-            unsafe {
-                ptr::write(
-                    node.as_ptr(),
-                    Header {
-                        next: self.head,
-                        previous: ptr::null_mut(),
-                        identity,
-                        capacity: class,
-                        initialized: u32::MAX,
-                    },
-                );
-                if !self.head.is_null() {
-                    (*self.head).previous = node.as_ptr();
-                }
-            }
-            self.head = node.as_ptr();
-            self.next_identity += 1;
-            self.ledger.live_bytes += charge;
-            self.ledger.live_allocations += 1;
-            self.ledger.allocations += 1;
-            self.ledger.peak_bytes = self.ledger.peak_bytes.max(self.ledger.live_bytes);
-            // Test refusals must happen before open(O_TRUNC) can alter a file.
-            if self.fail(Boundary::Initialize) || self.fail(Boundary::Commit) {
-                self.unlink(node);
-                return Ok(OpenValue::AllocationFailed);
-            }
+            // SAFETY: reserve_file_node registered this allocation.
+            let identity = unsafe { node.as_ref().identity };
             #[cfg(not(all(
                 target_os = "windows",
                 target_env = "msvc",
@@ -528,16 +546,20 @@ impl Heap {
         };
         // SAFETY: A live asynchronous node has a fully initialized Worker.
         let header = unsafe { node.as_ref() };
-        if header.capacity == ASYNC_NODE {
-            let worker = unsafe { &*node.as_ptr().add(1).cast::<Worker>() };
-            Ok(FileAccess {
-                fd: None,
-                reader: Some(Arc::clone(&worker.reader)),
-                poll: false,
-            })
-        } else {
-            Ok(FileAccess::ordinary(Some(header.initialized as i32)))
-        }
+        let kind = match header.capacity {
+            ASYNC_NODE => {
+                // SAFETY: A registered asynchronous file owns one initialized worker.
+                let worker = unsafe { &*node.as_ptr().add(1).cast::<Worker>() };
+                FileKind::Buffered(Arc::clone(&worker.reader))
+            }
+            TCP_NODE => {
+                // SAFETY: A registered socket owns one initialized endpoint.
+                let endpoint = unsafe { &*node.as_ptr().add(1).cast::<tcp::Endpoint>() };
+                endpoint.access()
+            }
+            _ => FileKind::Ordinary(Some(header.initialized as i32)),
+        };
+        Ok(FileAccess { kind, poll: false })
     }
     pub(in crate::frontend::oir::owned) fn file_sync(
         &self,
@@ -709,6 +731,12 @@ pub(super) unsafe fn close_node(node: NonNull<Header>) -> std::result::Result<()
     if header.initialized == u32::MAX {
         return Ok(());
     }
+    if header.capacity == TCP_NODE {
+        // SAFETY: The live node owns one initialized endpoint. It is dropped
+        // once here and the caller prevents another close before unlinking.
+        unsafe { ptr::drop_in_place(node.as_ptr().add(1).cast::<tcp::Endpoint>()) };
+        return Ok(());
+    }
     if header.capacity == ASYNC_NODE {
         // SAFETY: A live asynchronous node owns one initialized worker.
         // Move it out exactly once before closing or reusing the descriptor.
@@ -762,17 +790,22 @@ fn close_fd(fd: i32) -> std::result::Result<(), i32> {
     }
 }
 
+enum FileKind {
+    Ordinary(Option<i32>),
+    Buffered(Arc<ahead::Reader>),
+    Listening(tcp::Handle),
+    Stream(tcp::Handle),
+}
+
 /// A short-lived capability validated before the byte loan becomes active.
 pub(in crate::frontend::oir::owned) struct FileAccess {
-    fd: Option<i32>,
-    reader: Option<Arc<ahead::Reader>>,
+    kind: FileKind,
     poll: bool,
 }
 impl FileAccess {
     fn ordinary(fd: Option<i32>) -> Self {
         Self {
-            fd,
-            reader: None,
+            kind: FileKind::Ordinary(fd),
             poll: false,
         }
     }
@@ -781,10 +814,11 @@ impl FileAccess {
         self,
         milliseconds: i32,
     ) -> std::result::Result<(), i32> {
-        let Some(reader) = self.reader else {
-            return Err(if self.fd.is_some() { 22 } else { 9 });
-        };
-        reader.wait(milliseconds)
+        match self.kind {
+            FileKind::Buffered(reader) => reader.wait(milliseconds),
+            FileKind::Listening(socket) | FileKind::Stream(socket) => socket.wait(milliseconds),
+            FileKind::Ordinary(fd) => Err(if fd.is_some() { 22 } else { 9 }),
+        }
     }
 
     pub(in crate::frontend::oir::owned) fn polling(mut self, enabled: bool) -> Self {
@@ -797,11 +831,13 @@ impl FileAccess {
         bytes: &mut [u8],
         fuel: &mut usize,
     ) -> Result<std::result::Result<usize, i32>> {
-        let fd = self.fd;
         *fuel = fuel.checked_sub(bytes.len()).ok_or(Failure::Fuel)?;
-        if let Some(reader) = self.reader {
-            return Ok(reader.read(bytes, self.poll));
-        }
+        let fd = match self.kind {
+            FileKind::Buffered(reader) => return Ok(reader.read(bytes, self.poll)),
+            FileKind::Listening(_) => return Ok(Err(22)),
+            FileKind::Stream(socket) => return Ok(socket.read(bytes)),
+            FileKind::Ordinary(fd) => fd,
+        };
         if self.poll && fd.is_some() {
             return Ok(Err(22));
         }
@@ -861,8 +897,13 @@ impl FileAccess {
         bytes: &[u8],
         fuel: &mut usize,
     ) -> Result<std::result::Result<usize, i32>> {
-        let fd = self.fd;
         *fuel = fuel.checked_sub(bytes.len()).ok_or(Failure::Fuel)?;
+        let fd = match self.kind {
+            FileKind::Buffered(_) => return Ok(Err(9)),
+            FileKind::Listening(_) => return Ok(Err(22)),
+            FileKind::Stream(socket) => return Ok(socket.write(bytes)),
+            FileKind::Ordinary(fd) => fd,
+        };
         let Some(fd) = fd else {
             return Ok(Err(9));
         };

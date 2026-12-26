@@ -4767,6 +4767,10 @@ fn execute_plan_policy<V: StoredValue, W: PlanWitness>(
                     crate::program_environment::control_bytes()
                 } else {
                     0
+                } + if plan.has_tcp() {
+                    byte_buffer::tcp_control_bytes()
+                } else {
+                    0
                 } + if plan.has_regular_file_open() {
                     byte_buffer::file_regular_control_bytes()
                 } else {
@@ -5008,6 +5012,10 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
                     0
                 } + if plan.has_environment_read() {
                     crate::program_environment::control_bytes()
+                } else {
+                    0
+                } + if plan.has_tcp() {
+                    byte_buffer::tcp_control_bytes()
                 } else {
                     0
                 } + if plan.has_regular_file_open() {

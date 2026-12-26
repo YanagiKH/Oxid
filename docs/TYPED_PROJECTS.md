@@ -463,6 +463,58 @@ of the buffer and a new deadline. `TimedRead::Error(error)` includes
 [file worker](../apps/file-worker/README.md#limit-time-spent-reading-each-file)
 for a command-line example.
 
+## Accept local TCP connections
+
+Use `std::net::listen_loopback(port)` to listen on `127.0.0.1`. Choose a
+free port between 1 and 65535. Only programs on the same machine can
+connect. Other local users can connect too, so authenticate clients before
+sharing private data.
+
+This program waits up to five seconds for a connection on port 7878.
+It returns 0 after accepting one client, 1 on timeout, or 2 on failure.
+
+```oxid
+use std::net::listen_loopback;
+use std::net::try_accept;
+use std::fs::OpenResult;
+use std::fs::FileStatus;
+use std::fs::wait_readable;
+
+fn main() -> i32 {
+    let bound = listen_loopback(7878);
+    match bound {
+        OpenResult::Opened(handle) => {
+            let mut listener = handle;
+            let ready = wait_readable(&mut listener, 5000);
+            match ready {
+                FileStatus::Error(code) => {
+                    if code == 11 { return 1; }
+                    return 2;
+                },
+                FileStatus::Ok => {},
+            }
+            let incoming = try_accept(&mut listener);
+            match incoming {
+                OpenResult::Opened(client) => { return 0; },
+                OpenResult::Error(code) => { return 2; },
+                OpenResult::MemoryLimit => { return 2; },
+                OpenResult::AllocationFailed => { return 2; },
+            }
+        },
+        OpenResult::Error(code) => { return 2; },
+        OpenResult::MemoryLimit => { return 2; },
+        OpenResult::AllocationFailed => { return 2; },
+    }
+}
+```
+
+Use `std::fs::read_some` and `std::fs::write_some` on an accepted client.
+Both return immediately. Keep any unsent bytes after a short write.
+Error 11 means the operation would block. Handle another client or try
+again later. Use `wait_readable` on a client to wait for data or EOF.
+Closing the listener leaves accepted clients connected. TCP sends plain
+bytes. See the [socket rules](../spec/typed-preview.md#loopback-tcp).
+
 ## Build profiles
 
 ```sh
