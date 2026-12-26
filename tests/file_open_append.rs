@@ -931,3 +931,186 @@ fn background_sqlite_preserves_inputs_and_allows_reuse_after_cancellation() {
         );
     }
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const CHILDREN: &str = r#"
+use std::fs::File;
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::fs::open_read;
+use std::fs::close;
+use std::io::ReadSomeStatus;
+use std::process::spawn;
+use std::process::terminate;
+use std::process::try_wait;
+use std::time::sleep_millis;
+
+fn status(child: &mut File) -> i32 {
+    let result = try_wait(&mut *child);
+    match result {
+        ReadSomeStatus::Data(code) => { return code; },
+        ReadSomeStatus::Eof => { return -1; },
+        ReadSomeStatus::Error(code) => { return 0 - code; },
+    }
+}
+fn wait(child: &mut File) -> i32 {
+    for attempt in 0..5000 {
+        let code = status(&mut *child);
+        if code != -11 { return code; }
+        sleep_millis(1);
+    }
+    return -100;
+}
+fn invalid(bytes: &[u8]) -> i32 {
+    let result = spawn(&*bytes);
+    match result {
+        OpenResult::Opened(handle) => { return -1; },
+        OpenResult::Error(code) => { return code; },
+        OpenResult::MemoryLimit => { return -2; },
+        OpenResult::AllocationFailed => { return -3; },
+    }
+}
+fn check(initial: File) -> i32 {
+    let mut child = initial;
+    if wait(&mut child) != 42 { return 1; }
+    if status(&mut child) != 42 { return 2; }
+    let done = terminate(&mut child);
+    match done {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 3; },
+    }
+    let closed = close(&mut child);
+    match closed {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 4; },
+    }
+    if status(&mut child) != -9 { return 5; }
+    return 0;
+}
+fn stop(initial: File) -> i32 {
+    let mut child = initial;
+    if status(&mut child) != -11 { return 6; }
+    let signal = terminate(&mut child);
+    match signal {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 7; },
+    }
+    if wait(&mut child) != 143 { return 8; }
+    return 0;
+}
+fn drop_running(initial: File) -> i32 {
+    let mut child = initial;
+    let marker = b"started";
+    for attempt in 0..5000 {
+        let ready = open_read(&marker);
+        match ready {
+            OpenResult::Opened(handle) => {
+                let mut ordinary = handle;
+                if status(&mut ordinary) != -22 { return 9; }
+                if status(&mut child) != -11 { return 10; }
+                return 0;
+            },
+            OpenResult::Error(code) => { sleep_millis(1); },
+            OpenResult::MemoryLimit => { return 11; },
+            OpenResult::AllocationFailed => { return 12; },
+        }
+    }
+    return 13;
+}
+fn main() -> i32 {
+    let relative = b"true";
+    if invalid(&relative) != 22 { return 14; }
+    let missing = b"/no/such/oxid/executable";
+    if invalid(&missing) != 2 { return 15; }
+    let args = b"/bin/sh\0arguments.sh\0a b\0$HOME;*\0";
+    let launched = spawn(&args);
+    match launched {
+        OpenResult::Opened(handle) => {
+            let result = check(handle);
+            if result != 0 { return result; }
+        },
+        OpenResult::Error(code) => { return code; },
+        OpenResult::MemoryLimit => { return 16; },
+        OpenResult::AllocationFailed => { return 17; },
+    }
+    let delay = b"/bin/sleep\030";
+    let sleeping = spawn(&delay);
+    match sleeping {
+        OpenResult::Opened(handle) => {
+            let result = stop(handle);
+            if result != 0 { return result; }
+        },
+        OpenResult::Error(code) => { return code; },
+        OpenResult::MemoryLimit => { return 18; },
+        OpenResult::AllocationFailed => { return 19; },
+    }
+    let script = b"/bin/sh\0background.sh";
+    let background = spawn(&script);
+    match background {
+        OpenResult::Opened(handle) => { return drop_running(handle); },
+        OpenResult::Error(code) => { return code; },
+        OpenResult::MemoryLimit => { return 20; },
+        OpenResult::AllocationFailed => { return 21; },
+    }
+}
+"#;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn exercise_children(root: &Path, command: &mut Command) {
+    fs::write(
+        root.join("arguments.sh"),
+        r#"test "$#" -eq 3 && test "$1" = 'a b' && test "$2" = '$HOME;*' && test -z "$3" && exit 42
+exit 20
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("background.sh"),
+        "echo $$ > pid && : > started\nexec /bin/sleep 30\n",
+    )
+    .unwrap();
+    let result = command.current_dir(root).output().unwrap();
+    assert!(
+        result.status.success() && result.stderr.is_empty(),
+        "{result:?}"
+    );
+    let pid = fs::read_to_string(root.join("pid"))
+        .unwrap()
+        .trim()
+        .parse::<u32>()
+        .unwrap();
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "unreaped child {pid}"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn interpreted_child_lifecycle() {
+    let project = Directory::with_entry(CHILDREN, "process");
+    exercise_children(&project.0, &mut project.compiler(&["run"]));
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires glibc 2.34+ and LLVM 19.1.7"]
+fn standalone_child_lifecycle() {
+    for profile in ["dev", "release"] {
+        let project = Directory::with_entry(CHILDREN, "process");
+        let built = project
+            .compiler(&["build", "--profile", profile])
+            .env(
+                "OXID_LLVM_BIN",
+                std::env::var_os("OXID_TEST_LLVM_BIN").unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let deployment = Directory::new();
+        let executable = deployment.0.join("app");
+        fs::copy(project.0.join(".oxid/bin/append"), &executable).unwrap();
+        drop(project);
+        exercise_children(&deployment.0, Command::new(executable).env_clear());
+    }
+}

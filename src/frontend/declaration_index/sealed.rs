@@ -254,6 +254,25 @@ fn current_builtin_endpoint(
     }
     experimental_endpoint(sources, segments, work, at)
 }
+// Child functions share File's move and drop semantics. Both import
+// resolution and canonical source spans must use that same inventory.
+fn uses_process_inventory(
+    sources: SourceOwner<'_>,
+    segments: &[Span],
+) -> Result<bool, Box<Diagnostic>> {
+    if sources.text(segments[0])? != "std" {
+        return Ok(false);
+    }
+    Ok(match sources.text(segments[1])? {
+        "process" => !matches!(
+            sources.text(segments[2])?,
+            "spawn" | "try_wait" | "terminate"
+        ),
+        "time" | "random" => true,
+        _ => false,
+    })
+}
+
 fn experimental_endpoint(
     sources: SourceOwner<'_>,
     segments: &[Span],
@@ -261,9 +280,7 @@ fn experimental_endpoint(
     at: Span,
 ) -> Result<BuiltinItem, Box<Diagnostic>> {
     if segments.len() == 3 {
-        if sources.text(segments[0])? == "std"
-            && matches!(sources.text(segments[1])?, "process" | "time" | "random")
-        {
+        if uses_process_inventory(sources, segments)? {
             return process_endpoint(sources, segments, work, at).map(BuiltinItem::Process);
         }
         let mut alias = true;
@@ -2259,11 +2276,7 @@ impl<'s> DeclarationIndex<'s> {
             let segments = view.segments();
             if view.root() == ast::PathRoot::Std
                 && segments.len() == 3
-                && self.tables.sources.text(segments[0])? == "std"
-                && matches!(
-                    self.tables.sources.text(segments[1])?,
-                    "process" | "time" | "random"
-                )
+                && uses_process_inventory(self.tables.sources, segments)?
             {
                 let selected = process_endpoint(self.tables.sources, segments, work, view.span())?;
                 if !self.builtin_set().process().contains(selected) {

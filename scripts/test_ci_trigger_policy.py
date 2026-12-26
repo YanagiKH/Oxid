@@ -110,7 +110,7 @@ GENERIC_OWNED_VECTOR_REPLAY = 'scripts/verify_generic_owned_vector_compatibility
 GENERIC_OWNED_VECTOR_PARENT = '698043182916dda7276c363e20a98dfbb5b22ed3'
 WINDOWS_LOCAL_PACKAGE_REPLAY = 'scripts/verify_windows_local_package_compatibility.py'
 CURRENT_TYPED_POLICY = ('scripts/verify_current_typed_compatibility.py',
-    (12150, '5ead26bee9660ac3f68a2842c51b10e9945b757790d68d2fe6189c02353fd89e'))
+    (12150, '913914206665a8b54d674731adc8d32ffaec7f8171bd77a1a207601ec0292a55'))
 WINDOWS_LOCAL_PACKAGE_PARENT = '1ed9a4b9c373b62d115f31ef9abf1b84debd2e3e'
 WINDOWS_LOCAL_PACKAGE_REVIEWED_HEAD = '4ec7cbdee35774e6112421736c7c921f398e5d3b'
 GENERIC_OWNED_VECTOR_POLICY = (GENERIC_OWNED_VECTOR_REPLAY,
@@ -1547,7 +1547,7 @@ NATIVE_EVIDENCE_DIRECTORIES = (
     'current-copy-record-native', 'current-copy-record-vector-native',
     'current-owned-record-vector-native', 'current-owned-text-native',
     'current-utf8-characters-native', 'current-utf8-text-application',
-    'current-native-files', 'current-file-worker', 'current-counter-service', 'current-cpu-training', 'current-optimizer-math',
+    'current-native-files', 'current-file-worker', 'current-retry', 'current-counter-service', 'current-cpu-training', 'current-optimizer-math',
     'current-optimizer-checkpoints', 'current-optimizer-training',
     'current-data-pipeline', 'current-minibatch-training',
     'current-streaming-training', 'current-sequence-training', 'current-seekable-streaming',
@@ -1609,11 +1609,12 @@ class NativeProjectEvidenceTests(unittest.TestCase):
 
     def test_native_checkout_and_complete_explicit_container_evidence_roster(self):
         _, paths = require_native_project_evidence(self.native)
-        self.assertEqual(len(paths), 37)
-        self.assertEqual(len(set(paths)), 37)
+        self.assertEqual(len(paths), 38)
+        self.assertEqual(len(set(paths)), 38)
         added = {
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-scalar-compiler",
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker",
+            "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-retry",
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-counter-service",
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-sequence-training",
         }

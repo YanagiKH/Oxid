@@ -53,6 +53,7 @@ fn main() {
         .file("native/oxid_ffi.c")
         .file("native/experimental_tls.c")
         .file("native/experimental_sqlite.c")
+        .file("native/experimental_child.c")
         .include("native")
         .warnings(false)
         .compile("oxidffi_c");
