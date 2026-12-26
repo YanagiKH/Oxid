@@ -275,7 +275,7 @@ fn unsupported_or_invalid_rust_never_emits_a_partial_module() {
         ),
         ("#[cfg(unix)] fn f() -> i32 { 1 }", "attributes"),
         ("fn f(#[cfg(unix)] x: i32) -> i32 { x }", "attributes"),
-        ("fn f() -> i32 { let mut x = 1; x }", "immutable"),
+        ("fn f(mut x: i32) -> i32 { x }", "immutable"),
         ("fn f() -> i32 { let x = 42; x; }", "semicolon"),
         ("fn f() -> i32 { todo!() }", "scalar"),
         ("fn f() -> i32 { 500u32 }", "literals"),
@@ -410,6 +410,85 @@ fn calls_cannot_escape_the_file_or_bypass_types_and_shadowing() {
 }
 
 #[test]
+fn mutable_locals_and_conditional_returns_work_without_arithmetic() {
+    let project = Functions::new("mutable-bool");
+    let rust = r#"
+    pub fn choose(enabled: bool, active: bool) -> i32 {
+        let mut ready: bool = enabled;
+        if !active { ready = false; } else if !enabled { return 42; }
+        if ready { return 41; }
+        1
+    }"#;
+    let module = project.run(
+        project.convert(rust,&[]),
+        "fn main() -> i32 { if choose(false,true) != 42 { return 0; } return choose(true,true) + choose(true,false); }",
+    );
+    assert!(module.contains("let mut ready: bool = enabled;"));
+}
+
+#[test]
+fn checked_assignments_and_nested_loops_restore_each_block_scope() {
+    let project = Functions::new("loop-transfer");
+    let rust = r#"
+    fn accumulate(limit: i32) -> i32 {
+        let mut total = 0;
+        for i in 0..limit {
+            let mut left = i;
+            while left > 0 {
+                left -= 1;
+                if left == 2 { continue; }
+                if left == 1 { break; }
+                total += 2;
+            }
+        }
+        let mut left = total;
+        left *= 10;
+        left /= 2;
+        left %= 11;
+        left
+    }"#;
+    let unchecked = project.convert(rust, &[]);
+    assert!(!unchecked.status.success() && unchecked.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unchecked.stderr).contains("--checked-arithmetic"));
+    project.run(
+        project.convert(rust, &["--checked-arithmetic"]),
+        "fn main() -> i32 { return accumulate(4) + accumulate(-3) + 32; }",
+    );
+}
+
+#[test]
+fn unsupported_assignment_targets_and_loop_transfers_never_emit_partial_output() {
+    let project = Functions::new("bad-controls");
+    for (statement, expected) in [
+        ("let x = 1; x = 2;", "mutable scalar local"),
+        ("let mut x = 1; let x = 2;", "shadowed"),
+        ("let mut x = 1; for x in 0..2 {}", "shadowed"),
+        ("for i in 0..2 { i = 1; }", "mutable scalar local"),
+        ("for i in 0..=2 {}", "half-open"),
+        ("for i in 1.. {}", "half-open"),
+        ("for i in items {}", "half-open"),
+        ("'outer: while true { break 'outer; }", "labeled loop"),
+        ("while true { break 1; }", "labeled loop"),
+        ("break;", "labeled loop"),
+        ("continue;", "labeled loop"),
+        ("if true { let mut x = 3; } x = 1;", "mutable scalar local"),
+        ("let mut x = 1; x[0] = 4;", "mutable scalar local"),
+        ("let mut x = 1; x = true;", "type checking"),
+        ("let mut x = 1; x <<= 1;", "statement operator"),
+        ("while true { unsafe { call(); } }", "manual review"),
+    ] {
+        let source = format!("fn ok()->i32{{42}} fn bad()->i32{{{statement} 0}}");
+        let result = project.convert(&source, &["--checked-arithmetic"]);
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{statement}"
+        );
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(message.contains(expected), "{statement}: {message}");
+    }
+}
+
+#[test]
 #[ignore = "requires LLVM 19.1.7"]
 fn compare_migrated_calls_with_rust_after_source_removal() {
     // Compile and translate the same tokens. Use Rust's own results as
@@ -433,11 +512,26 @@ fn compare_migrated_calls_with_rust_after_source_removal() {
             if n <= 0 { 0 } else { n + sum(n - 1) }
         }
         fn fallback(n: i32) -> i32 { if n < 0 { -1 } else { 0 } }
+        fn sum_odd(n: i32) -> i32 {
+            if n < 0 { return -1; }
+            let mut result = 0;
+            for i in 0..n {
+                if i % 2 == 0 { continue; }
+                if i > 5 { break; }
+                result += i;
+            }
+            while result > 7 { result -= 3; }
+            result
+        }
     }
     let project = Functions::new("native-calls");
     let output = project.convert(SOURCE, &["--checked-arithmetic"]);
     let mut main = String::from("fn main() -> i32 {\n");
     for n in -4..=8 {
+        let reference = sum_odd(n);
+        main.push_str(&format!(
+            "    if sum_odd({n}) != {reference} {{ return 2; }}\n"
+        ));
         for divisor in [-2, 0, 1, 2, 3] {
             let expected = evaluate(n, divisor);
             main.push_str(&format!(
