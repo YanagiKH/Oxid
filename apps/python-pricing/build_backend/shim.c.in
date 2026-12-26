@@ -11,7 +11,13 @@
 #define OXID_ARITY @ARITY@
 #define OXID_LIBRARY "/_oxid_native/@LIBRARY@"
 
-#if @BATCH@
+#if @OWNED@
+#include <stdlib.h>
+@OWNED_HEADER@
+typedef int32_t (*oxid_call)(const int32_t *, uint64_t, uint64_t, oxid_results_v1 *,
+                             oxid_allocate_v1, oxid_deallocate_v1, void *);
+typedef int32_t (*oxid_release)(oxid_results_v1 *);
+#elif @BATCH@
 typedef int32_t (*oxid_call)(const int32_t *, uint64_t, uint64_t, int32_t *,
                              void (*)(void *, int32_t, uint64_t), void *);
 #else
@@ -22,6 +28,11 @@ typedef uint32_t (*oxid_version)(void);
 typedef struct {
     void *handle;
     oxid_call call;
+#if @OWNED@
+    oxid_release release;
+    PyObject *library;
+    PyObject *buffer_type;
+#endif
 } oxid_state;
 
 _Static_assert(sizeof(void *) == 8, "qualified Linux64 host required");
@@ -95,6 +106,69 @@ static void oxid_error(int32_t status) {
 }
 
 #if @BATCH@
+#if @OWNED@
+/* Each view pins the dlopen handle without keeping a reference to its module.
+   Closing a module cannot invalidate a surviving slice or another import. */
+typedef struct {
+    PyObject_HEAD
+    PyObject *library;
+    oxid_release release;
+    oxid_results_v1 owner;
+    Py_ssize_t length;
+    Py_ssize_t stride;
+} oxid_buffer;
+
+static void oxid_unload(PyObject *capsule) {
+    void *handle = PyCapsule_GetPointer(capsule, "oxid.library");
+    if (handle != NULL) dlclose(handle);
+}
+
+static void oxid_drop_buffer(PyObject *obj) {
+    oxid_buffer *buffer = (oxid_buffer *)obj;
+    PyTypeObject *type = Py_TYPE(obj);
+    if (buffer->release != NULL) buffer->release(&buffer->owner);
+    Py_XDECREF(buffer->library);
+    ((freefunc)PyType_GetSlot(type, Py_tp_free))(obj);
+    Py_DECREF(type);
+}
+
+static int oxid_get_buffer(PyObject *obj, Py_buffer *view, int flags) {
+    static const int32_t empty = 0;
+    oxid_buffer *buffer = (oxid_buffer *)obj;
+    const int32_t *data = buffer->length ? buffer->owner.data : &empty;
+    if (PyBuffer_FillInfo(view, obj, (void *)data, buffer->length * buffer->stride,
+                          1, flags) < 0) return -1;
+    if (flags & (PyBUF_FORMAT | PyBUF_ND)) view->itemsize = buffer->stride;
+    if (flags & PyBUF_FORMAT) view->format = "i";
+    if (flags & PyBUF_ND) view->shape = &buffer->length;
+    if ((flags & PyBUF_STRIDES) == PyBUF_STRIDES) view->strides = &buffer->stride;
+    return 0;
+}
+
+static PyType_Slot oxid_buffer_slots[] = {
+    {Py_tp_dealloc, (void *)oxid_drop_buffer},
+    {Py_bf_getbuffer, (void *)oxid_get_buffer},
+    {0, NULL}
+};
+
+static PyType_Spec oxid_buffer_spec = {
+    "@MODULE@._native.ResultBuffer", sizeof(oxid_buffer), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    oxid_buffer_slots
+};
+
+/* The callbacks execute without the GIL. No Python API is used here. */
+static void *oxid_reserve(void *context, uint64_t rows) {
+    (void)context;
+    return rows <= 65536 ? malloc(rows * sizeof(int32_t)) : NULL;
+}
+
+static void oxid_discard(void *context, void *ptr, uint64_t rows) {
+    (void)context;
+    (void)rows;
+    free(ptr);
+}
+#else
 typedef struct {
     int calls;
     int32_t code;
@@ -109,14 +183,15 @@ static void oxid_finish(void *context, int32_t code, uint64_t completed) {
     receipt->code = code;
     receipt->completed = completed;
 }
+#endif
 
 static int32_t *oxid_storage(Py_ssize_t rows) {
     if (rows < 0 || rows > 65536) {
         PyErr_SetString(PyExc_ValueError, "split the batch into at most 65536 rows per call");
         return NULL;
     }
-    /* Arity <= 64. Include space for output and avoid a zero-byte allocation. */
-    size_t words = (size_t)rows * (OXID_ARITY + 1) + 1;
+    /* Owned batches allocate their outputs separately. */
+    size_t words = (size_t)rows * (OXID_ARITY + 1 - @OWNED@) + 1;
     int32_t *values = PyMem_Malloc(words * sizeof(int32_t));
     if (values == NULL) PyErr_NoMemory();
     return values;
@@ -124,9 +199,10 @@ static int32_t *oxid_storage(Py_ssize_t rows) {
 
 /* Take ownership of the private allocation. Never expose Python memory to
    a GIL-free native call, including when the exporter is writable. */
-static PyObject *oxid_compute(PyObject *module, int32_t *values, Py_ssize_t rows, int single) {
+enum oxid_delivery { OXID_LIST, OXID_SINGLE, OXID_VIEW };
+
+static PyObject *oxid_compute(PyObject *module, int32_t *values, Py_ssize_t rows, enum oxid_delivery mode) {
     size_t count = (size_t)rows * OXID_ARITY;
-    int32_t *output = values + count;
     oxid_state *state = (oxid_state *)PyModule_GetState(module);
     if (state == NULL || state->handle == NULL || state->call == NULL) {
         PyMem_Free(values);
@@ -134,19 +210,45 @@ static PyObject *oxid_compute(PyObject *module, int32_t *values, Py_ssize_t rows
         return NULL;
     }
     oxid_call call = state->call;
-    oxid_completion receipt = {0};
     int32_t status;
+    PyObject *result = NULL;
+#if @OWNED@
+    oxid_buffer *buffer = (oxid_buffer *)PyType_GenericAlloc((PyTypeObject *)state->buffer_type, 0);
+    if (buffer == NULL) {
+        PyMem_Free(values);
+        return NULL;
+    }
+    buffer->library = Py_NewRef(state->library);
+    buffer->release = state->release;
+    buffer->length = rows;
+    buffer->stride = sizeof(int32_t);
+    Py_INCREF(module);
+    Py_BEGIN_ALLOW_THREADS
+    status = call(values, count, (uint64_t)rows, &buffer->owner, oxid_reserve, oxid_discard, NULL);
+    Py_END_ALLOW_THREADS
+    const int32_t *output = buffer->owner.data;
+    if (status == 5) {
+        PyErr_NoMemory();
+    } else if (status != 0) {
+        oxid_error(status);
+    } else if (buffer->owner.rows != (uint64_t)rows || (rows > 0 && output == NULL)) {
+        PyErr_SetString(PyExc_SystemError, "Oxid returned an invalid result size");
+    } else if (mode == OXID_VIEW) {
+        result = PyMemoryView_FromObject((PyObject *)buffer);
+#else
+    int32_t *output = values + count;
+    oxid_completion receipt = {0};
     Py_INCREF(module);
     Py_BEGIN_ALLOW_THREADS
     status = call(values, count, (uint64_t)rows, output, oxid_finish, &receipt);
     Py_END_ALLOW_THREADS
-    PyObject *result = NULL;
     if (receipt.calls != 1 || receipt.code != status ||
         receipt.completed > (uint64_t)rows || (status == 0) != (receipt.completed == (uint64_t)rows)) {
         PyErr_SetString(PyExc_SystemError, "Oxid returned an invalid batch completion");
     } else if (status != 0) {
         oxid_error(status);
-    } else if (single) {
+#endif
+    } else if (mode == OXID_SINGLE) {
         result = oxid_value(output[0]);
     } else {
         result = PyList_New(rows);
@@ -161,12 +263,15 @@ static PyObject *oxid_compute(PyObject *module, int32_t *values, Py_ssize_t rows
             }
         }
     }
+#if @OWNED@
+    Py_DECREF((PyObject *)buffer);
+#endif
     PyMem_Free(values);
     Py_DECREF(module);
     return result;
 }
 
-static PyObject *oxid_array(PyObject *module, PyObject *items) {
+static PyObject *oxid_array(PyObject *module, PyObject *items, enum oxid_delivery mode) {
     Py_buffer view;
     if (PyObject_GetBuffer(items, &view, PyBUF_FORMAT | PyBUF_STRIDES) < 0) return NULL;
     int32_t *values = NULL;
@@ -197,37 +302,42 @@ static PyObject *oxid_array(PyObject *module, PyObject *items) {
     }
     PyBuffer_Release(&view);
     if (!values) return NULL;
-    return oxid_compute(module, values, rows, 0);
+    return oxid_compute(module, values, rows, mode);
 }
 
-static PyObject *oxid_many(PyObject *module, PyObject *items, int single) {
+static PyObject *oxid_many(PyObject *module, PyObject *items, enum oxid_delivery mode) {
     Py_ssize_t rows = 1;
-    if (!single) {
+    if (mode != OXID_SINGLE) {
         if (PyList_Check(items)) rows = PyList_Size(items);
         else if (PyTuple_Check(items)) rows = PyTuple_Size(items);
-        else return oxid_array(module, items);
+        else return oxid_array(module, items, mode);
         if (rows < 0) return NULL;
     }
     int32_t *values = oxid_storage(rows);
     if (!values) return NULL;
     for (Py_ssize_t i = 0; i < rows; ++i) {
-        PyObject *row = single ? items : (PyList_Check(items) ?
+        PyObject *row = mode == OXID_SINGLE ? items : (PyList_Check(items) ?
             PyList_GetItem(items, i) : PyTuple_GetItem(items, i));
         if (row == NULL || !oxid_unpack(row, values + (size_t)i * OXID_ARITY)) {
             PyMem_Free(values);
             return NULL;
         }
     }
-    return oxid_compute(module, values, rows, single);
+    return oxid_compute(module, values, rows, mode);
 }
 
 static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
-    return oxid_many(module, arguments, 1);
+    return oxid_many(module, arguments, OXID_SINGLE);
 }
 
 static PyObject *oxid_batch(PyObject *module, PyObject *items) {
-    return oxid_many(module, items, 0);
+    return oxid_many(module, items, OXID_LIST);
 }
+#if @OWNED@
+static PyObject *oxid_view(PyObject *module, PyObject *items) {
+    return oxid_many(module, items, OXID_VIEW);
+}
+#endif
 #else
 static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
     int32_t values[64] = {0};
@@ -260,6 +370,9 @@ static PyMethodDef oxid_methods[] = {
     {"@EXPORT@", oxid_invoke, METH_VARARGS, "Call the compiled Oxid scalar export."},
 #if @BATCH@
     {"@EXPORT@_batch", oxid_batch, METH_O, "Compute results from argument tuples or a 2D int32 buffer."},
+#endif
+#if @OWNED@
+    {"@EXPORT@_view", oxid_view, METH_O, "Return a read-only int32 memoryview over the results."},
 #endif
     {NULL, NULL, 0, NULL}
 };
@@ -333,6 +446,29 @@ static int oxid_exec(PyObject *module) {
     }
     oxid_call call;
     memcpy(&call, &raw_call, sizeof(call));
+#if @OWNED@
+    dlerror();
+    void *raw_release = dlsym(handle, "oxid_library_release_v1");
+    error = dlerror();
+    if (error != NULL || raw_release == NULL) {
+        PyErr_SetString(PyExc_ImportError, "private Oxid library has no result release symbol");
+        dlclose(handle);
+        return -1;
+    }
+    PyObject *library = PyCapsule_New(handle, "oxid.library", oxid_unload);
+    if (library == NULL) {
+        dlclose(handle);
+        return -1;
+    }
+    PyObject *buffer_type = PyType_FromSpec(&oxid_buffer_spec);
+    if (buffer_type == NULL) {
+        Py_DECREF(library);
+        return -1;
+    }
+    memcpy(&state->release, &raw_release, sizeof(state->release));
+    state->library = library;
+    state->buffer_type = buffer_type;
+#endif
     state->call = call;
     state->handle = handle;
     return 0;
@@ -341,10 +477,17 @@ static int oxid_exec(PyObject *module) {
 static void oxid_free(void *module) {
     oxid_state *state = (oxid_state *)PyModule_GetState((PyObject *)module);
     if (state == NULL) return;
+    state->call = NULL;
+#if @OWNED@
+    state->handle = NULL;
+    state->release = NULL;
+    Py_CLEAR(state->buffer_type);
+    Py_CLEAR(state->library);
+#else
     void *handle = state->handle;
     state->handle = NULL;
-    state->call = NULL;
     if (handle != NULL) dlclose(handle);
+#endif
 }
 
 static PyModuleDef_Slot oxid_slots[] = {

@@ -103,6 +103,23 @@ struct VersionSelectionRoles {
 }
 
 #[repr(C)]
+struct CachedVersionRoles {
+    root: PathBuf,
+    parent: PathBuf,
+    identity: String,
+    directory: PathBuf,
+    path: PathBuf,
+    version: Vec<u8>,
+    attributes: io::Result<fs::Metadata>,
+    parts: [u32; 3],
+    result: Result<String, String>,
+}
+
+pub(super) fn cached_version_bytes() -> usize {
+    size_of::<CachedVersionRoles>()
+}
+
+#[repr(C)]
 struct YankUpdateRoles {
     package: PathBuf,
     release: PathBuf,
@@ -337,7 +354,8 @@ fn manifest_capacity_kind(
                 alias.capacity()
                     + dependency.source.capacity()
                     + dependency.name.capacity()
-                    + dependency.version.capacity(),
+                    + dependency.version.capacity()
+                    + dependency.sha256.as_ref().map_or(0, String::capacity),
             )?;
         }
     }
@@ -380,6 +398,7 @@ pub(super) fn replacement_bound(entries: &[(String, Dependency)]) -> Result<usiz
                 + 4096
                 + dependency.name.len() * 2
                 + dependency.version.len() * 2
+                + dependency.sha256.as_ref().map_or(0, String::len) * 2
                 + 256,
         )?;
     }
@@ -459,6 +478,8 @@ mod tests {
             candidate: [u32;3], best: Option<([u32;3], std::ffi::OsString)>, selected: ([u32;3], std::ffi::OsString),
             file_type: io::Result<fs::FileType>, version_name: Option<(&'static str, [u32;3])>,
             yank_check: Result<bool, String>, result: Result<String,String>);
+        layout!(CachedVersionRoles; root: PathBuf, parent: PathBuf, identity: String, directory: PathBuf, path: PathBuf,
+            version: Vec<u8>, attributes: io::Result<fs::Metadata>, parts: [u32;3], result: Result<String,String>);
         layout!(YankUpdateRoles; package: PathBuf, release: PathBuf, record_path: PathBuf, record: Record,
             record_input: Vec<u8>, artifact: PathBuf, directory: PathBuf, marker: PathBuf, marker_status: Result<bool,String>,
             metadata: fs::Metadata, file_options: fs::OpenOptions, file: io::Result<fs::File>,

@@ -826,9 +826,30 @@ fn file_operation<W: PlanWitness>(
         Function::OpenAppend => 6,
         Function::OpenRegularRead => 7,
         Function::CreateNew => 8,
+        Function::TryOpenLocked => 9,
+        Function::OpenAsync => 10,
+        Function::TryReadSome => 11,
+        Function::WaitReadable => 12,
+        Function::ListenLoopback => 13,
+        Function::TryAccept => 14,
+        Function::EnableTls => 15,
+        Function::SqliteOpen => 16,
+        Function::SqliteExecute => 17,
+        Function::SqliteQueryI32 => 18,
+        Function::SqliteStartExecute => 19,
+        Function::SqliteStartQueryI32 => 20,
+        Function::SqlitePoll => 21,
+        Function::SqliteCancel => 22,
+        Function::Spawn => 23,
+        Function::TryWait => 24,
+        Function::Terminate => 25,
+        Function::ConnectIpv4 => 26,
+        Function::PollConnect => 27,
+        Function::ConnectTlsIpv4 => 28,
+        Function::ConnectTlsHost => 29,
         _ => unreachable!("closed file primitive"),
     };
-    let opening = matches!(code, 0 | 1 | 6 | 7 | 8);
+    let opening = matches!(code, 0 | 1 | 6..=10 | 13 | 16 | 23 | 26 | 28 | 29);
     let file = if opening {
         "null".to_owned()
     } else {
@@ -839,7 +860,20 @@ fn file_operation<W: PlanWitness>(
             AccessBase::Parameter(ReferenceParamId(0)),
         )
     };
-    let (bytes, length) = if opening || code < 4 {
+    let (bytes, length) = if matches!(operation, Function::WaitReadable | Function::ListenLoopback)
+    {
+        // This operation has no byte loan. The scalar slot carries milliseconds or a port number.
+        let timeout = load_operand(
+            out,
+            f,
+            &format!("{name}_timeout"),
+            Operand {
+                local: LocalId(0),
+                span,
+            },
+        );
+        ("null".to_owned(), timeout)
+    } else if opening || code < 4 || matches!(code, 11 | 15 | 17..=20) {
         let parameter = ReferenceParamId(usize::from(!opening));
         (
             base_pointer(

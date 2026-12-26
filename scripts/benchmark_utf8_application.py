@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from fractions import Fraction
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -23,6 +25,10 @@ LIBRARY = Path("packages/utf8_text")
 MINIMUM_BYTES = 32 * 1024 * 1024
 BOOTSTRAP_DRAWS = 2000
 RSS_SAMPLES = 3
+MIN_BUDGET_SAMPLES = 30
+MEAN_TIME_LIMIT = Fraction(5, 4)
+WORKLOAD_TIME_LIMIT = Fraction(2)
+PEAK_RSS_LIMIT = Fraction(3, 2)
 WORKLOADS = {
     "ascii-log": b"2026-11-25T17:30:00Z INFO worker completed task 42 in 7 ms\n",
     "mixed-newlines": b"A" * 4095 + "\r\n🦀\0雪\r".encode(),
@@ -184,7 +190,7 @@ def verify_semantics(work: Path, commands: dict) -> dict:
     return results
 
 
-def compare(work: Path, commands: dict, runs: int, timer: Path) -> dict:
+def compare(work: Path, commands: dict, runs: int, timer: Path, rss_runs: int = RSS_SAMPLES) -> dict:
     reports = {}
     source, capture = work / "input.bin", work / "output.bin"
     for name, sample in WORKLOADS.items():
@@ -199,7 +205,7 @@ def compare(work: Path, commands: dict, runs: int, timer: Path) -> dict:
                 samples[key].append(measure(commands[key], work, source, Path(os.devnull)))
         medians = {key: statistics.median(values) for key, values in samples.items()}
         memory = {key: [] for key in commands}
-        for run in range(RSS_SAMPLES):
+        for run in range(rss_runs):
             for key in commands if run % 2 == 0 else reversed(commands):
                 memory[key].append(measure_rss(timer, commands[key], work, source))
         peaks = {key: max(values) for key, values in memory.items()}
@@ -237,6 +243,53 @@ def record_confidence_intervals(report: dict) -> None:
     report["bootstrap_draws"] = BOOTSTRAP_DRAWS
 
 
+def evaluate_budget(workloads: dict, rounds: int) -> dict:
+    """Apply the elapsed time and memory budgets to the measured streaming inputs."""
+    return evaluate_workloads(workloads, rounds, WORKLOADS, "UTF-8 streaming")
+
+
+def evaluate_workloads(workloads: dict, rounds: int, expected: dict, scope: str) -> dict:
+    """Evaluate exactly the named corpus, including every time and memory sample."""
+    if type(rounds) is not int or rounds < MIN_BUDGET_SAMPLES:
+        raise ValueError(f"need at least {MIN_BUDGET_SAMPLES} rounds")
+    if not expected or set(workloads) != set(expected):
+        raise ValueError(f"expected every fixed {scope} workload")
+    violations = []
+    product = Fraction(1)
+    for name in expected:
+        row = workloads[name]
+        for metric in ("times_ns", "rss_samples_bytes"):
+            samples = row[metric]
+            if set(samples) != {"oxid", "rust"} or any(
+                len(values) != rounds or any(type(n) is not int or n <= 0 for n in values)
+                for values in samples.values()
+            ):
+                raise ValueError(f"invalid {metric} samples for {name}")
+        times, memory = row["times_ns"], row["rss_samples_bytes"]
+        # Compare the product to the powered limit. An exact tie at the
+        # inclusive limit must survive rounding in the displayed geometric mean.
+        ratio = Fraction(statistics.median(times["oxid"])) / Fraction(statistics.median(times["rust"]))
+        peak = Fraction(max(memory["oxid"]), max(memory["rust"]))
+        product *= ratio
+        if ratio > WORKLOAD_TIME_LIMIT:
+            violations.append(f"{name} median time")
+        if peak > PEAK_RSS_LIMIT:
+            violations.append(f"{name} peak RSS")
+    if product > MEAN_TIME_LIMIT ** len(expected):
+        violations.append("geometric mean time")
+    return {
+        "scope": scope + " on the measured host",
+        "rounds_per_workload": rounds,
+        "maximum_oxid_over_rust": {
+            "geometric_mean_time": float(MEAN_TIME_LIMIT),
+            "workload_median_time": float(WORKLOAD_TIME_LIMIT),
+            "workload_peak_rss": float(PEAK_RSS_LIMIT),
+        },
+        "violations": violations,
+        "passed": not violations,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oxid", type=Path, required=True)
@@ -245,10 +298,14 @@ def main() -> int:
     parser.add_argument("--time-bin", type=Path, default=Path("/usr/bin/time"),
                         help="GNU time on Linux or system time on macOS")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--runs", type=int, default=30)
+    parser.add_argument("--runs", type=int, default=MIN_BUDGET_SAMPLES)
+    parser.add_argument("--check-budget", action="store_true",
+                        help="measure time and peak RSS for every round and enforce the streaming budgets")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    if args.check_budget and args.runs < MIN_BUDGET_SAMPLES:
+        parser.error(f"--check-budget requires at least {MIN_BUDGET_SAMPLES} runs")
     if args.output.exists():
         parser.error("--output already exists")
     try:
@@ -258,9 +315,15 @@ def main() -> int:
             work = Path(directory)
             commands, report = prepare(work, args.oxid.resolve(strict=True), args.rustc.absolute(), env)
             report["stream_conformance"] = verify_semantics(work, commands)
-            report["workloads"] = compare(work, commands, args.runs, timer)
+            rss_runs = args.runs if args.check_budget else RSS_SAMPLES
+            report["workloads"] = compare(work, commands, args.runs, timer, rss_runs)
+            report["driver_sha256"] = digest(Path(__file__))
+            report["python_version"] = platform.python_version()
+            report["clock_resolution_seconds"] = time.get_clock_info("perf_counter").resolution
+            if args.check_budget:
+                report["budget"] = evaluate_budget(report["workloads"], args.runs)
             report["rss_timer"] = {"path": str(timer), "sha256": digest(timer),
-                                   "samples_per_workload": RSS_SAMPLES}
+                                   "samples_per_workload": rss_runs}
             report["geometric_mean_ratio"] = statistics.geometric_mean(
                 workload["oxid_over_rust"] for workload in report["workloads"].values())
             record_confidence_intervals(report)
@@ -274,6 +337,11 @@ def main() -> int:
     lower, upper = report["geometric_mean_ratio_ci95"]
     print(f"Oxid/Rust median ratio across workloads {report['geometric_mean_ratio']:.3f} "
           f"(95% confidence interval {lower:.3f} to {upper:.3f})")
+    if args.check_budget:
+        if not report["budget"]["passed"]:
+            print("Exceeded " + ", ".join(report["budget"]["violations"]), file=sys.stderr)
+            return 1
+        print("UTF-8 streaming budgets passed")
     return 0
 
 

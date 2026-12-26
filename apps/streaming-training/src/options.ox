@@ -16,6 +16,7 @@ pub struct Options {
     pub size: i32,
     pub start_row: i32,
     pub shuffle: bool,
+    pub prefetch: bool,
     pub seed: u32,
     pub target_loss: f64,
     pub checkpoint_mode: i32,
@@ -71,12 +72,11 @@ fn shuffle_seed(index: i32) -> i64 {
     return -1i64;
 }
 
-fn target_loss_flag(index: i32) -> bool {
+fn is_flag(index: i32, wanted: &[u8]) -> bool {
     let supplied = argument(index);
     match supplied {
         TensorResult::Ok(bytes) => {
-            let wanted = b"--target-loss";
-            return same(&bytes, &wanted);
+            return same(&bytes, &*wanted);
         },
         TensorResult::Err(error) => { return false; },
     }
@@ -207,7 +207,7 @@ pub fn parse_evaluation() -> TensorResult<Evaluation> {
 
 pub fn parse() -> TensorResult<Options>{
     let argc = arg_count();
-    if argc < 4 || argc > 11 { return TensorResult::<Options>:: Err(Error::Bounds); }
+    if argc < 4 || argc > 12 { return TensorResult::<Options>:: Err(Error::Bounds); }
     let mut positional = argc;
     let mut mode = 0;
     if argc >= 6 {
@@ -215,11 +215,15 @@ pub fn parse() -> TensorResult<Options>{
         if mode != 0 { positional = positional - 2; }
     }
     let mut target_loss = -1.0;
-    if positional >= 6 && target_loss_flag(positional - 2) {
+    let loss_flag = b"--target-loss";
+    if positional >= 6 && is_flag(positional - 2, &loss_flag) {
         target_loss = read_target_loss(positional - 1);
         if target_loss < 0.0 { return TensorResult::<Options>::Err(Error::Bounds); }
         positional = positional - 2;
     }
+    let prefetch_flag = b"--prefetch";
+    let prefetch = positional >= 5 && is_flag(positional - 1, &prefetch_flag);
+    if prefetch { positional = positional - 1; }
     if positional > 7 { return TensorResult::<Options>::Err(Error::Bounds); }
     let shuffle = positional >= 6;
     let mut seed = 0u32;
@@ -251,7 +255,7 @@ pub fn parse() -> TensorResult<Options>{
             }
             return TensorResult::Ok(Options {
                 path: path, epochs: epochs.to_i32_checked(), size: size.to_i32_checked(),
-                start_row: start_row.to_i32_checked(), shuffle: shuffle, seed: seed, target_loss: target_loss,
+                start_row: start_row.to_i32_checked(), shuffle: shuffle, prefetch: prefetch, seed: seed, target_loss: target_loss,
                 checkpoint_mode: mode, checkpoints: paths,
             });
         },
