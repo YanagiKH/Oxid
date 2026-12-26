@@ -114,6 +114,7 @@ impl<'a> Candidates<'a> {
                 .map_err(|_| failure("cannot reserve completion name"))?;
             label.push_str(candidate.label);
             entries.push(EditorCompletionItem {
+                insert_call: false,
                 label,
                 kind: candidate.kind,
                 detail: candidate.detail,

@@ -2376,51 +2376,16 @@ impl Parser<'_> {
             *end = candidate.end;
         }
         let text = self.source.text_at(candidate);
-        let kind = if text.ends_with("f32") {
-            Some(FloatTypeSyntax::F32)
-        } else if text.ends_with("f64") {
-            Some(FloatTypeSyntax::F64)
-        } else {
-            None
-        };
-        if kind.is_none() && !text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+        let Some((kind, len)) = decimal_float(text).map_err(|_| self.diagnostic(
+            "E0101", "parse", "unsupported floating-point literal; expected decimal digits and an optional exponent", Some(candidate)
+        ))? else {
             return Ok(None);
-        }
-        let digits = self.source.span(
-            candidate.start,
-            candidate.end - if kind.is_some() { 3 } else { 0 },
-        );
-        let value = self.source.text_at(digits).as_bytes();
-        let mut cursor = 0;
-        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-            cursor += 1;
-        }
-        let valid_integer = cursor != 0;
-        if value.get(cursor) == Some(&b'.') {
-            cursor += 1;
-            while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-                cursor += 1;
-            }
-        }
-        let mut valid_exponent = true;
-        if value.get(cursor).is_some_and(|b| matches!(b, b'e' | b'E')) {
-            cursor += 1;
-            if value.get(cursor).is_some_and(|b| matches!(b, b'+' | b'-')) {
-                cursor += 1;
-            }
-            let start = cursor;
-            while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-                cursor += 1;
-            }
-            valid_exponent = cursor > start;
-        }
-        if !valid_integer || !valid_exponent || cursor != value.len() {
-            return Err(self.diagnostic("E0101", "parse", "unsupported floating-point literal; expected decimal digits and an optional exponent", Some(candidate)));
-        }
+        };
+        let digits = self.source.span(candidate.start, candidate.start + len);
         Ok(Some(ExprKind::FloatNumber {
             digits,
             negative,
-            kind: kind.unwrap_or(FloatTypeSyntax::F64),
+            kind,
         }))
     }
     fn primary(
@@ -2919,6 +2884,49 @@ impl Parser<'_> {
 
 #[path = "parser/arrays.rs"]
 mod arrays;
+
+// Both executable syntax and the editor's literal bindings use the same
+// decimal grammar. The caller joins a contiguous signed exponent first.
+fn decimal_float(text: &str) -> Result<Option<(FloatTypeSyntax, usize)>, ()> {
+    let (kind, digits) = if let Some(value) = text.strip_suffix("f32") {
+        (FloatTypeSyntax::F32, value)
+    } else if let Some(value) = text.strip_suffix("f64") {
+        (FloatTypeSyntax::F64, value)
+    } else if text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+        (FloatTypeSyntax::F64, text)
+    } else {
+        return Ok(None);
+    };
+    let value = digits.as_bytes();
+    let mut cursor = 0;
+    while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+        cursor += 1;
+    }
+    let valid_integer = cursor != 0;
+    if value.get(cursor) == Some(&b'.') {
+        cursor += 1;
+        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+    }
+    let mut valid_exponent = true;
+    if value.get(cursor).is_some_and(|b| matches!(b, b'e' | b'E')) {
+        cursor += 1;
+        if value.get(cursor).is_some_and(|b| matches!(b, b'+' | b'-')) {
+            cursor += 1;
+        }
+        let start = cursor;
+        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+        valid_exponent = cursor > start;
+    }
+    if !valid_integer || !valid_exponent || cursor != value.len() {
+        return Err(());
+    }
+    Ok(Some((kind, digits.len())))
+}
+
 #[path = "parser/characters.rs"]
 mod characters;
 #[path = "parser/conversions.rs"]
