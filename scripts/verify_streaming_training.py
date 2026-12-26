@@ -595,6 +595,16 @@ def verify(args):
                     'data_sha256': sha(dataset), 'rows': count, 'batches': (count-1)//8+1,
                     'independent_initial_loss': losses[0], 'independent_final_loss': losses[1],
                 })
+                # Holding a 2048 x 8 f64 hidden layer would use the entire heap.
+                large_label = f'{prefix}-{profile}-single-row-scratch'
+                large = check.command(large_label, [binary, dataset.name, '1', '2048', '--prefetch'],
+                                      directory, native=True)
+                losses = oracle.check_summary(large.stdout, rows, 1, 2048)
+                check.report['cases'].append({
+                    'name': large_label, 'dataset_bytes': len(payload), 'heap_limit': heap_limit,
+                    'data_sha256': sha(dataset), 'rows': count, 'batch_size': 2048,
+                    'independent_initial_loss': losses[0], 'independent_final_loss': losses[1],
+                })
                 check.deployed(binary, prefix+'-limited', profile)
         check.finish()
     except BaseException as error:

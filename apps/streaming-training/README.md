@@ -98,6 +98,10 @@ after at most the number of epochs you specify. Put this option after
 
 ## Resume training
 
+Version 0.2.0 uses the same checkpoint format as 0.1.0. Keep both files
+when switching versions. The network processes one row at a time and
+updates its weights once per batch. The batch still needs to fit in memory.
+
 Add `--checkpoint` with a new filename prefix to save the initial model and each completed epoch. Use `--resume` with the same prefix, dataset, batch size, starting row and shuffle settings. The epoch argument on resume specifies how many additional epochs to run.
 
 ```sh
@@ -155,6 +159,17 @@ Add the [reader package](reader/README.md) and [tensor package](../cpu-training/
 A failed batch does not advance `position`. It closes the file and leaves the reader poisoned; later calls return `Error::Poisoned`. The final batch checks end-of-file and closes the file before it is returned. Further calls return `Error::End`. Dropping a reader also closes its file.
 
 Run the reader test with `oxid test`.
+
+## Check an upgrade and rollback
+
+On Linux, use the two output directories from successful single-compiler
+runs of `scripts/verify_streaming_training.py`. Only use trusted builds.
+The check runs both packaged trainers, switches versions between epochs
+and compares both checkpoint files with uninterrupted training.
+
+```sh
+python3 -B scripts/verify_streaming_upgrade.py previous-build current-build --output upgrade.json
+```
 
 ## Compare training performance
 
