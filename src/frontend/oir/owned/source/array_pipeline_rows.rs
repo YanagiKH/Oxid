@@ -573,7 +573,11 @@ impl fmt::Display for HirStatement<'_> {
             } => write!(
                 f,
                 "[\"for-range\",{},{},{},{},{}]",
-                loop_id.0, binding.0, start.0, end.0, body.0
+                loop_id.0,
+                binding.0,
+                Optional(start.map(|id| id.0)),
+                end.0,
+                body.0
             ),
             S::While {
                 loop_id,

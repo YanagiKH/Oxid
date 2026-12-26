@@ -1579,7 +1579,9 @@ fn count_statement(
         }
         ast::StmtKind::ForRange { start, end, .. } => {
             increment(&mut c.bindings, 1, at)?;
-            count_expression(ast, *start, at, work, c)?;
+            if let Some(first) = start {
+                count_expression(ast, *first, at, work, c)?;
+            }
             count_expression(ast, *end, at, work, c)?;
         }
         ast::StmtKind::DestructureRecord { fields, init, .. } => {

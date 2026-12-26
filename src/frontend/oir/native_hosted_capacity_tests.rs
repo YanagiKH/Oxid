@@ -38,7 +38,7 @@ fn scalar_hosted_function_limit_is_1024_and_bounded_is_256() {
 }
 
 #[test]
-fn scalar_hosted_32768_locals_are_inclusive_and_function_slots_remain_256() {
+fn scalar_per_function_and_aggregate_limits_are_inclusive_for_both_policies() {
     for hosted in [false, true] {
         let maximum = if hosted {
             MAX_HOSTED_LOCALS
@@ -63,11 +63,14 @@ fn scalar_hosted_32768_locals_are_inclusive_and_function_slots_remain_256() {
         assert!(error
             .message
             .contains(&format!("aggregate locals limit exceeded ({maximum})")));
-        let (program, _) = verified_with_sources(&text(1, MAX_FUNCTION_LOCALS));
+        let per_function = if hosted { 2048 } else { 256 };
+        let (program, _) = verified_with_sources(&text(1, per_function - 1));
+        program.admit_with_execution(hosted).unwrap();
+        let (program, _) = verified_with_sources(&text(1, per_function));
         let error = program.admit_with_execution(hosted).unwrap_err();
-        assert!(error
-            .message
-            .contains("locals per function limit exceeded (256)"));
+        assert!(error.message.contains(&format!(
+            "locals per function limit exceeded ({per_function})"
+        )));
     }
 }
 

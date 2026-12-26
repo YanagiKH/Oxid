@@ -2303,18 +2303,28 @@ impl<'a, 's> Walker<'a, 's> {
                     end,
                     body,
                 } => {
-                    let first = self.expression(*start)?;
-                    if !matches!(first, Type::Value(Value::Concrete(ValueTy::Scalar(ty))) if ty.integer_bits().is_some())
-                    {
-                        return Err(error(
-                            "range bounds require known integer types",
-                            self.program.expressions[start.0].span,
-                        ));
-                    }
-                    let last = self.expression(*end)?;
-                    self.expect(last, first, self.program.expressions[end.0].span)?;
+                    let item = if let Some(start) = start {
+                        let first = self.expression(*start)?;
+                        if !matches!(first, Type::Value(Value::Concrete(ValueTy::Scalar(ty))) if ty.integer_bits().is_some())
+                        {
+                            return Err(error(
+                                "range bounds require known integer types",
+                                self.program.expressions[start.0].span,
+                            ));
+                        }
+                        let last = self.expression(*end)?;
+                        self.expect(last, first, self.program.expressions[end.0].span)?;
+                        first
+                    } else {
+                        let ExprKind::ArrayLength { base } = self.program.expressions[end.0].kind
+                        else {
+                            return Err(bad(statement.span));
+                        };
+                        self.work.debit(1, base, "collection element")?;
+                        Type::Value(self.element(base)?.value())
+                    };
                     let outer = self.bindings.len();
-                    self.bind(*name, first, false)?;
+                    self.bind(*name, item, false)?;
                     let flow = self.check_loop(None, *body, loops, statement.span)?;
                     self.bindings.truncate(outer);
                     flow
