@@ -460,7 +460,7 @@ fn complete_limited(
             return Ok(empty(map, true, budget.used));
         }
     }
-    let Some(mut reader) = namespace.member_fields(record)? else {
+    let Some(mut reader) = namespace.member_fields(record, query.arity())? else {
         return Ok(empty(map, true, budget.used));
     };
     let mut count = 0usize;
@@ -482,7 +482,7 @@ fn complete_limited(
         return Err(failure("editor field capacity exceeded admission", at));
     }
     let mut reader = namespace
-        .member_fields(record)?
+        .member_fields(record, query.arity())?
         .ok_or_else(|| invalid(at))?;
     while let Some(field) = reader.next()? {
         fields.push(field);
