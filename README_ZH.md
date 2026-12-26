@@ -72,7 +72,7 @@ oxid test
 - **直接執行：** 執行 `.ox` 檔案、使用 REPL，或透過 `watch` 在專案檔案變更後重新執行
 - **可攜 AST 產物：** 將頂層匯入打包為 `.oxb`，以 `.oxa` 輸出相同表示，並檢視格式版本、數量與檢查碼
 - **模組載入：** 解析相對路徑與相依套件別名，在產物中保留原始碼位置；函式內的匯入仍需在執行時取得原始檔
-- **相依套件鎖定：** 本機路徑、以完整 commit 鎖定的 HTTPS Git 來源、遞迴解析、`oxid.lock`，以及 locked / offline / frozen 模式
+- **相依套件鎖定：** 本機路徑、以完整 commit 鎖定的 HTTPS Git 來源、遞迴解析、`oxid.lock`，以及 locked / offline / frozen 模式。Linux 與 macOS 上的原生專案可[透過 HTTPS 發布與下載套件](docs/TYPED_PROJECTS.md#private-registry-libraries)，並用 `oxid.lock` 和本機快取離線重建。
 
 ### 專案工具
 
