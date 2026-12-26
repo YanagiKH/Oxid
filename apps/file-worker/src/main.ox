@@ -14,7 +14,13 @@ use std::process::termination_requested;
 use std::process::wait_for_stdin;
 use std::process::wait_for_termination;
 
-fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8], timeout: i64) -> i32 {
+fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8], timeout: i64, jobs: i32) -> i32 {
+    let mut pending = crate::jobs::queue();
+    if !crate::jobs::prepare(&mut pending, jobs) {
+        let problem = b"file-worker: could not allocate job queue\n";
+        crate::report::write(&problem, true);
+        return 74;
+    }
     let mut used = 0;
     let mut too_long = false;
     while !termination_requested() {
@@ -28,7 +34,7 @@ fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8], timeout: i64)
                         if byte == 10u8 {
                             let mut length = used;
                             if length > 0 && path[length - 1] == 13u8 { length = length - 1; }
-                            let status = crate::jobs::submit(&*path[0..length], too_long || length > 4095, &mut *file_bytes, timeout);
+                            let status = crate::jobs::submit(&*path[0..length], too_long || length > 4095, &mut *file_bytes, timeout, &mut pending, jobs);
                             if status != 0 { return status; }
                             used = 0;
                             too_long = false;
@@ -40,10 +46,14 @@ fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8], timeout: i64)
                             }
                         }
                     }
+                    let flushed = crate::jobs::flush(&mut pending, &mut *file_bytes);
+                    if flushed != 0 { return flushed; }
                 },
                 ReadSomeStatus::Eof => {
                     if used == 0 { return 0; }
-                    return crate::jobs::submit(&*path[0..used], too_long || used > 4095, &mut *file_bytes, timeout);
+                    let status = crate::jobs::submit(&*path[0..used], too_long || used > 4095, &mut *file_bytes, timeout, &mut pending, jobs);
+                    if status != 0 { return status; }
+                    return crate::jobs::flush(&mut pending, &mut *file_bytes);
                 },
                 ReadSomeStatus::Error(code) => {
                     if code != 4 {
@@ -69,9 +79,9 @@ fn initialized(status: GrowStatus) -> bool {
     }
 }
 
-fn option(expected: &[u8]) -> bool {
+fn option(position: i32, expected: &[u8]) -> bool {
     let mut value = b"            ";
-    let copied = arg_bytes(1, &mut value);
+    let copied = arg_bytes(position, &mut value);
     match copied {
         ArgStatus::Copied(length) => {
             if length != expected.len() { return false; }
@@ -86,9 +96,9 @@ fn option(expected: &[u8]) -> bool {
     }
 }
 
-fn timeout_argument() -> i64 {
+fn numeric_argument(position: i32) -> i64 {
     let mut digits = b"          ";
-    let copied = arg_bytes(2, &mut digits);
+    let copied = arg_bytes(position, &mut digits);
     match copied {
         ArgStatus::Copied(length) => {
             if length == 0 { return -1i64; }
@@ -109,20 +119,30 @@ fn timeout_argument() -> i64 {
 
 fn main() -> i32 {
     let mut timeout = -1i64;
-    if arg_count() != 1 {
-        let usage = b"Usage: file-worker [--help | --timeout-ms N] < paths.txt\n";
-        let help = b"--help";
-        if arg_count() == 2 && option(&help) {
-            if crate::report::write(&usage, false) { return 0; }
-            return 74;
-        }
-        let limit = b"--timeout-ms";
-        if arg_count() == 3 && option(&limit) { timeout = timeout_argument(); }
-        if timeout < 0i64 {
-            crate::report::write(&usage, true);
-            return 64;
-        }
+    let mut jobs = 0;
+    let usage = b"Usage: file-worker [--jobs N] [--timeout-ms N] < paths.txt\n       file-worker --help\n";
+    let help = b"--help";
+    if arg_count() == 2 && option(1, &help) {
+        if crate::report::write(&usage, false) { return 0; }
+        return 74;
     }
+    let limit = b"--timeout-ms";
+    let workers = b"--jobs";
+    let mut position = 1;
+    while position < arg_count() {
+        let arg = numeric_argument(position + 1);
+        if arg >= 0i64 && option(position, &limit) && timeout < 0i64 {
+            timeout = arg;
+        } else {
+            if arg < 1i64 || arg > 8i64 || !option(position, &workers) || jobs != 0 {
+                crate::report::write(&usage, true);
+                return 64;
+            }
+            jobs = arg.to_i32_checked();
+        }
+        position = position + 2;
+    }
+    if jobs == 0 { jobs = 1; }
     if !enable_termination_notifications() {
         let problem = b"file-worker: could not enable shutdown notifications\n";
         crate::report::write(&problem, true);
@@ -138,5 +158,5 @@ fn main() -> i32 {
         crate::report::write(&problem, true);
         return 74;
     }
-    return serve(&mut input, &mut path, &mut file_bytes, timeout);
+    return serve(&mut input, &mut path, &mut file_bytes, timeout, jobs);
 }
