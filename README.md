@@ -86,7 +86,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 - **Local I/O** supports text files, directory listings, clocks and environment variables. Native projects also support binary streams, background reads and [exclusive file locks](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers).
 - **External programs:** launch processes, collect exit codes or standard output, and call Python, Java, or Go through process adapters
 - **C/C++ and host adapters:** four linked native helpers plus generated Python, Java, Go, C, and C++ adapters that launch Oxid
-- **Local HTTP and Discord logic:** [local TCP listeners](docs/TYPED_PROJECTS.md#accept-local-tcp-connections), an [HTTP counter](apps/counter-service/README.md) that saves updates, timeout-bounded HTTP helpers, routing, and Discord command/interaction dispatch; gateway transport remains external
+- **Local HTTP and Discord logic:** Use [local TCP listeners](docs/TYPED_PROJECTS.md#accept-local-tcp-connections) or HTTP routes with timeouts. On Linux, try the [HTTPS counter with SQLite](apps/counter-service/README.md#use-https-on-linux). Discord commands need a separate gateway connection.
 
 [Syntax](docs/SYNTAX.md) · [Runtime API](docs/API.md) · [Packages](docs/PACKAGES.md) · [Project tools](docs/COMMANDS.md) · [Interop](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
