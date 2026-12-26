@@ -376,6 +376,7 @@ mod compact_inventory_tests {
             experimental::Item::ConnectIpv4,
             experimental::Item::PollConnect,
             experimental::Item::ConnectTlsIpv4,
+            experimental::Item::ConnectTlsHost,
         ];
         for mask in 0..=u8::MAX {
             let mut process = BuiltinSet::None;
@@ -389,7 +390,7 @@ mod compact_inventory_tests {
             assert!(process.experimental().is_empty());
             for legacy in 0..9 {
                 let base = BuiltinSet::legacy_set(legacy);
-                for subset in 0..8 {
+                for subset in 0..(1 << net.len()) {
                     let mut selected = base;
                     let mut mixed = process.union(base);
                     for (i, item) in net.into_iter().enumerate() {
@@ -451,7 +452,7 @@ mod compact_inventory_tests {
                 assert!(accumulated.experimental().contains(item));
             }
             assert_eq!(accumulated.experimental().enums(), 6);
-            assert_eq!(accumulated.experimental().functions(), 46);
+            assert_eq!(accumulated.experimental().functions(), 47);
         }
     }
 }

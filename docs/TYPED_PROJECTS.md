@@ -588,11 +588,17 @@ certificate lists that IP address. For example, use `b"127.0.0.1:8443"`
 with the [HTTPS counter](../apps/counter-service/README.md#use-https-on-linux)
 if its certificate includes `IP:127.0.0.1`.
 
+For a server with a DNS name, use `std::net::connect_tls_host` instead.
+Pass the name and port together, for example `b"api.example.com:443"`.
+Oxid looks up the name with the system resolver, connects to the first IPv4
+address and verifies the certificate against the original name. The lookup
+can block. Use the numeric API for certificates issued to an IP address.
+
 Install the OpenSSL 3 development headers before building the client.
 OpenSSL checks the system trust store. For a private server, set
 `SSL_CERT_FILE` to a PEM file containing the trusted CA certificate.
 Wait for `poll_connect` to succeed before sending data. Error 71 means the
-handshake failed. Check the certificate chain, expiration and IP address.
+handshake failed. Check the certificate chain, expiration and server name or IP address.
 See [TLS client behavior](../spec/typed-preview.md#tls-clients-on-linux).
 
 ## Accept local TCP connections

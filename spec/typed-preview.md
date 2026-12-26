@@ -585,15 +585,26 @@ and returns the same result type. It requires OpenSSL 3 on Linux. An
 unavailable TLS adapter returns error 38. Trust store setup can perform
 local file I/O. The TCP connection and TLS handshake are nonblocking.
 
+`std::net::connect_tls_host(address: &[u8])` takes an ASCII DNS name and
+port, such as `b"api.example.com:443"`. The name is at most 253 bytes with
+1 to 63 bytes per label. Each label contains letters, digits or internal
+hyphens. The final label must contain a letter. Numeric addresses, trailing
+dots and ports outside 1 to 65535 or with leading zeroes return error 22.
+The system resolver runs synchronously and Oxid selects the first IPv4
+address. A name with no IPv4 result returns error 2. A temporary resolver
+failure returns error 11 from open and leaves no file to poll.
+
 The client requires TLS 1.2 or later. It verifies the peer's certificate
-chain against the OpenSSL default trust paths and matches the IPv4 address
-against an IP entry in the certificate's subject alternative names.
+chain against the OpenSSL default trust paths. Numeric connections require a
+matching IP subject alternative name and send no server name indication (SNI).
+Named connections send the lowercase name as SNI and require a matching DNS
+subject alternative name. A certificate common name alone, a partial-label
+wildcard or an IP entry matching the resolved address cannot authorize a name.
 `poll_connect` returns error 11 until both TCP and TLS are ready. A failed
 handshake, invalid certificate or address mismatch returns error 71.
 The stream never falls back to plaintext. Before successful authentication
 no application bytes can be sent or received. For a pending transfer retry
-the same bytes. The client has no hostname or server name indication (SNI)
-support.
+the same bytes.
 
 ## Loopback TCP
 

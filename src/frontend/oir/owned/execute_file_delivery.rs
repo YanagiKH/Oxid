@@ -380,6 +380,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::Spawn
             | Function::ConnectIpv4
             | Function::ConnectTlsIpv4
+            | Function::ConnectTlsHost
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
@@ -392,6 +393,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Function::Spawn => FileOpenMode::Child,
                     Function::ConnectIpv4 => FileOpenMode::Connect,
                     Function::ConnectTlsIpv4 => FileOpenMode::ConnectTls,
+                    Function::ConnectTlsHost => FileOpenMode::ConnectTlsHost,
                     Function::SqliteOpen => FileOpenMode::Sqlite,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),

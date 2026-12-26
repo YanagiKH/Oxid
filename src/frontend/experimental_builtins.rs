@@ -68,9 +68,10 @@ pub(in crate::frontend) enum Item {
     ConnectIpv4,
     PollConnect,
     ConnectTlsIpv4,
+    ConnectTlsHost,
 }
 impl Item {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 55] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -125,6 +126,7 @@ impl Item {
         Self::ConnectIpv4,
         Self::PollConnect,
         Self::ConnectTlsIpv4,
+        Self::ConnectTlsHost,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -169,6 +171,7 @@ impl Item {
             Self::ConnectIpv4 => "connect_ipv4",
             Self::PollConnect => "poll_connect",
             Self::ConnectTlsIpv4 => "connect_tls_ipv4",
+            Self::ConnectTlsHost => "connect_tls_host",
             Self::TryWait => "try_wait",
             Self::Spawn => "spawn",
             Self::AllocationId => "allocation_id",
@@ -218,6 +221,7 @@ impl Item {
             | Self::Spawn
             | Self::ConnectIpv4
             | Self::ConnectTlsIpv4
+            | Self::ConnectTlsHost
             | Self::TryWait
             | Self::Terminate
             | Self::PollConnect
@@ -249,6 +253,7 @@ impl Item {
                     | Self::EnableTls
                     | Self::ConnectIpv4
                     | Self::ConnectTlsIpv4
+                    | Self::ConnectTlsHost
                     | Self::PollConnect
             ) =>
             {
@@ -314,6 +319,7 @@ impl Item {
             Self::ConnectIpv4 => Function::ConnectIpv4,
             Self::PollConnect => Function::PollConnect,
             Self::ConnectTlsIpv4 => Function::ConnectTlsIpv4,
+            Self::ConnectTlsHost => Function::ConnectTlsHost,
             Self::TryWait => Function::TryWait,
             Self::Spawn => Function::Spawn,
             Self::AllocationId => Function::AllocationId,
@@ -463,6 +469,7 @@ pub(in crate::frontend) enum Function {
     ConnectIpv4,
     PollConnect,
     ConnectTlsIpv4,
+    ConnectTlsHost,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -506,7 +513,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -553,6 +560,7 @@ impl Function {
         Self::ConnectIpv4,
         Self::PollConnect,
         Self::ConnectTlsIpv4,
+        Self::ConnectTlsHost,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -590,6 +598,7 @@ impl Function {
             Self::ConnectIpv4 => Item::ConnectIpv4,
             Self::PollConnect => Item::PollConnect,
             Self::ConnectTlsIpv4 => Item::ConnectTlsIpv4,
+            Self::ConnectTlsHost => Item::ConnectTlsHost,
             Self::TryWait => Item::TryWait,
             Self::Spawn => Item::Spawn,
             Self::AllocationId => Item::AllocationId,
@@ -635,6 +644,7 @@ impl Function {
             | Self::Spawn
             | Self::ConnectIpv4
             | Self::ConnectTlsIpv4
+            | Self::ConnectTlsHost
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll
             | Self::Close
@@ -687,7 +697,7 @@ impl Function {
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
             | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn | ConnectIpv4
-            | ConnectTlsIpv4 => ([bytes(BorrowKind::Shared), unit, unit], 1),
+            | ConnectTlsIpv4 | ConnectTlsHost => ([bytes(BorrowKind::Shared), unit, unit], 1),
             ReadVariable => (
                 [
                     bytes(BorrowKind::Shared),
@@ -778,7 +788,7 @@ const FILE_REGULAR_READ_ITEM_BIT: usize = 49;
 const READ_VARIABLE_ITEM_BIT: usize = 50;
 const FILE_CREATE_NEW_ITEM_BIT: usize = 51;
 const ALLOCATION_ID_ITEM_BIT: usize = 52;
-const UNUSED_ITEM_BIT: usize = 53;
+const TLS_HOST_ITEM_BIT: usize = 53;
 const FILE_TRY_LOCK_ITEM_BIT: usize = 54;
 const FILE_OPEN_ASYNC_ITEM_BIT: usize = 55;
 const FILE_TRY_READ_ITEM_BIT: usize = 56;
@@ -817,6 +827,7 @@ impl Item {
             Self::ConnectIpv4 => CONNECT_ITEM_BIT,
             Self::PollConnect => POLL_CONNECT_ITEM_BIT,
             Self::ConnectTlsIpv4 => CONNECT_TLS_ITEM_BIT,
+            Self::ConnectTlsHost => TLS_HOST_ITEM_BIT,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
             Self::EnableTermination
@@ -882,7 +893,6 @@ impl Inventory {
                     + super::vector::Item::ALL.len()
                     + super::owned_vector::Item::ALL.len()
                     + SELECTOR_MASK.count_ones() as usize
-                    + 1
                     == encoding::LOGICAL_BITS
             );
             assert!(VECTOR_ITEM_START + super::vector::Item::ALL.len() <= SEEK_ITEM_BIT);
@@ -899,8 +909,8 @@ impl Inventory {
             assert!(FILE_REGULAR_READ_ITEM_BIT < READ_VARIABLE_ITEM_BIT);
             assert!(READ_VARIABLE_ITEM_BIT < FILE_CREATE_NEW_ITEM_BIT);
             assert!(FILE_CREATE_NEW_ITEM_BIT < ALLOCATION_ID_ITEM_BIT);
-            assert!(ALLOCATION_ID_ITEM_BIT < UNUSED_ITEM_BIT);
-            assert!(UNUSED_ITEM_BIT < FILE_TRY_LOCK_ITEM_BIT);
+            assert!(ALLOCATION_ID_ITEM_BIT < TLS_HOST_ITEM_BIT);
+            assert!(TLS_HOST_ITEM_BIT < FILE_TRY_LOCK_ITEM_BIT);
             assert!(FILE_TRY_LOCK_ITEM_BIT < FILE_OPEN_ASYNC_ITEM_BIT);
             assert!(FILE_OPEN_ASYNC_ITEM_BIT < FILE_TRY_READ_ITEM_BIT);
             assert!(FILE_TRY_READ_ITEM_BIT < FILE_WAIT_ITEM_BIT);
@@ -1290,7 +1300,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 46));
+        assert_eq!((all.enums(), all.functions()), (6, 47));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

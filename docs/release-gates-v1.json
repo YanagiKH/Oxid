@@ -47,7 +47,7 @@
         "A concurrent HTTPS/database service with load, timeout, cancellation, restart, connection exhaustion and graceful-shutdown acceptance results."
       ],
       "remaining": [
-        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 clients and loopback listeners, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. Linux listeners and clients support TLS 1.2 and 1.3 through OpenSSL 3. Clients verify certificate chains and IPv4 addresses. Multiple counter service processes can share SQLite transactions. Each process pools three readers and one writer, supports cancellable SQLite statements and reports request and connection counts. General threads, DNS resolution, TLS hostname verification, general task cancellation and sustained load acceptance remain incomplete."
+        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 clients and loopback listeners, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. Linux listeners and clients support TLS 1.2 and 1.3 through OpenSSL 3. Clients verify certificate chains and IPv4 addresses or DNS names with SNI. Multiple counter service processes can share SQLite transactions. Each process pools three readers and one writer, supports cancellable SQLite statements and reports request and connection counts. General threads, asynchronous DNS resolution, general task cancellation and sustained load acceptance remain incomplete."
       ]
     },
     {
@@ -120,7 +120,7 @@
         "Installation, update, rollback and offline deployment are exercised; two release candidates pass technical acceptance, with affected checks rerun after core changes."
       ],
       "remaining": [
-        "All five hosts completed the 0.8.0 to 0.9.0 upgrade, damaged archive rejection, rollback and reinstallation in run 49026938082. Linux ARM64 used an older compiler built from pinned source. The other hosts used published archives. The v1 artifacts, signatures and upgrade paths still need verification across two consecutive release candidates."
+        "All five hosts completed the 0.8.0 to 0.9.0 upgrade, damaged archive rejection, rollback and reinstallation in run 49026938082. Linux ARM64 used an older compiler built from pinned source. The other hosts used published archives. The v1.0 workflow checks signed predecessors before upgrade and rollback. Two consecutive candidates still need actual five-host verification and passing acceptance results."
       ]
     }
   ]

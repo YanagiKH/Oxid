@@ -1,10 +1,21 @@
 pub fn load(bytes: &[u8], element: i32) -> f64 {
     let start = element * 8;
-    let mut bits = 0u64;
-    for offset in 0..8 {
-        let byte = bytes[start + offset];
-        bits = bits | (byte.to_u64_checked() << (offset * 8));
-    }
+    let byte0 = bytes[start + 0];
+    let byte1 = bytes[start + 1];
+    let byte2 = bytes[start + 2];
+    let byte3 = bytes[start + 3];
+    let byte4 = bytes[start + 4];
+    let byte5 = bytes[start + 5];
+    let byte6 = bytes[start + 6];
+    let byte7 = bytes[start + 7];
+    let bits = byte0.to_u64_checked()
+        | (byte1.to_u64_checked() << 8)
+        | (byte2.to_u64_checked() << 16)
+        | (byte3.to_u64_checked() << 24)
+        | (byte4.to_u64_checked() << 32)
+        | (byte5.to_u64_checked() << 40)
+        | (byte6.to_u64_checked() << 48)
+        | (byte7.to_u64_checked() << 56);
     return f64::from_bits(bits);
 }
 

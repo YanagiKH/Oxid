@@ -76,6 +76,7 @@ pub(in crate::frontend::oir::owned) enum FileOpenMode {
     Child,
     Connect,
     ConnectTls,
+    ConnectTlsHost,
 }
 
 pub(in crate::frontend::oir::owned) enum OpenValue {
@@ -372,8 +373,15 @@ impl Heap {
             .and_then(|n| n.checked_add(1))
             .ok_or(Failure::Fuel)?;
         *fuel = fuel.checked_sub(work).ok_or(Failure::Fuel)?;
-        if matches!(mode, FileOpenMode::Connect | FileOpenMode::ConnectTls) {
-            return self.connect_ipv4(path, matches!(mode, FileOpenMode::ConnectTls));
+        if matches!(
+            mode,
+            FileOpenMode::Connect | FileOpenMode::ConnectTls | FileOpenMode::ConnectTlsHost
+        ) {
+            return self.connect_ipv4(
+                path,
+                !matches!(mode, FileOpenMode::Connect),
+                matches!(mode, FileOpenMode::ConnectTlsHost),
+            );
         }
         if matches!(mode, FileOpenMode::Child) {
             return self.spawn_child(path);
@@ -459,7 +467,9 @@ impl Heap {
             let flags = libc::O_CLOEXEC
                 | libc::O_NOCTTY
                 | match mode {
-                    FileOpenMode::Connect | FileOpenMode::ConnectTls => {
+                    FileOpenMode::Connect
+                    | FileOpenMode::ConnectTls
+                    | FileOpenMode::ConnectTlsHost => {
                         unreachable!("socket opened separately")
                     }
                     FileOpenMode::Child => unreachable!("child spawned separately"),

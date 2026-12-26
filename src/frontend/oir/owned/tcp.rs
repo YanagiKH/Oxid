@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn oxid_connect_open(
         bytes: *const u8,
         length: i32,
+        resolve_host: i32,
         socket: *mut usize,
         state: *mut i32,
         tls: *mut *mut std::ffi::c_void,
@@ -123,7 +124,12 @@ impl Endpoint {
 }
 
 impl Heap {
-    pub(super) fn connect_ipv4(&mut self, address: &[u8], secure: bool) -> Result<OpenValue> {
+    pub(super) fn connect_ipv4(
+        &mut self,
+        address: &[u8],
+        secure: bool,
+        resolve_host: bool,
+    ) -> Result<OpenValue> {
         if !supported_host() {
             return Ok(OpenValue::Error(38));
         }
@@ -137,6 +143,7 @@ impl Heap {
                 oxid_connect_open(
                     address.as_ptr(),
                     address.len() as i32,
+                    i32::from(resolve_host),
                     &mut socket,
                     &mut state,
                     if secure {
