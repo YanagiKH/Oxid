@@ -437,6 +437,11 @@ CORE_TYPE_PROJECTS = {
     ),
 }
 LIBRARY_PROJECTS = {
+    "packages/boxed": ("packages/boxed/src/lib.ox",),
+    "examples/typed-box": (
+        "examples/typed-box/src/main.ox",
+        "examples/typed-box/tests/ownership.ox",
+    ),
     "packages/int_map": ("packages/int_map/src/lib.ox",),
     "examples/typed-int-map": (
         "examples/typed-int-map/src/main.ox", "examples/typed-int-map/tests/map.ox",
@@ -481,9 +486,9 @@ def compiler_and_library_predecessor_report(text):
     if len(data) != 1 or len(report) != 1:
         raise AssertionError("expected one complete repository summary and DATA summary")
     changes = ((data[0], {"data": 11}),
-               (report[0], {"language": 26 + len(FILE_WORKER_MEMBERS), "checks": 15,
-                            "members": 26 + len(FILE_WORKER_MEMBERS), "projects": 15,
-                            "runs": 6, "entries": 6, "project_runs": 6, "project_tests": 6}))
+               (report[0], {"language": 29 + len(FILE_WORKER_MEMBERS), "checks": 17,
+                            "members": 29 + len(FILE_WORKER_MEMBERS), "projects": 17,
+                            "runs": 7, "entries": 7, "project_runs": 7, "project_tests": 7}))
     edits = []
     for match, deltas in changes:
         for name, delta in deltas.items():
@@ -569,7 +574,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertFalse(core_members & verify_repo.fixture_data_sources(root))
         library_roots = {root / name for name in LIBRARY_PROJECTS}
         library_members = {root / name for members in LIBRARY_PROJECTS.values() for name in members}
-        library_examples = [root / "examples/typed-int-map", root / "examples/typed-json",
+        library_examples = [root / "examples/typed-box", root / "examples/typed-int-map", root / "examples/typed-json",
                             root / "examples/typed-logging", root / "examples/typed-random",
                             root / "examples/typed-text-map",
                             root / "examples/typed-utf8-stream"]
@@ -611,12 +616,14 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertEqual(len(verify_repo.TYPED_MANIFEST_PROJECTS.keys() - GENERIC_OWNED_VECTOR_PROJECTS.keys()
                              - CORE_TYPE_PROJECTS.keys() - LIBRARY_PROJECTS.keys()
                              - {"compiler/native", FILE_IO_PROJECT, FILE_WORKER}), 19 + len(CPU_PROJECTS))
-        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 16)
+        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 17)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-option-result"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-int-map"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/int_map"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-text-map"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/text_map"), 1)
+        self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-box"), 1)
+        self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/boxed"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-json"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/json"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-random"), 1)
@@ -1066,6 +1073,8 @@ class PublishedRegistrationTests(unittest.TestCase):
                                   ("examples/typed-int-map", ("check", "run", "test")),
                                   ("packages/text_map", ("check",)),
                                   ("examples/typed-text-map", ("check", "run", "test")),
+                                  ("packages/boxed", ("check",)),
+                                  ("examples/typed-box", ("check", "run", "test")),
                                   ("packages/json", ("check",)),
                                   ("examples/typed-json", ("check", "run", "test")),
                                   ("packages/random", ("check",)),

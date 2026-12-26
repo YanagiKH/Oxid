@@ -494,9 +494,8 @@ fn owned_vector_fallback<'s>(
             if owned_imports_admitted
                 && !errors.is_empty()
                 && errors.iter().all(|error| {
-                    work.debit(1, at, "owned vector field loan diagnostic")
-                        .is_ok()
-                        && error.code == "E0311"
+                    work.debit(1, at, "owned vector field diagnostic").is_ok()
+                        && matches!(error.code, "E0207" | "E0311")
                 }) =>
         {
             return Err(errors);
