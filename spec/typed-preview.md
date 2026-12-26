@@ -391,8 +391,14 @@ checking every definition, including an unused one. Moving an owning vector
 invalidates its old binding; returning `take(&mut *values)` leaves the borrowed
 owner empty. Every call must specialize to an independently checked finite
 scalar, Copy record, non-Copy record, or enum element type before execution.
-Unconstrained elements do not authorize slices, owning-vector fields or nested
-type arguments, local `Vec<T>` annotations, or `new::<T>()` construction.
+A generic function may construct an empty `new::<T>()` and a generic record
+may own a `Vec<T>`. The element can also be a record or enum applied to an
+enclosing parameter, such as `Vec<Packet<T>>` or `Vec<Event<T>>`. These
+types retain their distinct identities while checking the generic definition.
+Executable operations require a concrete, finite element layout. An
+unconstrained parameter does not grant permission to copy a value or
+borrow a slice. Recursive layouts, vectors of vectors and owning vector
+elements that themselves contain owning vectors are rejected.
 
 The `owned_vec` package implements recoverable insertion and removal using
 these operations. Its `try_push` returns the incoming value and `GrowStatus`
@@ -1807,6 +1813,7 @@ characters instead of emitting source-controlled terminal commands.
 | E0202 | Unknown type |
 | E0203 | Exact decimal literal outside i32 range (resolve stage) |
 | E0204 | Loop transfer outside a while in the same function (resolve stage) |
+| E0207 | Private record field access or exposure of a private type |
 | E0300 | Binding, argument, scalar/logical operand, condition or return type mismatch |
 | E0301 | Call arity mismatch |
 | E0302 | Missing explicit terminal return |

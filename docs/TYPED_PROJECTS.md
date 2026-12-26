@@ -801,7 +801,16 @@ Enum vectors do not support indexing, element references, slices, elements
 that contain another owned vector, recursive element layouts or custom
 destructors. `#[derive(Copy)]` on enums remains unsupported.
 
-Give reusable data types their own type parameters:
+Use the [boxed value library](../packages/boxed/README.md) to put one
+value on the heap. `try_box(value)` returns an owner or gives back the
+original value with the allocation error. `replace` returns the old value,
+and `into_inner` takes the value out and releases its storage.
+
+A generic field can store records in `Vec<Packet<T>>` or enum values in
+`Vec<Event<T>>`. Each element needs a finite layout. Moving an element
+into a vector transfers ownership of any file or buffer it contains.
+
+Give reusable data types their own type parameters.
 
 ```oxid
 struct Cell<T> { value: T }
