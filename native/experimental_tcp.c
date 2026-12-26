@@ -38,7 +38,7 @@ static void close_endpoint(oxid_allocation *node) {
 #ifdef OXID_TLS_ENDPOINT
     if (endpoint->tls) {
         if (endpoint->state == OXID_LISTENING) oxid_tls_free_identity(endpoint->tls);
-        else oxid_tls_free_session(endpoint->tls);
+        else oxid_connect_free_session(endpoint->tls, endpoint->state);
     }
 #endif
     release_socket(endpoint->handle);
@@ -128,7 +128,7 @@ static int32_t connect_endpoint(oxid_byte_heap *heap, const uint8_t *bytes,
     uintptr_t raw;
     int32_t state;
     void *session = NULL;
-    int32_t error = oxid_connect_open(bytes, length, operation == 29, &raw, &state,
+    int32_t error = oxid_connect_open(bytes, length, operation >= 29 ? operation - 28 : 0, &raw, &state,
                                       operation == 26 ? NULL : &session);
     if (error) {
         unlink_node(heap, node);
@@ -148,9 +148,9 @@ static int32_t connect_endpoint(oxid_byte_heap *heap, const uint8_t *bytes,
 static int32_t poll_connection(oxid_endpoint *endpoint) {
     if (!endpoint || endpoint->state == OXID_LISTENING || endpoint->state == OXID_ACCEPTED)
         return 22;
-    void *tls = NULL;
+    void **tls = NULL;
 #ifdef OXID_TLS_ENDPOINT
-    tls = endpoint->tls;
+    tls = &endpoint->tls;
 #endif
     return oxid_connect_poll((uintptr_t)endpoint->handle, tls, &endpoint->state);
 }
@@ -171,9 +171,10 @@ static int wait_endpoint(oxid_socket handle, int32_t milliseconds) {
 
 static void socket_delivery(oxid_endpoint *endpoint, int operation, int reading,
     uint8_t *bytes, int32_t length, int32_t milliseconds, oxid_binary_result *result) {
-    if (operation != 4 && (endpoint->state > 0 || endpoint->state == OXID_HANDSHAKING)) {
+    int pending = endpoint->state == OXID_HANDSHAKING || endpoint->state == OXID_RESOLVING;
+    if (operation != 4 && (endpoint->state > 0 || pending)) {
         result->tag = reading ? 2 : 1;
-        result->value = endpoint->state == OXID_HANDSHAKING ? 11 : endpoint->state;
+        result->value = pending ? 11 : endpoint->state;
     } else if (operation == 12) {
 #ifdef OXID_TLS_ENDPOINT
         if (milliseconds >= 0 && endpoint->tls && endpoint->state != OXID_LISTENING &&

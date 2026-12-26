@@ -377,6 +377,7 @@ mod compact_inventory_tests {
             experimental::Item::PollConnect,
             experimental::Item::ConnectTlsIpv4,
             experimental::Item::ConnectTlsHost,
+            experimental::Item::ConnectTlsHostAsync,
         ];
         for mask in 0..=u8::MAX {
             let mut process = BuiltinSet::None;

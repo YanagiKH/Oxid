@@ -1,158 +1,194 @@
-//! The catalog is carried by value in the index. Preserve its eight-byte
-//! footprint and the logical bit numbers used to rank vector operations.
-//! Each group has one dependency and three functions that always install it.
-//! There are nine possible states (absent, type alone, seven nonempty subsets).
-//! Eight such groups and an argument group with three states fit in 27
-//! bits (9^8 * 3), freeing seven slots. Decode three small digits at once.
-use super::{Inventory, Item};
+//! Keep the catalog at eight bytes without moving logical item ordinals.
+//! In each group a function also imports a required type. For N functions
+//! the only states are absent, type alone, and 2^N - 1 nonempty subsets.
+//! Nine such digits encode 57 logical bits in 49 bits. The other eight
+//! slots hold independent operations above logical bit 63.
+use super::{Inventory, Item, SELECTOR_MASK, VECTOR_ITEM_START};
 
-pub(super) const LOGICAL_BITS: usize = 64 + EXTRA.len();
-type Groups = [[u64; 4]; 3];
+pub(super) const LOGICAL_BITS: usize = 72;
+const FIXED: u64 = SELECTOR_MASK | (3 << 38) | (1 << Item::ArgCount.inventory_bit());
+const LOW: u64 = (1 << 25) - 1;
+const MIDDLE: u64 = ((1 << 12) - 1) << 26;
+const HIGH: u64 = ((1 << 12) - 1) << 44;
+const EXTRA: u64 = 0xff << 56;
 
-const fn group(items: [Item; 4]) -> [u64; 4] {
-    let [ty, a, b, c] = items;
-    [
-        1 << ty.inventory_bit(),
-        1 << a.inventory_bit(),
-        1 << b.inventory_bit(),
-        1 << c.inventory_bit(),
-    ]
+#[derive(Clone, Copy)]
+struct Group {
+    dependency: u64,
+    functions: u64,
 }
-const FIRST: Groups = {
-    use Item::*;
-    [
-        group([ByteBuf, New, Len, Capacity]),
-        group([GrowStatus, Reserve, Push, Extend]),
-        group([ReadSomeStatus, ReadSome, FileReadSome, ReadVariable]),
-    ]
-};
-const SECOND: Groups = {
-    use Item::*;
-    [
-        group([WriteSomeStatus, WriteSome, FileWriteSome, WriteStderr]),
-        group([OpenResult, OpenRead, Create, OpenAppend]),
-        group([FileStatus, SyncAll, Close, SeekAbsolute]),
-    ]
-};
-const THIRD: Groups = {
-    use super::super::vector::Item as Vector;
-    use super::VECTOR_ITEM_START;
-    use Item::*;
-    [
-        group([File, OpenRegularRead, CreateNew, OpenAsync]),
-        [
-            1 << (VECTOR_ITEM_START + Vector::Vec as usize),
-            1 << (VECTOR_ITEM_START + Vector::New as usize),
-            1 << (VECTOR_ITEM_START + Vector::Len as usize),
-            1 << (VECTOR_ITEM_START + Vector::Capacity as usize),
-        ],
-        [
-            1 << ArgStatus.inventory_bit(),
-            1 << ArgBytes.inventory_bit(),
-            0,
-            0,
-        ],
-    ]
-};
 
-const fn decode<const N: usize>(groups: Groups) -> [u64; N] {
-    let mut table = [0; N];
-    let mut entry = 0;
-    while entry < table.len() {
-        let mut index = entry;
-        let mut group = 0;
-        while group < groups.len() {
-            let digit = index % 9;
-            if digit != 0 {
-                table[entry] |= groups[group][0];
-                let mut bit = 0;
-                while bit < 3 {
-                    if (digit - 1) & (1 << bit) != 0 {
-                        table[entry] |= groups[group][bit + 1];
-                    }
-                    bit += 1;
-                }
-            }
-            index /= 9;
-            group += 1;
-        }
-        entry += 1;
+const fn group(dependency: Item, items: &[Item]) -> Group {
+    let mut functions = 0;
+    let mut i = 0;
+    while i < items.len() {
+        functions |= 1 << items[i].inventory_bit();
+        i += 1;
     }
-    table
+    Group {
+        dependency: 1 << dependency.inventory_bit(),
+        functions,
+    }
 }
 
-static LOW: [u64; 729] = decode(FIRST);
-static HIGH: [u64; 729] = decode(SECOND);
-static LAST: [u64; 243] = decode(THIRD);
-const EXTRA: [usize; 7] = [
-    Item::OpenRegularRead.inventory_bit(),
-    Item::CreateNew.inventory_bit(),
-    Item::OpenAsync.inventory_bit(),
-    Item::SeekAbsolute.inventory_bit(),
-    Item::OpenAppend.inventory_bit(),
-    Item::WriteStderr.inventory_bit(),
-    Item::ReadVariable.inventory_bit(),
-];
-const PACKED: u64 = 0x3ff | (3 << 12) | (0x3ff << 15) | (31 << 26);
-const FIXED: u64 = !(PACKED
-    | (1 << EXTRA[0])
-    | (1 << EXTRA[1])
-    | (1 << EXTRA[2])
-    | (1 << EXTRA[3])
-    | (1 << EXTRA[4])
-    | (1 << EXTRA[5])
-    | (1 << EXTRA[6]));
-const _: () = {
-    assert!(
-        (decode::<729>(FIRST)[728] | decode::<729>(SECOND)[728] | decode::<243>(THIRD)[242])
-            == !FIXED
-    );
-    assert!(FIXED.count_ones() == 30 && PACKED.count_ones() == 27);
-    assert!(LOW.len() * HIGH.len() * LAST.len() <= (1usize << PACKED.count_ones()));
+impl Group {
+    const fn radix(self) -> usize {
+        (1 << self.functions.count_ones()) + 1
+    }
+
+    fn digit(self, bits: u64) -> u64 {
+        if bits & self.dependency == 0 {
+            debug_assert_eq!(bits & self.functions, 0);
+            return 0;
+        }
+        let mut remaining = self.functions;
+        let mut code = 1;
+        let mut weight = 1;
+        while remaining != 0 {
+            let slot = remaining.isolate_lowest_one();
+            if bits & slot != 0 {
+                code += weight;
+            }
+            weight <<= 1;
+            remaining &= remaining - 1;
+        }
+        code
+    }
+
+    const fn decode<const N: usize>(self) -> [u64; N] {
+        let mut table = [0; N];
+        let mut i = 1;
+        while i < N {
+            let mut members = i - 1;
+            let mut remaining = self.functions;
+            table[i] = self.dependency;
+            while members != 0 {
+                if members & 1 != 0 {
+                    table[i] |= remaining.isolate_lowest_one();
+                }
+                members >>= 1;
+                remaining &= remaining - 1;
+            }
+            i += 1;
+        }
+        table
+    }
+}
+
+// The groups partition import slots. Additional dependencies, such as
+// OpenResult on ConnectIpv4, are installed by admission before encoding.
+const GROUPS: [Group; 9] = {
+    use Item::*;
+    [
+        group(ByteBuf, &[New, Len, Capacity, Truncate, Take, AllocationId]),
+        group(GrowStatus, &[Reserve, Push, Extend, Resize]),
+        group(
+            ReadSomeStatus,
+            &[
+                ReadSome,
+                FileReadSome,
+                ReadVariable,
+                TryReadSome,
+                SqliteQueryI32,
+            ],
+        ),
+        group(WriteSomeStatus, &[WriteSome, FileWriteSome, WriteStderr]),
+        group(
+            OpenResult,
+            &[
+                OpenRead,
+                Create,
+                OpenAppend,
+                TryOpenLocked,
+                ListenLoopback,
+                TryAccept,
+                SqliteOpen,
+            ],
+        ),
+        group(
+            FileStatus,
+            &[
+                SyncAll,
+                Close,
+                SeekAbsolute,
+                WaitReadable,
+                SqliteExecute,
+                EnableTls,
+                PollConnect,
+            ],
+        ),
+        group(
+            File,
+            &[
+                OpenRegularRead,
+                CreateNew,
+                OpenAsync,
+                ConnectIpv4,
+                ConnectTlsIpv4,
+                ConnectTlsHost,
+            ],
+        ),
+        Group {
+            dependency: 1 << VECTOR_ITEM_START,
+            functions: 0x1ff << (VECTOR_ITEM_START + 1),
+        },
+        group(ArgStatus, &[ArgBytes]),
+    ]
 };
 
-fn encode(bits: u64, groups: &Groups) -> u64 {
-    let has = |mask: u64| u64::from((bits & mask) != 0);
-    let digit = |[dependency, a, b, c]: [u64; 4]| {
-        let members = has(a) | (has(b) << 1) | (has(c) << 2);
-        debug_assert!(members == 0 || has(dependency) != 0);
-        has(dependency) + members
+const _: () = {
+    let mut used = FIXED;
+    let mut states = 1u64;
+    let mut i = 0;
+    while i < GROUPS.len() {
+        let group = GROUPS[i];
+        assert!(group.dependency & group.functions == 0);
+        assert!(used & (group.dependency | group.functions) == 0);
+        used |= group.dependency | group.functions;
+        states *= group.radix() as u64;
+        i += 1;
+    }
+    assert!(used == u64::MAX);
+    assert!(FIXED | LOW | MIDDLE | HIGH | EXTRA == u64::MAX);
+    assert!(states <= 1 << (LOW | MIDDLE | HIGH).count_ones());
+};
+
+// Decode with constant divisors and no dynamic allocation in name lookup.
+macro_rules! expand_digits {
+    ($code:ident, $result:ident, $($index:literal),+) => {
+        $({
+            const GROUP: Group = GROUPS[$index];
+            const SIZE: usize = GROUP.radix();
+            static TABLE: [u64; SIZE] = GROUP.decode();
+            $result |= TABLE[($code % SIZE as u64) as usize];
+            $code /= SIZE as u64;
+        })+
     };
-    digit(groups[0]) + 9 * digit(groups[1]) + 81 * digit(groups[2])
 }
 
 impl Inventory {
     pub(super) fn from_bits(bits: u128) -> Self {
         debug_assert_eq!(bits >> LOGICAL_BITS, 0);
         let low = bits as u64;
-        let code = encode(low, &FIRST) + 729 * (encode(low, &SECOND) + 729 * encode(low, &THIRD));
-        let mut packed = (low & FIXED)
-            | (code & 0x3ff)
-            | (((code >> 10) & 3) << 12)
-            | (((code >> 12) & 0x3ff) << 15)
-            | ((code >> 22) << 26);
-        for (index, slot) in EXTRA.into_iter().enumerate() {
-            packed |= ((bits >> (64 + index)) as u64 & 1) << slot;
+        let mut code = 0;
+        for group in GROUPS.iter().rev() {
+            code = code * group.radix() as u64 + group.digit(low);
         }
+        let packed = (low & FIXED)
+            | (code & LOW)
+            | ((code << 1) & MIDDLE)
+            | ((code << 7) & HIGH)
+            | (((bits >> 64) as u64) << 56);
         Self(packed.to_le_bytes())
     }
 
     pub(super) fn bits(self) -> u128 {
         let packed = u64::from_le_bytes(self.0);
-        let code = ((packed & 0x3ff)
-            | (((packed >> 12) & 3) << 10)
-            | (((packed >> 15) & 0x3ff) << 12)
-            | (((packed >> 26) & 31) << 22)) as usize;
-        let mut bits = u128::from(
-            (packed & FIXED)
-                | LOW[code % 729]
-                | HIGH[(code / 729) % 729]
-                | LAST[code / (729 * 729)],
-        );
-        for (index, slot) in EXTRA.into_iter().enumerate() {
-            bits |= u128::from((packed >> slot) & 1) << (64 + index);
-        }
-        bits
+        let mut code = (packed & LOW) | ((packed & MIDDLE) >> 1) | ((packed & HIGH) >> 7);
+        let mut result = packed & FIXED;
+        expand_digits!(code, result, 0, 1, 2, 3, 4, 5, 6, 7, 8);
+        debug_assert_eq!(code, 0);
+        u128::from(result) | (u128::from(packed & EXTRA) << 8)
     }
 }
 
@@ -162,15 +198,13 @@ mod tests {
 
     #[test]
     fn all_groups_and_extended_operations_round_trip_independently() {
-        for (group, other) in [
-            (&LOW[..], HIGH[728] | LAST[242]),
-            (&HIGH[..], LOW[728] | LAST[242]),
-            (&LAST[..], LOW[728] | HIGH[728]),
-        ] {
-            for mask in group {
-                for extra in 0u128..128 {
-                    for common in [0, other | (FIXED & !super::super::SELECTOR_MASK)] {
-                        let bits = u128::from(mask | common) | (extra << 64);
+        for group in GROUPS {
+            let mut mask = group.functions;
+            loop {
+                let others = !(group.functions | group.dependency | SELECTOR_MASK);
+                for extra in 0u128..256 {
+                    for common in [0, others] {
+                        let bits = u128::from(mask | group.dependency | common) | (extra << 64);
                         let inventory = Inventory::from_bits(bits);
                         assert_eq!(inventory.bits(), bits);
                         assert_eq!(inventory.union(inventory), inventory);
@@ -178,6 +212,10 @@ mod tests {
                         assert_eq!((unpacked.bits(), tag), (bits, 8));
                     }
                 }
+                if mask == 0 {
+                    break;
+                }
+                mask = (mask - 1) & group.functions;
             }
         }
     }

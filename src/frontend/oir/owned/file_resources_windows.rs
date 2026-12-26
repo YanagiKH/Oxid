@@ -129,7 +129,8 @@ pub(super) fn open(path: &[u8], mode: FileOpenMode) -> Result<i32, i32> {
         | FileOpenMode::Child
         | FileOpenMode::Connect
         | FileOpenMode::ConnectTls
-        | FileOpenMode::ConnectTlsHost => return Err(38),
+        | FileOpenMode::ConnectTlsHost
+        | FileOpenMode::ConnectTlsHostAsync => return Err(38),
         FileOpenMode::Locked => 0x0002 | 0x0100,
         FileOpenMode::Create => 0x0001 | 0x0100 | 0x0200,
         FileOpenMode::CreateNew => 0x0001 | 0x0100 | 0x0400,

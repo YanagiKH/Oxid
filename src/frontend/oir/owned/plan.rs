@@ -419,6 +419,10 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .is_some()
             || self
                 .witness
+                .experimental_function(Function::ConnectTlsHostAsync)
+                .is_some()
+            || self
+                .witness
                 .experimental_function(Function::ConnectTlsIpv4)
                 .is_some()
             || self
