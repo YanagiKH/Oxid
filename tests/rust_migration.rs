@@ -330,3 +330,170 @@ fn bounds_conversion_and_rejects_ambiguous_output_options() {
         assert!(String::from_utf8_lossy(&result.stderr).contains("Usage:"));
     }
 }
+
+#[test]
+fn local_calls_preserve_forward_declarations_recursion_and_short_circuiting() {
+    let project = Functions::new("calls");
+    let output = project.convert(
+        r#"
+        pub fn total(n: i32, enabled: bool) -> i32 {
+            let present = enabled && divides(42, n);
+            if present { add(sum(n), sum(n)) } else { 0 }
+        }
+        fn add(x: i32, y: i32) -> i32 { x + y }
+        fn divides(x: i32, y: i32) -> bool { x % y == 0 }
+        fn sum(n: i32) -> i32 {
+            if n <= 0 { 0 } else { add(n, sum(n - 1)) }
+        }
+        "#,
+        &["--checked-arithmetic"],
+    );
+    let module = project.run(
+        output,
+        r#"fn main() -> i32 {
+            if total(0, false) != 0 || total(5, true) != 0 { return 1; }
+            return total(6, true);
+        }"#,
+    );
+    assert!(module.contains("return add(sum(n), sum(n));"));
+    fs::write(project.0.join("math.ox"), module).unwrap();
+    fs::write(
+        project.0.join("main.ox"),
+        "mod math; fn main() -> i32 { return crate::math::total(6, true); }",
+    )
+    .unwrap();
+    let actual = Command::new(env!("CARGO_BIN_EXE_oxid"))
+        .current_dir(&project.0)
+        .args(["run", "main.ox", "--edition=typed-preview"])
+        .output()
+        .unwrap();
+    assert!(actual.status.success(), "{actual:?}");
+    assert_eq!(actual.stdout, b"42\n");
+}
+
+#[test]
+fn calls_cannot_escape_the_file_or_bypass_types_and_shadowing() {
+    let project = Functions::new("call-errors");
+    for (function, expected) in [
+        ("fn f() -> i32 { external(42) }", "in this file"),
+        ("fn f() -> i32 { crate::local(42) }", "qualified calls"),
+        ("fn f() -> i32 { local::<i32>(42) }", "qualified calls"),
+        ("fn f() -> i32 { local() }", "argument count"),
+        ("fn f() -> i32 { local(true) }", "type checking"),
+        ("fn f() -> bool { local(1) }", "type checking"),
+        ("fn f(local: i32) -> i32 { local(1) }", "local bindings"),
+        (
+            "fn f() -> i32 { let local = 7; local(1) }",
+            "local bindings",
+        ),
+        ("fn f() -> i32 { let op = local; op(1) }", "local bindings"),
+        ("fn f() -> i32 { (local)(42) }", "indirect calls"),
+        ("fn f() -> i32 { local(40 + 2) }", "--checked-arithmetic"),
+        (
+            "fn f(x: i32, x: i32) -> i32 { local(x) }",
+            "duplicate parameter",
+        ),
+        ("fn local() -> i32 { 0 }", "duplicate function"),
+        ("fn f() -> i32 { local(unsafe { 42 }) }", "unsafe blocks"),
+    ] {
+        let rust = format!("fn local(n: i32) -> i32 {{ n }}\n{function}");
+        let result = project.convert(&rust, &[]);
+        assert_eq!(result.status.code(), Some(1), "{function}: {result:?}");
+        assert!(result.stdout.is_empty());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("line 2") || error.contains("type checking"),
+            "{error}"
+        );
+        assert!(error.contains(expected), "{function}: {error}");
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn compare_migrated_calls_with_rust_after_source_removal() {
+    // Compile and translate the same tokens. Use Rust's own results as
+    // expectations for the interpreter and each relocated native executable.
+    macro_rules! reference {
+        ($($function:item)*) => {
+            $($function)*
+            const SOURCE: &str = stringify!($($function)*);
+        }
+    }
+    reference! {
+        pub fn evaluate(n: i32, divisor: i32) -> i32 {
+            if divisor != 0 && divides(n, divisor) {
+                sum(n)
+            } else {
+                fallback(n)
+            }
+        }
+        fn divides(n: i32, d: i32) -> bool { n % d == 0 }
+        fn sum(n: i32) -> i32 {
+            if n <= 0 { 0 } else { n + sum(n - 1) }
+        }
+        fn fallback(n: i32) -> i32 { if n < 0 { -1 } else { 0 } }
+    }
+    let project = Functions::new("native-calls");
+    let output = project.convert(SOURCE, &["--checked-arithmetic"]);
+    let mut main = String::from("fn main() -> i32 {\n");
+    for n in -4..=8 {
+        for divisor in [-2, 0, 1, 2, 3] {
+            let expected = evaluate(n, divisor);
+            main.push_str(&format!(
+                "    if evaluate({n}, {divisor}) != {expected} {{ return 1; }}\n"
+            ));
+        }
+    }
+    main.push_str("    return 42;\n}");
+    project.run(output, &main);
+    fs::write(
+        project.0.join("oxid.toml"),
+        r#"[project]
+name = "migrated"
+edition = "typed-preview"
+entry = "generated.ox"
+[build]
+entry-mode = "result"
+[execution]
+policy = "hosted"
+"#,
+    )
+    .unwrap();
+    let deployment = Functions::new("native-deployment");
+    for profile in ["dev", "release"] {
+        let built = Command::new(env!("CARGO_BIN_EXE_oxid"))
+            .current_dir(&project.0)
+            .args(["build", "--profile", profile])
+            .env(
+                "OXID_LLVM_BIN",
+                std::env::var_os("OXID_TEST_LLVM_BIN").unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        fs::copy(
+            project
+                .0
+                .join(".oxid/bin")
+                .join(format!("migrated{}", std::env::consts::EXE_SUFFIX)),
+            deployment
+                .0
+                .join(format!("{profile}{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+    }
+    drop(project);
+    for profile in ["dev", "release"] {
+        let ran = Command::new(
+            deployment
+                .0
+                .join(format!("{profile}{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .current_dir(&deployment.0)
+        .output()
+        .unwrap();
+        assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
+        assert_eq!(ran.stdout, b"42\n");
+    }
+}
