@@ -752,6 +752,32 @@ Empty and reversed ranges run no iterations. `break`, `continue` and `return`
 perform the usual resource cleanup. Inclusive ranges and general iterators
 are not available yet.
 
+## Collection loops
+
+Use `for value in values` when you need each value. The same loop works with
+arrays, borrowed slices and vectors of numbers or other copyable elements.
+
+```oxid
+fn total(values: &[i32]) -> i32 {
+    let mut sum = 0;
+    for value in values {
+        sum = sum + value;
+    }
+    return sum;
+}
+
+fn main() -> i32 {
+    let prices = [10, 20, 12];
+    return total(&prices);
+}
+```
+
+The loop copies one value at a time. It reads the length once, so it skips
+newly appended values. A change to a later element is visible when the loop
+reaches it. If you shorten a vector, break out of the loop before it tries
+to read a removed element. Use a [range loop](#range-loops) when you need
+the index.
+
 ## Generic functions
 
 Write a function once and let its arguments choose the type:

@@ -3048,7 +3048,7 @@ impl<'a> Resolver<'_, 'a> {
                     body,
                 } => {
                     // Bounds resolve in the outer scope before the index exists.
-                    let start = self.expression(*start)?;
+                    let start = start.map(|first| self.expression(first)).transpose()?;
                     let end = self.expression(*end)?;
                     if let Some(scope) = &mut self.storage.scope {
                         scope.enter(function.blocks[body.0].span)?;

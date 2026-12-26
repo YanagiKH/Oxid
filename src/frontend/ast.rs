@@ -602,7 +602,9 @@ pub enum StmtKind {
     },
     ForRange {
         name: Span,
-        start: ExprId,
+        /// An integer range starts at the explicit bound. For a collection,
+        /// start at zero, use its length as the end and bind the indexed value.
+        start: Option<ExprId>,
         end: ExprId,
         body: BodyBlockId,
     },
@@ -1660,8 +1662,14 @@ impl Program {
                             range_syntax = true;
                             enum_syntax.get_or_insert(statement.span);
                             valid(*name)
-                                && expr_valid(*start)
                                 && expr_valid(*end)
+                                && match start {
+                                    Some(first) => expr_valid(*first),
+                                    None => matches!(
+                                        self.expressions[end.0].kind,
+                                        ExprKind::ArrayLength { .. }
+                                    ),
+                                }
                                 && block_valid(*body)
                         }
                         StmtKind::If {
