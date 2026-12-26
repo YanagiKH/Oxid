@@ -6,7 +6,17 @@ fn canonical(out: &mut Emission, name: &str, target: hir::Ty, value: &str) -> St
     } else {
         ("i64", "9221120237041090560")
     };
-    writeln!(out, "  %{name}_nan = fcmp uno {} {value}, {value}\n  %{name}_canonical = bitcast {integer} {bits} to {}\n  %{name}_value = select i1 %{name}_nan, {} %{name}_canonical, {} {value}", ty(target), ty(target), ty(target), ty(target)).unwrap();
+    // The finite and infinite cases can keep the hardware result. This is
+    // only a branch prediction hint. The NaN comparison and replacement
+    // remain required even in optimized code.
+    let float = ty(target);
+    writeln!(out, "  %{name}_nan = fcmp uno {float} {value}, {value}").unwrap();
+    writeln!(
+        out,
+        "  %{name}_canonical = bitcast {integer} {bits} to {float}"
+    )
+    .unwrap();
+    writeln!(out, "  %{name}_value = select i1 %{name}_nan, {float} %{name}_canonical, {float} {value}, !prof !{{!\"branch_weights\", i32 1, i32 2000}}").unwrap();
     format!("%{name}_value")
 }
 pub(super) fn arithmetic(
