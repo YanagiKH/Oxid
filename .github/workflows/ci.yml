@@ -920,6 +920,8 @@ jobs:
         run: |
           python3 -B scripts/verify_macos_native.py target/debug/oxid target/release/oxid \
             --llvm-bin "$OXID_LLVM_BIN" --output "$RUNNER_TEMP/current-macos-native"
+          python3 -B scripts/verify_language_conformance.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-macos-native/conformance"
           python3 -B scripts/verify_typed_vectors.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/current-macos-native/typed-vectors" --llvm-bin "$OXID_LLVM_BIN"
           python3 -B scripts/verify_copy_records.py target/debug/oxid target/release/oxid \
@@ -1229,6 +1231,9 @@ jobs:
         run: |
           python -B scripts/verify_windows_native.py target/debug/oxid.exe target/release/oxid.exe `
             --llvm-bin "$env:OXID_LLVM_BIN" --output "$env:TEMP/current-windows-native"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/verify_language_conformance.py target/release/oxid.exe `
+            --output "$env:TEMP/current-windows-native/conformance"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain PE programs and raw transcripts
         if: always()
@@ -1589,6 +1594,8 @@ jobs:
         run: |
           python3 -B scripts/verify_current_native.py --repo . \
             --output "$RUNNER_TEMP/current-native" --llvm-bin "$OXID_LLVM_BIN"
+          python3 -B scripts/verify_language_conformance.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-native/conformance"
       - name: Verify the Oxid-authored scalar compiler
         shell: bash
         run: |
@@ -1808,6 +1815,8 @@ jobs:
           python3 -B scripts/verify_linux_arm64_native.py \
             --repo . --expected-head "$EXPECTED_HEAD" \
             --llvm-bin "$OXID_LLVM_BIN" --output "$RUNNER_TEMP/linux-arm64-native"
+          python3 -B scripts/verify_language_conformance.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/conformance"
           python3 -B scripts/verify_typed_vectors.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/linux-arm64-native/typed-vectors" --llvm-bin "$OXID_LLVM_BIN"
           python3 -B scripts/verify_copy_records.py target/debug/oxid target/release/oxid \

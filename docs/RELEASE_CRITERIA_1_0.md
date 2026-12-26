@@ -28,7 +28,7 @@ GPU／分散式訓練、完整 Rust crate／procedural macro 相容、完整 Pyt
 
 | 關卡 | 必要技術驗收 | 現況與剩餘工作 |
 |---|---|---|
-| **G1 語言穩定** | 版本化規格、支援矩陣、相容性／棄用／遷移政策與 conformance tests 相互對應；相容版本維持公開語意與 API，破壞性變更經 edition 或 major policy 處理。 | 未達。`typed-preview` 仍為 experimental；未指定 edition 的舊專案保留 legacy 行為。尚缺完整穩定規格與驗收套件。 |
+| **G1 語言穩定** | 版本化規格、支援矩陣、相容性／棄用／遷移政策與 conformance tests 相互對應；相容版本維持公開語意與 API，破壞性變更經 edition 或 major policy 處理。 | 未達。`typed-preview` 仍為 experimental；未指定 edition 的舊專案保留 legacy 行為。[語言範例](../spec/README.md#check-language-behavior)已比對直譯與兩種原生建置的結果、錯誤代碼和位置。完整穩定規格與驗收套件仍待完成。 |
 | **G2 安全核心** | 一般堆積配置、字串、可成長容器、借用、析構與並行安全契約可用；正向、compile-fail、邊界及組合案例覆蓋資源生命週期。 | 未達。已提供陣列、切片、可成長向量、[文字鍵對照表](../packages/text_map/README.md)和[單值堆積配置](../packages/boxed/README.md)。遞迴資料結構、自訂析構、儲存與回傳參照、跨執行緒所有權仍待完成。 |
 | **G3 正式原生編譯** | 五平台 native 建置、執行與除錯；可用的 debug/release profile、最佳化正確性、executable／static／shared library、可重現 clean／incremental build，以及一般 hosted execution policy。規模驗收建議採用十萬行有效、非重複填充的多模組專案。 | 未達。五平台已執行 CI 所涵蓋的原生程式。完整函式庫支援、除錯的平台與資料類型覆蓋、編譯器容量及大型專案驗收仍待完成。 |
 | **G4 完整 Runtime** | typed-native 檔案／二進位串流、程序、執行緒、同步、非同步 I/O、取消與資源釋放具有正式契約；HTTPS／資料庫服務通過負載測試（建議 48 小時）及逾時、取消、斷線、連線耗盡、部分寫入、重啟與正常關閉測試。 | 未達。原生程式可讀寫二進位檔案、取得獨佔鎖，並在背景預讀一般檔案。[檔案工作程序](../apps/file-worker/README.md)可同時讀取最多八個檔案並設定個別時限。[本機 TCP](TYPED_PROJECTS.md#accept-local-tcp-connections)可用非阻塞模式接收多個連線。[計數服務](../apps/counter-service/README.md)可同時處理八個本機 HTTP 請求，拒絕舊值不符的更新，並在寫入中斷時讀回完整紀錄。Linux 可使用 [OpenSSL 3 提供 HTTPS](../apps/counter-service/README.md#use-https-on-linux)，並讓多個服務程序共用 [SQLite 交易](../apps/counter-service/README.md#use-sqlite-on-linux)。服務會重用三條唯讀連線及一條寫入連線，可[取消背景查詢](TYPED_PROJECTS.md#run-a-query-in-the-background)，並用 [`/metrics`](../apps/counter-service/README.md#inspect-activity) 查看請求與連線狀態。通用執行緒、遠端網路 I/O、一般任務取消與長時間負載驗證仍待完成。 |

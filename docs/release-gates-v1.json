@@ -11,7 +11,7 @@
         "Versioned language specification, support matrix, compatibility and migration rules, and conformance tests covering the stable semantics."
       ],
       "remaining": [
-        "The typed edition is experimental; stable semantics and their complete conformance suite are not implemented."
+        "The typed edition is experimental. Selected examples check values, errors and source positions in the interpreter and native profiles. Stable semantics and complete conformance coverage remain unfinished."
       ]
     },
     {
