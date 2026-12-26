@@ -65,9 +65,11 @@ pub(in crate::frontend) enum Item {
     Spawn,
     TryWait,
     Terminate,
+    ConnectIpv4,
+    PollConnect,
 }
 impl Item {
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 53] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -119,6 +121,8 @@ impl Item {
         Self::Spawn,
         Self::TryWait,
         Self::Terminate,
+        Self::ConnectIpv4,
+        Self::PollConnect,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -160,6 +164,8 @@ impl Item {
             Self::SqlitePoll => "poll",
             Self::SqliteCancel => "cancel",
             Self::Terminate => "terminate",
+            Self::ConnectIpv4 => "connect_ipv4",
+            Self::PollConnect => "poll_connect",
             Self::TryWait => "try_wait",
             Self::Spawn => "spawn",
             Self::AllocationId => "allocation_id",
@@ -207,8 +213,10 @@ impl Item {
             | Self::SqlitePoll
             | Self::SqliteCancel
             | Self::Spawn
+            | Self::ConnectIpv4
             | Self::TryWait
             | Self::Terminate
+            | Self::PollConnect
             | Self::FileReadSome
             | Self::TryReadSome
             | Self::WaitReadable
@@ -232,7 +240,11 @@ impl Item {
             0 => ["alloc", "bytes", self.name()],
             3 if matches!(
                 self,
-                Self::ListenLoopback | Self::TryAccept | Self::EnableTls
+                Self::ListenLoopback
+                    | Self::TryAccept
+                    | Self::EnableTls
+                    | Self::ConnectIpv4
+                    | Self::PollConnect
             ) =>
             {
                 ["std", "net", self.name()]
@@ -294,6 +306,8 @@ impl Item {
             Self::SqlitePoll => Function::SqlitePoll,
             Self::SqliteCancel => Function::SqliteCancel,
             Self::Terminate => Function::Terminate,
+            Self::ConnectIpv4 => Function::ConnectIpv4,
+            Self::PollConnect => Function::PollConnect,
             Self::TryWait => Function::TryWait,
             Self::Spawn => Function::Spawn,
             Self::AllocationId => Function::AllocationId,
@@ -440,6 +454,8 @@ pub(in crate::frontend) enum Function {
     Spawn,
     TryWait,
     Terminate,
+    ConnectIpv4,
+    PollConnect,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -483,7 +499,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 45] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -527,6 +543,8 @@ impl Function {
         Self::Spawn,
         Self::TryWait,
         Self::Terminate,
+        Self::ConnectIpv4,
+        Self::PollConnect,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -561,6 +579,8 @@ impl Function {
             Self::SqlitePoll => Item::SqlitePoll,
             Self::SqliteCancel => Item::SqliteCancel,
             Self::Terminate => Item::Terminate,
+            Self::ConnectIpv4 => Item::ConnectIpv4,
+            Self::PollConnect => Item::PollConnect,
             Self::TryWait => Item::TryWait,
             Self::Spawn => Item::Spawn,
             Self::AllocationId => Item::AllocationId,
@@ -604,6 +624,7 @@ impl Function {
             | Self::TryAccept
             | Self::SqliteOpen
             | Self::Spawn
+            | Self::ConnectIpv4
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll
             | Self::Close
@@ -614,6 +635,7 @@ impl Function {
             | Self::SqliteStartQueryI32
             | Self::SqliteCancel
             | Self::Terminate
+            | Self::PollConnect
             | Self::EnableTls => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
             _ => None,
@@ -654,7 +676,7 @@ impl Function {
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
-            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn => {
+            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn | ConnectIpv4 => {
                 ([bytes(BorrowKind::Shared), unit, unit], 1)
             }
             ReadVariable => (
@@ -668,9 +690,8 @@ impl Function {
             FileReadSome | TryReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
             FileWriteSome | EnableTls | SqliteExecute | SqliteQueryI32 | SqliteStartExecute
             | SqliteStartQueryI32 => ([file, bytes(BorrowKind::Shared), unit], 2),
-            TryAccept | SyncAll | Close | SqlitePoll | SqliteCancel | TryWait | Terminate => {
-                ([file, unit, unit], 1)
-            }
+            TryAccept | SyncAll | Close | SqlitePoll | SqliteCancel | TryWait | Terminate
+            | PollConnect => ([file, unit, unit], 1),
             WaitReadable => ([file, scalar(Ty::I32), unit], 2),
             SeekAbsolute => ([file, scalar(Ty::I64), unit], 2),
             ArgBytes => ([scalar(Ty::I32), bytes(BorrowKind::Exclusive), unit], 2),
@@ -709,7 +730,7 @@ impl Signature {
 /// each actual iterator are included in compiler_carrier_bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(transparent)]
-pub(in crate::frontend) struct Inventory([u8; 8]);
+pub(in crate::frontend) struct Inventory([u8; 9]);
 #[path = "inventory_encoding.rs"]
 mod encoding;
 struct VectorItemCursor {
@@ -779,6 +800,8 @@ impl Item {
             Self::Spawn => 68,
             Self::TryWait => 69,
             Self::Terminate => 70,
+            Self::ConnectIpv4 => 71,
+            Self::PollConnect => 72,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -817,7 +840,7 @@ impl Inventory {
         self.bits() & (1u128 << (OWNED_VECTOR_ITEM_START + item as usize)) != 0
     }
     /// Candidate-only presence facts. These two explicit bits preserve the
-    /// original 0..37 domains and the same packed eight-byte representation.
+    /// original 0..37 domains and the packed catalog size.
     pub(in crate::frontend) fn admit_owned_vector(self, item: super::owned_vector::Item) -> Self {
         let vec = VECTOR_ITEM_START + super::vector::Item::Vec as usize;
         Self::from_bits(
@@ -851,7 +874,7 @@ impl Inventory {
         }
         None
     }
-    // Keep the legacy selector separate so it never shifts out a catalog bit.
+    // The low nibble of the final catalog byte selects the legacy imports.
     // Only dependency-complete inventories reach this path.
     pub(super) fn pack(self, legacy: u8) -> [u8; 9] {
         const {
@@ -893,15 +916,15 @@ impl Inventory {
             assert!(SQLITE_QUERY_ITEM_BIT < u64::BITS as usize);
         }
         debug_assert!(legacy < 9);
-        let mut packed = [0; 9];
-        packed[..8].copy_from_slice(&self.0);
-        packed[8] = legacy;
+        let mut packed = self.0;
+        debug_assert!(packed[8] < 16);
+        packed[8] = legacy | (packed[8] << 4);
         packed
     }
     pub(super) fn unpack(packed: [u8; 9]) -> (Self, u8) {
-        let mut inventory = Self::default();
-        inventory.0.copy_from_slice(&packed[..8]);
-        (inventory, packed[8])
+        let mut inventory = Self(packed);
+        inventory.0[8] >>= 4;
+        (inventory, packed[8] & 15)
     }
     pub fn contains(self, item: Item) -> bool {
         if matches!(
@@ -1022,7 +1045,7 @@ impl Inventory {
         Self::from_bits(self.bits() | other.bits())
     }
     pub fn is_empty(self) -> bool {
-        self.0 == [0; 8]
+        self.0 == [0; 9]
     }
     pub fn enums(self) -> usize {
         Enumeration::ALL
@@ -1114,8 +1137,8 @@ struct BitConversionCarriers {
     mask: u128,
     combined: u128,
     returned_bits: u128,
-    decoded: [u8; 8],
-    encoded: [u8; 8],
+    decoded: [u8; 9],
+    encoded: [u8; 9],
     returned_inventory: Inventory,
     encoded_mask: u64,
     groups: [u64; 6],
@@ -1268,11 +1291,11 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 43));
+        assert_eq!((all.enums(), all.functions()), (6, 45));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }
-        assert_eq!(std::mem::size_of::<Inventory>(), 8);
+        assert_eq!(std::mem::size_of::<Inventory>(), 9);
         assert_eq!(std::mem::align_of::<Inventory>(), 1);
     }
 }

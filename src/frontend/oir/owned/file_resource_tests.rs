@@ -508,3 +508,73 @@ fn process_admission_precedes_spawn_and_releases_exact_storage() {
     assert_eq!(heap.ledger.live_bytes, 0);
     assert_eq!(heap.ledger.live_allocations, 0);
 }
+
+#[test]
+fn outbound_tcp_reserves_space_before_connecting_and_balances_cleanup() {
+    use std::net::{Ipv4Addr, TcpListener};
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let address = peer.local_addr().unwrap().to_string();
+    let mut heap = Heap::default();
+    let mut fuel = usize::MAX;
+    let mode = FileOpenMode::Connect;
+    for invalid in [
+        "",
+        "localhost:80",
+        "127.0.1:80",
+        "127.0.0.1",
+        "127.0.0.1:",
+        "127.0.0.1:0",
+        "127.0.0.1:65536",
+        "256.0.0.1:1",
+        "1.2.3.4:+5",
+        "1.2.3.4:5 ",
+        "1.2.3.4:5\0",
+        "1.2.3.4:05",
+        "012.0.0.1:2",
+        "1.2.3.4:1:2",
+        "1..2.3:45",
+        "2001:db8::1",
+        "1.2.3.4:９",
+    ] {
+        assert!(
+            matches!(
+                heap.file_open_mode(invalid.as_bytes(), mode, &mut fuel),
+                Ok(OpenValue::Error(22))
+            ),
+            "{invalid:?}"
+        );
+        assert_eq!(heap.ledger.live_allocations, 0);
+    }
+    let charge = ALLOCATION_CHARGE + u64::from(TCP_CONTROL);
+    let mut short = address.len() * 2;
+    assert!(matches!(
+        heap.file_open_mode(address.as_bytes(), mode, &mut short),
+        Err(Failure::Fuel)
+    ));
+    heap.limit = charge - 1;
+    assert!(matches!(
+        heap.file_open_mode(address.as_bytes(), mode, &mut fuel),
+        Ok(OpenValue::MemoryLimit)
+    ));
+    assert_eq!(
+        peer.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    heap.limit = charge;
+    for _ in 0..3 {
+        let OpenValue::Opened(mut client) = heap
+            .file_open_mode(address.as_bytes(), mode, &mut fuel)
+            .unwrap()
+        else {
+            panic!("connect failed")
+        };
+        assert_eq!(heap.ledger.live_bytes, charge);
+        assert!(matches!(heap.try_accept(&client), Ok(OpenValue::Error(22))));
+        assert_eq!(heap.enable_tls(&client, b"none").unwrap(), Err(22));
+        assert_eq!(heap.file_close(&mut client).unwrap(), Ok(()));
+        assert_eq!(heap.poll_connect(&client).unwrap(), Err(9));
+    }
+    assert_eq!(heap.ledger.live_bytes, 0);
+    assert_eq!(heap.ledger.allocations, heap.ledger.releases);
+}

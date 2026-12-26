@@ -1,4 +1,4 @@
-//! Nonblocking IPv4 loopback sockets owned by the execution's resource registry.
+//! Nonblocking IPv4 sockets owned by the execution's resource registry.
 use super::*;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 
@@ -11,7 +11,24 @@ type Identity = std::cell::OnceCell<tls::Context>;
 #[cfg(not(target_os = "linux"))]
 type Identity = ();
 
+unsafe extern "C" {
+    fn oxid_connect_open(bytes: *const u8, length: i32, socket: *mut usize, state: *mut i32)
+        -> i32;
+    fn oxid_connect_poll(socket: usize) -> i32;
+    fn oxid_connect_close(socket: usize);
+}
+
+pub(super) struct Client(usize);
+impl Drop for Client {
+    fn drop(&mut self) {
+        // SAFETY: Each successful open transfers one socket and (on Windows)
+        // its Winsock reference to a single registered Client.
+        unsafe { oxid_connect_close(self.0) }
+    }
+}
+
 pub(super) enum Endpoint {
+    Client(Client, std::cell::Cell<i32>),
     Listener(TcpListener, Identity),
     #[cfg(target_os = "linux")]
     Encrypted(std::rc::Rc<tls::Session>),
@@ -85,6 +102,10 @@ impl Endpoint {
             Handle(0)
         }
         match self {
+            Self::Client(socket, status) => match status.get() {
+                0 => FileKind::Stream(Handle(socket.0)),
+                code => FileKind::SocketError(code),
+            },
             Self::Listener(value, _) => FileKind::Listening(raw(value)),
             #[cfg(target_os = "linux")]
             Self::Encrypted(session) => FileKind::Encrypted(std::rc::Rc::clone(session)),
@@ -94,6 +115,61 @@ impl Endpoint {
 }
 
 impl Heap {
+    pub(super) fn connect_ipv4(&mut self, address: &[u8]) -> Result<OpenValue> {
+        if !supported_host() {
+            return Ok(OpenValue::Error(38));
+        }
+        self.open_endpoint(|| {
+            let mut socket = 0;
+            let mut state = 0;
+            // SAFETY: open_file checked the length. Neither the address nor
+            // the two stack outputs are retained beyond this call.
+            let error = unsafe {
+                oxid_connect_open(
+                    address.as_ptr(),
+                    address.len() as i32,
+                    &mut socket,
+                    &mut state,
+                )
+            };
+            if error != 0 {
+                return Err(std::io::Error::from_raw_os_error(error));
+            }
+            Ok(Endpoint::Client(
+                Client(socket),
+                std::cell::Cell::new(state),
+            ))
+        })
+    }
+
+    pub(in crate::frontend::oir::owned) fn poll_connect(
+        &self,
+        file: &FileDescriptor,
+    ) -> Result<std::result::Result<(), i32>> {
+        let Some(node) = self.locate_file(file)? else {
+            return Ok(Err(9));
+        };
+        // SAFETY: Only a live TCP node has a tail containing an Endpoint.
+        let endpoint = unsafe {
+            if node.as_ref().capacity != TCP_NODE {
+                return Ok(Err(22));
+            }
+            &*node.as_ptr().add(1).cast::<Endpoint>()
+        };
+        let Endpoint::Client(socket, state) = endpoint else {
+            return Ok(Err(22));
+        };
+        if state.get() == 11 {
+            // SAFETY: The registry owns this socket throughout the poll.
+            // Reading SO_ERROR clears it. Keep the final result for later calls.
+            state.set(unsafe { oxid_connect_poll(socket.0) });
+        }
+        Ok(match state.get() {
+            0 => Ok(()),
+            code => Err(code),
+        })
+    }
+
     pub(in crate::frontend::oir::owned) fn listen_loopback(
         &mut self,
         port: i32,

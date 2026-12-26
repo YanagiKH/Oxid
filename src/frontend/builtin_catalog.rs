@@ -15,9 +15,8 @@ pub(super) mod termination;
 #[path = "vector_builtins.rs"]
 pub(super) mod vector;
 
-/// The first eight bytes hold the complete experimental inventory. The last
-/// byte selects one of the nine legacy input/output combinations. Keeping
-/// the tag in the payload avoids a second enum discriminant.
+/// The final byte combines extra imports with a four-bit selector for
+/// the nine legacy input/output combinations. The index remains nine bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct BuiltinSet {
     packed: [u8; 9],
@@ -65,14 +64,14 @@ pub(in crate::frontend) const fn builtin_set_control_bytes() -> usize {
 }
 impl BuiltinSet {
     pub fn legacy(self) -> Self {
-        Self::legacy_set(self.packed[8])
+        Self::legacy_set(self.packed[8] & 15)
     }
     pub fn experimental(self) -> experimental::Inventory {
         experimental::Inventory::unpack(self.packed).0
     }
     pub fn with_experimental(self, experimental: experimental::Inventory) -> Self {
         Self {
-            packed: experimental.pack(self.packed[8]),
+            packed: experimental.pack(self.packed[8] & 15),
         }
     }
     pub fn union(self, other: Self) -> Self {
@@ -363,7 +362,7 @@ mod compact_inventory_tests {
     fn compact_inventory_preserves_legacy_variants_and_all_extension_bits() {
         assert_eq!(experimental::Item::Take as u8, 14);
         assert_eq!(experimental::Function::Take as u8, 10);
-        assert_eq!(std::mem::size_of::<experimental::Inventory>(), 8);
+        assert_eq!(std::mem::size_of::<experimental::Inventory>(), 9);
         assert_eq!(std::mem::align_of::<experimental::Inventory>(), 1);
         assert_eq!(std::mem::size_of::<BuiltinSet>(), 8 + 1);
         assert_eq!(std::mem::align_of::<BuiltinSet>(), 1);
@@ -402,7 +401,7 @@ mod compact_inventory_tests {
                 assert!(accumulated.experimental().contains(item));
             }
             assert_eq!(accumulated.experimental().enums(), 6);
-            assert_eq!(accumulated.experimental().functions(), 43);
+            assert_eq!(accumulated.experimental().functions(), 45);
         }
     }
 }

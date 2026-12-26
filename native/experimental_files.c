@@ -524,7 +524,7 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
  * 10=open_async, 11=try_read_some, 12=wait_readable (scalar milliseconds),
  * 13=listen_loopback, 14=try_accept, 15=enable_tls,
  * 16=sqlite open, 17=execute, 18=query_i32, 19/20=submit, 21=poll, 22=cancel,
- * 23=spawn, 24=try_wait, 25=terminate. */
+ * 23=spawn, 24=try_wait, 25=terminate, 26=connect_ipv4, 27=poll_connect. */
 int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     int32_t length, uint64_t *fuel, void *result, uint64_t return_cost) {
     if (!fuel || !result) return OXID_BUFFER_DESCRIPTOR;
@@ -537,6 +537,9 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     }
 #endif
     if (operation < 0 || (operation > 12
+#ifdef OXID_TCP_RUNTIME
+        && operation != 26 && operation != 27
+#endif
 #ifdef OXID_TLS_RUNTIME
         && operation != 15
 #endif
@@ -547,7 +550,7 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
         && (operation < 23 || operation > 25)
 #endif
     )) return OXID_BUFFER_DESCRIPTOR;
-    if (operation >= 21 && operation != 23 && (bytes || length)) return OXID_BUFFER_DESCRIPTOR;
+    if (operation >= 21 && operation != 23 && operation != 26 && (bytes || length)) return OXID_BUFFER_DESCRIPTOR;
     int32_t milliseconds = 0;
     if (operation == 12) {
         if (bytes) return OXID_BUFFER_DESCRIPTOR;
@@ -556,7 +559,7 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     }
     if (length < 0) return OXID_BUFFER_BOUNDS;
     if (length && !bytes) return OXID_BUFFER_DESCRIPTOR;
-    int opening = operation < 2 || (operation >= 6 && operation <= 10) || operation == 16 || operation == 23;
+    int opening = operation < 2 || (operation >= 6 && operation <= 10) || operation == 16 || operation == 23 || operation == 26;
     int reading = operation == 2 || operation == 11;
     size_t result_size = opening ? sizeof(oxid_file_open_result) : sizeof(oxid_binary_result);
     if (overlaps(bytes, (size_t)length, result, result_size) ||
@@ -573,6 +576,12 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     *fuel -= work + return_cost;
     /* No fallible admission, allocation or loan check after the OS attempt. */
     if (opening) {
+#ifdef OXID_TCP_RUNTIME
+        if (operation == 26) {
+            if (file) return OXID_BUFFER_DESCRIPTOR;
+            return connect_endpoint(&execution_heap, bytes, length, result);
+        }
+#endif
 #ifdef OXID_CHILD_RUNTIME
         if (operation == 23) return spawn_child(&execution_heap, bytes, length, result);
 #endif
@@ -616,6 +625,9 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
             if (status->value) status->tag = 1;
 #endif
 #ifdef OXID_TCP_RUNTIME
+        } else if (operation == 27) {
+            status->value = poll_connection(node->capacity == OXID_TCP_NODE ? endpoint_for(node) : NULL);
+            if (status->value) status->tag = 1;
         } else if (node->capacity == OXID_TCP_NODE) {
             socket_delivery(endpoint_for(node), operation, reading, bytes, length, milliseconds, status);
 #endif

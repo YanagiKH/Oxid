@@ -378,6 +378,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::OpenAsync
             | Function::SqliteOpen
             | Function::Spawn
+            | Function::ConnectIpv4
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
@@ -388,6 +389,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Function::TryOpenLocked => FileOpenMode::Locked,
                     Function::OpenAsync => FileOpenMode::Async,
                     Function::Spawn => FileOpenMode::Child,
+                    Function::ConnectIpv4 => FileOpenMode::Connect,
                     Function::SqliteOpen => FileOpenMode::Sqlite,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),
@@ -593,6 +595,17 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Ok(0) if reading && !empty => Value::status(1, None, 0),
                     Ok(count) => Value::status(0, Some(count as i32), 4),
                     Err(code) => Value::status(if reading { 2 } else { 1 }, Some(code), 4),
+                }
+            }
+            Function::PollConnect => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                match self
+                    .heap
+                    .poll_connect(&file)
+                    .map_err(|failure| heap_failure(failure, span))?
+                {
+                    Ok(()) => Value::status(0, None, 0),
+                    Err(code) => Value::status(1, Some(code), 4),
                 }
             }
             Function::TryWait | Function::Terminate => {
