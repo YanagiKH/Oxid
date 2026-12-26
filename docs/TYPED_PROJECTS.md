@@ -369,12 +369,40 @@ It returns `OpenResult::Opened(file)` or an error. On Linux and macOS it
 rejects named pipes immediately, even when the path is a symbolic link.
 Use `open_read(&path)` when you want to read from a pipe.
 
+Use `std::fs::open_async(&path)` to read a regular file while your program
+does other work. The file opens synchronously. A worker then reads up to
+16 KiB at a time. Call `try_read_some(&mut file, &mut bytes)` to check for
+data. If it returns `ReadSomeStatus::Error(11)`, the buffer is unchanged.
+Do other work or call `read_some` to wait for the next bytes. To wait up
+to 500 milliseconds without consuming data, call
+`wait_readable(&mut file, 500)`. It returns `FileStatus::Ok` when a read
+can report bytes, EOF or a file error. A timeout returns
+`FileStatus::Error(11)`.
+
+Read only the first `n` bytes after `ReadSomeStatus::Data(n)`. Keep reading
+until `ReadSomeStatus::Eof`. Closing the file stops further reads and waits
+for any read in progress. Each program can keep up to eight such files open.
+See the [file operations](../spec/typed-preview.md#native-files) for limits
+and errors.
+
 Use `open_append(&path)` from `std::fs` to add bytes at the end of a file.
 It creates the file when needed and preserves existing contents.
 
 Use `create_new(&path)` to acquire a new file without overwriting an existing
 one. The existence check and creation happen together. An existing file returns
 `OpenResult::Error(17)` on Linux, macOS and Windows.
+
+Use `std::fs::try_open_locked(&path)` when several processes update the same
+local file. It opens a regular file for reading and writing, creating it if
+needed and keeping existing bytes. If a competing process holds the lock,
+the call returns `OpenResult::Error(11)` without waiting for the lock.
+Retry later or report that the file is busy.
+
+Keep the returned `File` open while working. Call `sync_all` if you need to
+flush writes, then `close` to release the lock. Leaving scope also releases
+it. All writers should use the same locking protocol. Keep the file in place
+while it is locked. Replacing the path can let another process lock a
+different file.
 
 Add the [file I/O library](../packages/file_io/oxid.toml) as a local dependency
 and import `read_exact` and `write_all` through its dependency name. `read_exact`
@@ -385,6 +413,16 @@ if an I/O error occurs.
 `copy` uses a nonempty buffer you provide, reads until EOF and returns the
 number of bytes written. It leaves both files open and reports read or write
 failures with the byte count so far.
+
+For an asynchronous file, use `read_exact_until` from the same library.
+Pass a deadline in milliseconds from `std::time::monotonic_millis`.
+`TimedRead::Complete` means the buffer is full. Both
+`TimedRead::TimedOut(n)` and `TimedRead::EndOfFile(n)` leave the first
+`n` bytes available to you. After a timeout you can resume with the rest
+of the buffer and a new deadline. `TimedRead::Error(error)` includes
+`error.transferred` and `error.code`. See the
+[file worker](../apps/file-worker/README.md#limit-time-spent-reading-each-file)
+for a command-line example.
 
 ## Build profiles
 

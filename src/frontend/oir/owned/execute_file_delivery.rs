@@ -80,6 +80,20 @@ pub(in super::super) fn control_bytes() -> usize {
 }
 
 #[allow(dead_code)]
+struct WaitCarriers<V> {
+    operand: Operand,
+    read: Result<V>,
+    value: V,
+    decoded: Option<Scalar>,
+    milliseconds: i32,
+    duration: std::time::Duration,
+    status: std::result::Result<(), i32>,
+}
+pub(in super::super) fn wait_control_bytes<V>() -> usize {
+    size_of::<WaitCarriers<V>>()
+}
+
+#[allow(dead_code)]
 struct SeekCarriers<V> {
     operand: Operand,
     read: Result<V>,
@@ -347,6 +361,8 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::OpenRegularRead
             | Function::Create
             | Function::CreateNew
+            | Function::TryOpenLocked
+            | Function::OpenAsync
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
@@ -354,6 +370,8 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Function::OpenRegularRead => FileOpenMode::ReadRegular,
                     Function::Create => FileOpenMode::Create,
                     Function::CreateNew => FileOpenMode::CreateNew,
+                    Function::TryOpenLocked => FileOpenMode::Locked,
+                    Function::OpenAsync => FileOpenMode::Async,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),
                 };
@@ -460,13 +478,14 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     byte_buffer::OpenValue::AllocationFailed => Value::status(3, None, 0),
                 }
             }
-            Function::FileReadSome | Function::FileWriteSome => {
+            Function::FileReadSome | Function::TryReadSome | Function::FileWriteSome => {
                 let (_, file) = self.file_parameter(frame, span)?;
                 let access = self
                     .heap
                     .file_access(&file)
                     .map_err(|failure| heap_failure(failure, span))?;
-                let reading = operation == Function::FileReadSome;
+                let access = access.polling(operation == Function::TryReadSome);
+                let reading = operation != Function::FileWriteSome;
                 let region = self.byte_region(
                     frame,
                     AccessBase::Parameter(ReferenceParamId(1)),
@@ -540,6 +559,24 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Ok(0) if reading && !empty => Value::status(1, None, 0),
                     Ok(count) => Value::status(0, Some(count as i32), 4),
                     Err(code) => Value::status(if reading { 2 } else { 1 }, Some(code), 4),
+                }
+            }
+            Function::WaitReadable => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                let operand = Operand {
+                    local: LocalId(0),
+                    span,
+                };
+                let Some(Scalar::I32(milliseconds)) = self.read(frame, operand)?.narrow() else {
+                    return Err(bad("file wait duration type", span));
+                };
+                let access = self
+                    .heap
+                    .file_access(&file)
+                    .map_err(|failure| heap_failure(failure, span))?;
+                match access.wait_readable(milliseconds) {
+                    Ok(()) => Value::status(0, None, 0),
+                    Err(code) => Value::status(1, Some(code), 4),
                 }
             }
             Function::SeekAbsolute => {

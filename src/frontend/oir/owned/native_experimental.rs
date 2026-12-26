@@ -826,9 +826,13 @@ fn file_operation<W: PlanWitness>(
         Function::OpenAppend => 6,
         Function::OpenRegularRead => 7,
         Function::CreateNew => 8,
+        Function::TryOpenLocked => 9,
+        Function::OpenAsync => 10,
+        Function::TryReadSome => 11,
+        Function::WaitReadable => 12,
         _ => unreachable!("closed file primitive"),
     };
-    let opening = matches!(code, 0 | 1 | 6 | 7 | 8);
+    let opening = matches!(code, 0 | 1 | 6..=10);
     let file = if opening {
         "null".to_owned()
     } else {
@@ -839,7 +843,19 @@ fn file_operation<W: PlanWitness>(
             AccessBase::Parameter(ReferenceParamId(0)),
         )
     };
-    let (bytes, length) = if opening || code < 4 {
+    let (bytes, length) = if operation == Function::WaitReadable {
+        // This operation has no byte loan. The scalar slot carries milliseconds.
+        let timeout = load_operand(
+            out,
+            f,
+            &format!("{name}_timeout"),
+            Operand {
+                local: LocalId(0),
+                span,
+            },
+        );
+        ("null".to_owned(), timeout)
+    } else if opening || code < 4 || code == 11 {
         let parameter = ReferenceParamId(usize::from(!opening));
         (
             base_pointer(
