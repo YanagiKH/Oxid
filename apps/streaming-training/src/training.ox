@@ -7,7 +7,9 @@ use crate::options::Options;
 use crate::options::Evaluation;
 use crate::reader::Result as StreamResult;
 use crate::reader::Error as StreamError;
+use crate::reader::Reader;
 use crate::reader::open_at;
+use crate::reader::open_prefetched_at;
 use crate::reader::next;
 use crate::reader::remaining;
 use crate::reader::feature_count;
@@ -19,17 +21,41 @@ pub struct Summary { pub epochs: i32, pub rows: i32, pub batches: u64, pub initi
 pub struct EvaluationSummary { pub rows: i32, pub loss: f64 }
 struct Measurement { loss: f64, digest: u32, rows: i32 }
 fn converted(problem: StreamError) -> Error { match problem { StreamError::Tensor(cause) => { return cause; }, StreamError::Io(code) => { return Error::IoError(code); }, StreamError::InvalidHeader => { return Error::InvalidStorage; }, StreamError::Truncated => { return Error::InvalidStorage; }, StreamError::TrailingData => { return Error::InvalidStorage; }, StreamError::InvalidBatchSize => { return Error::NegativeShape; }, StreamError::Poisoned => { return Error::InvalidStorage; }, StreamError::End => { return Error::InvalidStorage; }, StreamError::InvalidStartRow => { return Error::Bounds; }, } }
-fn create_model(path: &[u8], size: i32, start_row: i32) -> TensorResult<Model>{ let opened = open_at(&*path, size, start_row); match opened { StreamResult::Ok(reader) => { return crate::tensor::model::initialize(feature_count(&reader), 8, target_count(&reader), 42u32); }, StreamResult::Err(problem) => { return TensorResult::<Model>:: Err(converted(problem)); }, } }
-fn count_rows(path: &[u8], size: i32, start_row: i32) -> TensorResult<i32>{ let opened = open_at(&*path, size, start_row); match opened { StreamResult::Ok(reader) => { return TensorResult::Ok(remaining(&reader)); }, StreamResult::Err(problem) => { return TensorResult::<i32>:: Err(converted(problem)); }, } }
+fn dataset(path: &[u8], size: i32, start_row: i32, prefetch: bool) -> StreamResult<Reader> {
+    if prefetch { return open_prefetched_at(&*path, size, start_row); }
+    return open_at(&*path, size, start_row);
+}
+
+struct Dimensions { rows: i32, features: i32, targets: i32 }
+
+fn dimensions(options: &Options) -> TensorResult<Dimensions> {
+    // A background reader only needs the header here. Skip the prefix on data passes.
+    let mut start = options.start_row;
+    if options.prefetch { start = 0; }
+    let opened = dataset(&*options.path, options.size, start, options.prefetch);
+    match opened {
+        StreamResult::Ok(reader) => {
+            let rows = crate::reader::row_count(&reader);
+            if options.start_row >= rows { return TensorResult::<Dimensions>::Err(Error::Bounds); }
+            return TensorResult::Ok(Dimensions {
+                rows: rows - options.start_row,
+                features: feature_count(&reader),
+                targets: target_count(&reader),
+            });
+        },
+        StreamResult::Err(problem) => { return TensorResult::<Dimensions>::Err(converted(problem)); },
+    }
+}
+
 fn interrupted() -> Error { return Error::IoError(4); }
 
 fn evaluate(options: &Options, expected_rows: i32, model: &Model) -> TensorResult<Measurement>{
     return measure(&*options.path, options.size, options.start_row, expected_rows,
-        &*model, options.checkpoint_mode != 0);
+        &*model, options.checkpoint_mode != 0, options.prefetch);
 }
 
-fn measure(path: &[u8], size: i32, start: i32, expected_rows: i32, model: &Model, checksum: bool) -> TensorResult<Measurement> {
-    let opened = open_at(&*path, size, start);
+fn measure(path: &[u8], size: i32, start: i32, expected_rows: i32, model: &Model, checksum: bool, prefetch: bool) -> TensorResult<Measurement> {
+    let opened = dataset(&*path, size, start, prefetch);
     match opened {
         StreamResult::Ok(value) => {
             let mut reader = value;
@@ -64,7 +90,7 @@ pub fn evaluate_saved(options: &Evaluation) -> TensorResult<EvaluationSummary> {
     let loaded = crate::checkpoint::latest(&*options.checkpoints);
     match loaded {
         TensorResult::Ok(saved) => {
-            let measured = measure(&*options.path, options.size, options.start_row, 0, &saved.model, false);
+            let measured = measure(&*options.path, options.size, options.start_row, 0, &saved.model, false, false);
             match measured {
                 TensorResult::Ok(value) => {
                     return TensorResult::Ok(EvaluationSummary { rows: value.rows, loss: value.loss });
@@ -131,7 +157,7 @@ fn epoch(options: &Options, progress: Progress, model: &mut Model, random: &mut 
         // batch remains the last one in the epoch. The product stays in i32.
         if options.size <= (expected_rows - 1) / 8 { read_size = options.size * 8; }
     }
-    let opened = open_at(&*options.path, read_size, options.start_row);
+    let opened = dataset(&*options.path, read_size, options.start_row, options.prefetch);
     match opened {
         StreamResult::Ok(value) => {
             let mut reader = value;
@@ -270,11 +296,12 @@ pub fn run(options: &Options) -> TensorResult<Summary>{
         let ready = crate::checkpoint::empty(&*options.checkpoints);
         match ready { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return TensorResult::<Summary>::Err(error); }, }
     }
-    let counted = count_rows(&*options.path, options.size, options.start_row);
+    let counted = dimensions(&*options);
     match counted {
-        TensorResult::Ok(rows) => {
+        TensorResult::Ok(shape) => {
+            let rows = shape.rows;
             if options.checkpoint_mode == 2 { return resume(&*options, rows); }
-            let made = create_model(&*options.path, options.size, options.start_row);
+            let made = crate::tensor::model::initialize(shape.features, 8, shape.targets, 42u32);
             match made {
                 TensorResult::Ok(model) => { return fresh(&*options, rows, model); },
                 TensorResult::Err(error) => { return TensorResult::<Summary>:: Err(error); },
