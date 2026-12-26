@@ -233,7 +233,7 @@ def secure_requests(command, cwd, env):
             "https-eight-simultaneous-updates", "https-restart"]
 
 
-def database_requests(command, cwd, env):
+def database_requests(command, cwd, env, native):
     database = cwd / "counter.sqlite3"
     with test_identity() as (identity, cert, _):
         trust = ssl.create_default_context(cafile=str(cert))
@@ -264,22 +264,29 @@ def database_requests(command, cwd, env):
                     db.close()
                 gate = threading.Barrier(2, timeout=10)
 
-                def write(pair):
-                    port, value = pair
+                def write(arguments):
+                    port, expected, value = arguments
                     gate.wait()
-                    return update(port, 2147483647, value, trust)
+                    return update(port, expected, value, trust)
 
+                current = 2147483647
                 with ThreadPoolExecutor(max_workers=2) as pool:
-                    replies = list(pool.map(write, [(first, 12), (second, 34)]))
-                winners = [body["value"] for code, body in replies if code == 200]
-                require(len(winners) == 1 and winners[0] in (12, 34), f"lost update: {replies}")
-                for reply in replies:
-                    require(reply in [(200, {"value": winners[0]}), (409, {"value": winners[0]}),
-                                      (503, {"error": True})], f"invalid concurrent response: {reply}")
-                read_value(first, winners[0], trust)
-                read_value(second, winners[0], trust)
-        with serving(command, cwd, env, winners[0], **options) as port:
-            require(update(port, winners[0], 0, trust) == (200, {"value": 0}), "reset failed")
+                    for i in range(32 if native else 1):
+                        proposals = [(first, current, i * 2 + 1), (second, current, i * 2 + 2)]
+                        replies = list(pool.map(write, proposals))
+                        winners = [body["value"] for code, body in replies if code == 200]
+                        require(len(winners) == 1, f"lost update: {replies}")
+                        current = winners[0]
+                        for (_, _, proposed), reply in zip(proposals, replies):
+                            if reply[0] == 200:
+                                require(reply == (200, {"value": proposed}), f"wrong update: {reply}")
+                            else:
+                                require(reply in [(409, {"value": current}), (503, {"error": True})],
+                                        f"invalid concurrent response: {reply}")
+                read_value(first, current, trust)
+                read_value(second, current, trust)
+        with serving(command, cwd, env, current, **options) as port:
+            require(update(port, current, 0, trust) == (200, {"value": 0}), "reset failed")
     db = sqlite3.connect(database)
     try:
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "database integrity failed")
@@ -370,7 +377,7 @@ def exercise(command, cwd, env, native):
         db.unlink()
     if platform.system() == "Linux":
         cases += secure_requests(command, cwd, env)
-        cases += database_requests(command, cwd, env)
+        cases += database_requests(command, cwd, env, native)
     return cases
 
 
