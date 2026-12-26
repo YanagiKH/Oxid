@@ -86,7 +86,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 - **Local I/O** supports text files, directory listings, clocks and environment variables. Native projects also support binary streams, background reads and [exclusive file locks](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers).
 - **External programs:** launch processes, collect exit codes or standard output, and call Python, Java, or Go through process adapters
 - **C/C++ and host adapters:** four linked native helpers plus generated Python, Java, Go, C, and C++ adapters that launch Oxid
-- **Local HTTP and Discord logic:** reusable TCP listeners, timeout-bounded HTTP helpers, routing, and Discord command/interaction dispatch; gateway transport remains external
+- **Local HTTP and Discord logic:** [local TCP listeners](docs/TYPED_PROJECTS.md#accept-local-tcp-connections), an [HTTP counter](apps/counter-service/README.md) that saves updates, timeout-bounded HTTP helpers, routing, and Discord command/interaction dispatch; gateway transport remains external
 
 [Syntax](docs/SYNTAX.md) · [Runtime API](docs/API.md) · [Packages](docs/PACKAGES.md) · [Project tools](docs/COMMANDS.md) · [Interop](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
@@ -117,7 +117,8 @@ Run only trusted programs and review dependencies. Generated C/C++ process adapt
 For a [native project](docs/TYPED_PROJECTS.md), run `oxid new hello --edition typed-preview` and enter the `hello` directory.
 Use `oxid check`, `oxid run` and `oxid test` to check, run and test the project.
 Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs.
-Use `oxid profile .oxid/bin/hello` to measure runtime and peak memory. Native builds require LLVM 19.1.7 and system development tools.
+Use `oxid profile .oxid/bin/hello` to measure runtime and peak memory.
+Native builds require LLVM 19.1.7 and system development tools.
 See the [offline guide](docs/OFFLINE.md) for installation and rollback.
 
 Requires stable Rust and a C/C++ compiler. Run these commands in a Unix-like shell:
@@ -147,7 +148,7 @@ Read fields with the [JSON library](packages/json/README.md) or look up values b
 
 Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file.
 
-Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once.
+Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. You can also [convert standalone Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`.
 
 Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array.
 

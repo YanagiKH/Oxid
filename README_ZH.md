@@ -86,7 +86,7 @@ oxid test
 - **本機 I/O** 可讀寫文字檔、列出目錄、查詢時間和環境變數。原生專案也能處理二進位串流、在背景讀檔及使用[檔案獨佔鎖](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)。
 - **外部程式：** 啟動程序、取得結束碼或標準輸出，透過程序轉接器呼叫 Python、Java 或 Go
 - **C/C++ 與主程式轉接器：** 四個已連結的原生輔助函式，以及能啟動 Oxid 的 Python、Java、Go、C、C++ 轉接程式產生器
-- **本機 HTTP 與 Discord 邏輯：** 可重複使用的 TCP listener、有逾時限制的 HTTP 函式、路由，以及 Discord 指令與互動分派；gateway 傳輸仍由外部處理
+- **本機 HTTP 與 Discord 邏輯：** [本機 TCP 連線](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)、可儲存數值的 [HTTP 計數服務](apps/counter-service/README.md)、有逾時限制的 HTTP 函式、路由，以及 Discord 指令與互動分派；gateway 傳輸仍由外部處理
 
 [語法](docs/SYNTAX.md) · [執行環境 API](docs/API.md) · [套件](docs/PACKAGES.md) · [專案工具](docs/COMMANDS.md) · [跨語言串接](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
@@ -147,7 +147,7 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 用[檔案工作程序](apps/file-worker/README.md) 計算檔案大小、重試找不到的檔案或取消工作。加上 `--jobs 4 --timeout-ms 2000`，就能同時讀取最多四個檔案，每個檔案限時兩秒。
 
-從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。
+從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也可將使用 `i32` 和 `bool` 的[獨立 Rust 函式轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)。
 
 建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。
 

@@ -86,7 +86,7 @@ oxid test
 - **ローカル I/O** でテキストファイルの読み書き、ディレクトリ一覧の取得、時刻や環境変数の確認ができます。ネイティブプロジェクトではバイナリストリーム、バックグラウンドでの読み込み、[ファイルの排他ロック](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)も使えます。
 - **外部プログラム：** プロセスの起動、終了コードや標準出力の取得、プロセスアダプターによる Python・Java・Go の呼び出し
 - **C/C++ とホストアダプター：** リンク済みの四つのネイティブ補助関数と、Oxid を起動する Python・Java・Go・C・C++ アダプターの生成
-- **ローカル HTTP と Discord ロジック：** 再利用可能な TCP リスナー、タイムアウト付き HTTP 関数、ルーティング、Discord コマンドとインタラクションの振り分け。ゲートウェイ通信は外部で処理
+- **ローカル HTTP と Discord ロジック：** [ローカル TCP 接続](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)、値を保存する [HTTP カウンター](apps/counter-service/README.md)、タイムアウト付き HTTP 関数、ルーティング、Discord コマンドとインタラクションの振り分け。ゲートウェイ通信は外部で処理
 
 [構文](docs/SYNTAX.md) · [ランタイム API](docs/API.md) · [パッケージ](docs/PACKAGES.md) · [プロジェクトツール](docs/COMMANDS.md) · [言語間連携](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
@@ -147,7 +147,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [ファイル処理ワーカー](apps/file-worker/README.md)でバイト数を数え、ファイルが見つからない場合の再試行や処理のキャンセルを試せます。`--jobs 4 --timeout-ms 2000` を指定すると、最大4ファイルを同時に読み込み、1ファイルあたりの制限時間を2秒に設定できます。
 
-C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。
+C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。`i32` と `bool` を使う[独立した Rust 関数を Oxid に変換](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)することもできます。
 
 [Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。
 
