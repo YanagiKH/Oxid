@@ -77,6 +77,31 @@ def stop_worker(command, cwd, environment, signum, partial):
                 child.wait()
 
 
+def stop_during_read(command, cwd, environment, path):
+    with subprocess.Popen(list(map(str, command)), cwd=cwd, env=environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        try:
+            child.stdin.write(b"empty\nlarge\nempty\n")
+            child.stdin.flush()
+            require(read_line(child, 15) == b"OK 0 1\n", "worker did not start")
+            deadline = time.monotonic() + 10
+            handles = Path("/proc") / str(child.pid) / "fd"
+            while True:
+                require(child.poll() is None and time.monotonic() < deadline,
+                        "worker never opened the large input")
+                if any(handle.resolve() == path for handle in handles.iterdir()):
+                    break
+                time.sleep(0.001)
+            child.send_signal(signal.SIGTERM)
+            require(child.wait(timeout=5) == 130, "worker failed to stop during a timed read")
+            require(child.stdout.read() == b"" and child.stderr.read() == b"",
+                    "worker emitted output for a cancelled job")
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
 def limit_files():
     _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (24, hard))
@@ -148,18 +173,43 @@ def exercise(command, cwd, environment, *, native):
     run(command, cwd, environment, payload=b"pipe\npipe-link\nfile-link\n",
         stdout=absent * 2 + b"OK 131328 1\n")
     run(command, cwd, environment, stdout=b"")
-    usage = b"Usage: file-worker [--help] < paths.txt\n"
+    usage = b"Usage: file-worker [--help | --timeout-ms N] < paths.txt\n"
+    timed = [*command, "--timeout-ms"]
+    for args in ([], [""], ["-1"], ["3s"], ["2147483648"], ["00000000001"], ["1", "2"]):
+        run([*timed, *args], cwd, environment, status=64, stdout=b"", stderr=usage)
+    run([*timed, "0"], cwd, environment, payload=b"empty\npipe\nfile-link\n",
+        stdout=b"ERR timeout 1\n" + absent + b"ERR timeout 1\n")
+    run([*timed, "2147483647"], cwd, environment,
+        payload=b"data with spaces\r\nempty\npipe-link\nfile-link",
+        stdout=b"OK 131328 1\nOK 0 1\n" + absent + b"OK 131328 1\n")
+    stop_worker([*timed, "15000"], cwd, environment, signal.SIGTERM, partial=False)
     run([*command, "--help"], cwd, environment, stdout=usage)
     run([*command, "unexpected"], cwd, environment, status=64, stdout=b"", stderr=usage)
     stop_worker(command, cwd, environment, signal.SIGTERM, partial=False)
     stop_worker(command, cwd, environment, signal.SIGINT, partial=True)
-    cases = ["records-and-retries", "file-and-pipe-links", "eof", "help", "usage", "sigterm", "sigint"]
+    cases = ["records-and-retries", "file-and-pipe-links", "eof", "help", "usage", "sigterm", "sigint",
+             "timeout-arguments", "expired-read", "timed-multiblock", "timed-sigterm"]
     if native:
         run(command, cwd, environment, payload=b"empty\npipe\nempty\n" * 500,
             stdout=(b"OK 0 1\n" + absent + b"OK 0 1\n") * 500, preexec=limit_files)
+        run([*timed, "15000"], cwd, environment, payload=b"file-link\nempty\n" * 32,
+            stdout=b"OK 131328 1\nOK 0 1\n" * 32, preexec=limit_files)
+        cases.append("timed-jobs-under-24-descriptors")
         closed_output(command, cwd, environment)
         cases += ["1500-jobs-under-24-descriptors", "closed-output"]
         if platform.system() == "Linux":
+            large = cwd / "large"
+            with large.open("wb") as file:
+                file.truncate(4 * 1024**3)
+            try:
+                started = time.monotonic()
+                run([*timed, "200"], cwd, environment, payload=b"large\nempty\n",
+                    stdout=b"ERR timeout 1\nOK 0 1\n")
+                require(time.monotonic() - started >= 0.19, "worker expired its read too early")
+                stop_during_read([*timed, "60000"], cwd, environment, large.resolve())
+            finally:
+                large.unlink()
+            cases += ["timeout-and-next-job", "sigterm-during-read"]
             stop_blocked_output(command, cwd, environment)
             cases.append("sigterm-while-stdout-full")
     return cases
@@ -169,8 +219,11 @@ def verify(compiler, llvm, output):
     output = output.resolve()
     require(ROOT not in (output, *output.parents), "use an output directory outside the repository")
     output.mkdir(parents=True, exist_ok=False)
-    project = output / "source"
-    shutil.copytree(PROJECT, project, ignore=shutil.ignore_patterns(".oxid", "oxid.lock"))
+    source = output / "source"
+    project = source / "apps/file-worker"
+    for relative in (PROJECT.relative_to(ROOT), Path("packages/file_io")):
+        shutil.copytree(ROOT / relative, source / relative,
+                        ignore=shutil.ignore_patterns(".oxid", "oxid.lock"))
     environment = dict(os.environ, OXID_LLVM_BIN=str(llvm), OXID_CACHE_DIR=str(output / "cache"))
     environment.pop("OXID_PATH", None)
     run([compiler, "check"], project, environment)
@@ -183,11 +236,11 @@ def verify(compiler, llvm, output):
     run([compiler, "package", "--frozen", "--output", archive], project, environment)
     checksum = digest(archive)
     run([compiler, "package", "--verify", archive, "--sha256", checksum], output, environment)
-    shutil.move(project, output / "source-before-extraction")
+    shutil.move(source, output / "source-before-extraction")
     extracted = output / "unpacked"
     run([compiler, "package", "--extract", archive, "--sha256", checksum, "--output", extracted],
         output, environment)
-    project = extracted / "source"
+    project = extracted / "source/apps/file-worker"
     run([compiler, "test", "--frozen"], project, environment, stderr=TEST_REPORT)
     report["archive_sha256"] = checksum
     builds = {}
@@ -205,7 +258,7 @@ def verify(compiler, llvm, output):
                     and body[16:20] == linux_native_target.elf_identity(), "wrong host ELF")
         builds[profile] = executable
 
-    shutil.move(project, output / "extracted-source")
+    shutil.move(extracted, output / "extracted-source")
     for profile, executable in builds.items():
         report[profile] = {"binary_sha256": digest(executable),
                            "cases": exercise([executable], executable.parent, {}, native=True)}

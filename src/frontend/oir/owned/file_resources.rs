@@ -777,6 +777,16 @@ impl FileAccess {
         }
     }
 
+    pub(in crate::frontend::oir::owned) fn wait_readable(
+        self,
+        milliseconds: i32,
+    ) -> std::result::Result<(), i32> {
+        let Some(reader) = self.reader else {
+            return Err(if self.fd.is_some() { 22 } else { 9 });
+        };
+        reader.wait(milliseconds)
+    }
+
     pub(in crate::frontend::oir::owned) fn polling(mut self, enabled: bool) -> Self {
         self.poll = enabled;
         self

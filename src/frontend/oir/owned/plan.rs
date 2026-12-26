@@ -408,6 +408,13 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .experimental_function(Function::OpenAsync)
                 .is_some()
     }
+    pub(super) fn has_file_wait(&self) -> bool {
+        self.witness
+            .experimental_function(
+                crate::frontend::builtin_catalog::experimental::Function::WaitReadable,
+            )
+            .is_some()
+    }
     pub(super) fn has_file_seek(&self) -> bool {
         self.witness
             .experimental_function(

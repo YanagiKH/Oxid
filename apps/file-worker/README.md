@@ -26,3 +26,17 @@ Close the input to finish after the queued jobs. On Linux and macOS, press
 Ctrl+C or send SIGTERM to stop the worker. It exits with status 130 and may
 leave jobs without responses. A failed job still allows later jobs to run.
 A stream failure ends the worker with status 74.
+
+## Limit time spent reading each file
+
+Pass `--timeout-ms` with a whole number of milliseconds from 0 to 2147483647.
+
+```sh
+printf '%s\n' data.bin README.md | .oxid/bin/file-worker --timeout-ms 2000
+```
+
+The time limit starts after a file opens. If reading it takes too long,
+the worker reports `ERR timeout 1` on the first attempt and moves on to the
+next path. Zero expires immediately. Omit the option to read without a time
+limit. Opening, retry delays and closing are outside this limit. Closing
+waits for any operating system read already in progress.

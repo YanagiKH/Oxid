@@ -373,7 +373,11 @@ Use `std::fs::open_async(&path)` to read a regular file while your program
 does other work. The file opens synchronously. A worker then reads up to
 16 KiB at a time. Call `try_read_some(&mut file, &mut bytes)` to check for
 data. If it returns `ReadSomeStatus::Error(11)`, the buffer is unchanged.
-Do other work or call `read_some` to wait for the next bytes.
+Do other work or call `read_some` to wait for the next bytes. To wait up
+to 500 milliseconds without consuming data, call
+`wait_readable(&mut file, 500)`. It returns `FileStatus::Ok` when a read
+can report bytes, EOF or a file error. A timeout returns
+`FileStatus::Error(11)`.
 
 Read only the first `n` bytes after `ReadSomeStatus::Data(n)`. Keep reading
 until `ReadSomeStatus::Eof`. Closing the file stops further reads and waits
@@ -409,6 +413,16 @@ if an I/O error occurs.
 `copy` uses a nonempty buffer you provide, reads until EOF and returns the
 number of bytes written. It leaves both files open and reports read or write
 failures with the byte count so far.
+
+For an asynchronous file, use `read_exact_until` from the same library.
+Pass a deadline in milliseconds from `std::time::monotonic_millis`.
+`TimedRead::Complete` means the buffer is full. Both
+`TimedRead::TimedOut(n)` and `TimedRead::EndOfFile(n)` leave the first
+`n` bytes available to you. After a timeout you can resume with the rest
+of the buffer and a new deadline. `TimedRead::Error(error)` includes
+`error.transferred` and `error.code`. See the
+[file worker](../apps/file-worker/README.md#limit-time-spent-reading-each-file)
+for a command-line example.
 
 ## Build profiles
 

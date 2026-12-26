@@ -47,6 +47,7 @@ _Static_assert(offsetof(oxid_file_open_result, value) == 8, "file result payload
 #include <process.h>
 #else
 #include <pthread.h>
+#include <time.h>
 #endif
 typedef struct {
 #if defined(_WIN32)
@@ -110,6 +111,78 @@ static void *prefetch(void *argument) {
     return 0;
 }
 
+#if !defined(_WIN32)
+static int init_reader_condition(oxid_reader *r) {
+#if defined(__linux__) && defined(CLOCK_MONOTONIC)
+    pthread_condattr_t attr;
+    int result = pthread_condattr_init(&attr);
+    if (result) return result;
+    result = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    if (!result) result = pthread_cond_init(&r->changed, &attr);
+    pthread_condattr_destroy(&attr);
+    return result;
+#else
+    return pthread_cond_init(&r->changed, NULL);
+#endif
+}
+#endif
+
+/* Hold the lock while inspecting the predicate, release it during each wait.
+ * Keep one monotonic deadline across spurious wakeups. */
+static int wait_for_block(oxid_reader *r, int32_t milliseconds) {
+    if (r->ready) return 0;
+    if (!milliseconds) return 11;
+#if defined(_WIN32)
+    ULONGLONG deadline = GetTickCount64() + (DWORD)milliseconds;
+    while (!r->ready) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return 11;
+        if (!SleepConditionVariableSRW(&r->changed, &r->lock, (DWORD)(deadline - now), 0)) {
+            if (GetLastError() != ERROR_TIMEOUT) return EIO;
+            return r->ready ? 0 : 11;
+        }
+    }
+#elif (defined(__linux__) && defined(CLOCK_MONOTONIC)) || defined(__APPLE__)
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline)) return EIO;
+    deadline.tv_sec += milliseconds / 1000;
+    deadline.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        ++deadline.tv_sec;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    while (!r->ready) {
+#if defined(__APPLE__)
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now)) return EIO;
+        struct timespec remaining = {deadline.tv_sec - now.tv_sec, deadline.tv_nsec - now.tv_nsec};
+        if (remaining.tv_nsec < 0) {
+            --remaining.tv_sec;
+            remaining.tv_nsec += 1000000000L;
+        }
+        if (remaining.tv_sec < 0) return 11;
+        int error = pthread_cond_timedwait_relative_np(&r->changed, &r->lock, &remaining);
+#else
+        int error = pthread_cond_timedwait(&r->changed, &r->lock, &deadline);
+#endif
+        if (error == ETIMEDOUT) return r->ready ? 0 : 11;
+        if (error) return EIO;
+    }
+#else
+    /* Standalone C clients can omit the POSIX clock feature set. */
+    return 38;
+#endif
+    return 0;
+}
+static int wait_readable(oxid_allocation *node, int32_t milliseconds) {
+    if (node->capacity != OXID_ASYNC_FILE_NODE || milliseconds < 0) return EINVAL;
+    oxid_reader *r = reader_for(node);
+    reader_lock(r);
+    int error = wait_for_block(r, milliseconds);
+    reader_unlock(r);
+    return error;
+}
+
 static int start_reader(oxid_allocation *node, int fd) {
     oxid_reader *r = reader_for(node);
     memset(r, 0, sizeof *r);
@@ -121,7 +194,7 @@ static int start_reader(oxid_allocation *node, int fd) {
     if (!r->thread) return 11;
 #else
     if (pthread_mutex_init(&r->lock, NULL)) return 11;
-    if (pthread_cond_init(&r->changed, NULL)) {
+    if (init_reader_condition(r)) {
         pthread_mutex_destroy(&r->lock);
         return 11;
     }
@@ -356,10 +429,16 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
 
 /* Operation 0=open_read, 1=create, 2=read_some, 3=write_some, 4=sync_all,
  * 5=close, 6=open_append, 7=open_regular_read, 8=create_new, 9=try_open_locked,
- * 10=open_async, 11=try_read_some. */
+ * 10=open_async, 11=try_read_some, 12=wait_readable (scalar milliseconds). */
 int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     int32_t length, uint64_t *fuel, void *result, uint64_t return_cost) {
-    if (operation < 0 || operation > 11 || !fuel || !result) return OXID_BUFFER_DESCRIPTOR;
+    if (operation < 0 || operation > 12 || !fuel || !result) return OXID_BUFFER_DESCRIPTOR;
+    int32_t milliseconds = 0;
+    if (operation == 12) {
+        if (bytes) return OXID_BUFFER_DESCRIPTOR;
+        milliseconds = length;
+        length = 0;
+    }
     if (length < 0) return OXID_BUFFER_BOUNDS;
     if (length && !bytes) return OXID_BUFFER_DESCRIPTOR;
     int opening = operation < 2 || (operation >= 6 && operation <= 10);
@@ -389,6 +468,9 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
             if (error) { status->tag = 1; status->value = error; }
         } else if (!node) {
             status->tag = reading ? 2 : 1; status->value = EBADF;
+        } else if (operation == 12) {
+            status->value = wait_readable(node, milliseconds);
+            if (status->value) status->tag = 1;
         } else if (node->capacity == OXID_ASYNC_FILE_NODE) {
             if (reading) read_buffered(reader_for(node), bytes, (size_t)length, operation == 11, status);
             else { status->tag = 1; status->value = EBADF; }
