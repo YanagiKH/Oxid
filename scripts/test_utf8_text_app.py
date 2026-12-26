@@ -10,8 +10,70 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import benchmark_utf8_application as benchmark
 import verify_utf8_text_app as app
 from benchmark_utf8_application import record_confidence_intervals, rss_bytes
+
+
+class Utf8Budget(unittest.TestCase):
+    def setUp(self):
+        self.rows = {
+            name: {"times_ns": {"oxid": [125] * 30, "rust": [100] * 30},
+                   "rss_samples_bytes": {"oxid": [150] * 30, "rust": [100] * 30}}
+            for name in ("ascii-log", "mixed-newlines", "multilingual")
+        }
+
+    def test_inclusive_limits_and_exact_even_median(self):
+        self.assertTrue(benchmark.evaluate_budget(self.rows, 30)["passed"])
+        row = self.rows["ascii-log"]
+        row["times_ns"]["oxid"] = [125, 126] * 15
+        result = benchmark.evaluate_budget(self.rows, 30)
+        self.assertEqual(result["violations"], ["geometric mean time"])
+        self.assertFalse(result["passed"])
+
+    def test_workload_outlier_and_peak_cannot_be_hidden_by_fast_inputs(self):
+        for row in self.rows.values():
+            row["times_ns"]["oxid"] = [25] * 30
+        row = self.rows["mixed-newlines"]
+        row["times_ns"]["oxid"] = [200] * 30
+        self.assertTrue(benchmark.evaluate_budget(self.rows, 30)["passed"])
+        row["times_ns"]["oxid"] = [201] * 30
+        row["rss_samples_bytes"]["oxid"][0] = 151
+        result = benchmark.evaluate_budget(self.rows, 30)
+        self.assertEqual(result["violations"], ["mixed-newlines median time", "mixed-newlines peak RSS"])
+
+    def test_incomplete_corpus_and_bad_samples_cannot_pass(self):
+        with self.assertRaises(ValueError):
+            benchmark.evaluate_budget(self.rows, 29)
+        for metric in ("times_ns", "rss_samples_bytes"):
+            for language in ("oxid", "rust"):
+                for bad in ([10] * 29, [10] * 31, [0] * 30, [False] * 30, [1.0] * 30):
+                    copy_rows = copy.deepcopy(self.rows)
+                    copy_rows["ascii-log"][metric][language] = bad
+                    with self.assertRaises(ValueError):
+                        benchmark.evaluate_budget(copy_rows, 30)
+        del self.rows["multilingual"]
+        with self.assertRaises(ValueError):
+            benchmark.evaluate_budget(self.rows, 30)
+
+    def test_exceeded_budget_writes_all_samples_before_returning_failure(self):
+        self.rows["multilingual"]["times_ns"]["oxid"] = [201] * 30
+        for row in self.rows.values():
+            row["oxid_over_rust"] = row["times_ns"]["oxid"][0] / 100
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "result.json"
+            args = ["benchmark_utf8_application.py", "--check-budget", "--output", str(output),
+                    "--oxid", __file__, "--llvm-bin", directory, "--time-bin", __file__]
+            with patch("sys.argv", args), patch.object(benchmark, "prepare", return_value=({}, {})), \
+                    patch.object(benchmark, "verify_semantics", return_value={"controls": True}), \
+                    patch.object(benchmark, "compare", return_value=self.rows) as compare, \
+                    patch("sys.stderr"), patch("sys.stdout"):
+                self.assertEqual(benchmark.main(), 1)
+                self.assertEqual(compare.call_args.args[-1], 30)
+            report = json.loads(output.read_bytes())
+            self.assertFalse(report["budget"]["passed"])
+            self.assertEqual(report["workloads"]["multilingual"]["times_ns"]["oxid"], [201] * 30)
+            self.assertEqual(len(report["geometric_mean_ratio_ci95"]), 2)
 
 
 class Utf8Oracle(unittest.TestCase):
