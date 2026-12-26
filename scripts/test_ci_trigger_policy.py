@@ -1547,7 +1547,7 @@ NATIVE_EVIDENCE_DIRECTORIES = (
     'current-copy-record-native', 'current-copy-record-vector-native',
     'current-owned-record-vector-native', 'current-owned-text-native',
     'current-utf8-characters-native', 'current-utf8-text-application',
-    'current-native-files', 'current-file-worker', 'current-counter-service', 'current-cpu-training', 'current-optimizer-math',
+    'current-native-files', 'current-file-worker', 'current-retry', 'current-counter-service', 'current-cpu-training', 'current-optimizer-math',
     'current-optimizer-checkpoints', 'current-optimizer-training',
     'current-data-pipeline', 'current-minibatch-training',
     'current-streaming-training', 'current-sequence-training', 'current-seekable-streaming',
@@ -1609,11 +1609,12 @@ class NativeProjectEvidenceTests(unittest.TestCase):
 
     def test_native_checkout_and_complete_explicit_container_evidence_roster(self):
         _, paths = require_native_project_evidence(self.native)
-        self.assertEqual(len(paths), 37)
-        self.assertEqual(len(set(paths)), 37)
+        self.assertEqual(len(paths), 38)
+        self.assertEqual(len(set(paths)), 38)
         added = {
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-scalar-compiler",
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker",
+            "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-retry",
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-counter-service",
             "${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-sequence-training",
         }

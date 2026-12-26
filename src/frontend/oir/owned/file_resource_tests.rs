@@ -457,3 +457,54 @@ fn sqlite_lifetime_rollback_and_statement_errors_leave_a_reusable_connection() {
     assert_eq!(heap.ledger.live_bytes, 0);
     assert_eq!(heap.ledger.allocations, heap.ledger.releases);
 }
+
+#[test]
+fn process_admission_precedes_spawn_and_releases_exact_storage() {
+    let path = Path::new();
+    let mut args = b"/usr/bin/touch\0".to_vec();
+    args.extend_from_slice(path.bytes());
+    let mut heap = Heap::default();
+    let spawn = |heap: &mut Heap| {
+        let mut fuel = usize::MAX;
+        heap.file_open_mode(&args, FileOpenMode::Child, &mut fuel)
+    };
+    let charge = ALLOCATION_CHARGE + u64::from(CHILD_CONTROL);
+    heap.limit = charge - 1;
+    assert!(matches!(spawn(&mut heap), Ok(OpenValue::MemoryLimit)));
+    heap.limit = charge;
+    for boundary in [Boundary::Allocate, Boundary::Initialize, Boundary::Commit] {
+        heap.fault = Some((boundary, 0));
+        assert!(matches!(spawn(&mut heap), Ok(OpenValue::AllocationFailed)));
+        assert_eq!(heap.ledger.live_allocations, 0);
+        assert_eq!(heap.ledger.live_bytes, 0);
+    }
+    let mut fuel = args.len() * 2;
+    assert!(matches!(
+        heap.file_open_mode(&args, FileOpenMode::Child, &mut fuel),
+        Err(Failure::Fuel)
+    ));
+    assert!(!path.0.exists());
+    let mut child = match spawn(&mut heap).unwrap() {
+        OpenValue::Opened(handle) => handle,
+        OpenValue::Error(38) => {
+            assert_eq!(heap.ledger.live_bytes, 0);
+            return;
+        }
+        _ => panic!("cannot launch touch"),
+    };
+    assert_eq!(heap.ledger.live_bytes, charge);
+    assert_eq!(heap.file_sync(&child).unwrap(), Err(9));
+    assert_eq!(heap.file_seek_absolute(&child, 0).unwrap(), Err(9));
+    assert_eq!(heap.file_access(&child).unwrap().wait_readable(0), Err(9));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while heap.poll_child(&child, false).unwrap() == Err(11) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(heap.poll_child(&child, false).unwrap(), Ok(0));
+    assert!(path.0.exists());
+    heap.file_close(&mut child).unwrap().unwrap();
+    assert_eq!(heap.poll_child(&child, true).unwrap(), Err(9));
+    assert_eq!(heap.ledger.live_bytes, 0);
+    assert_eq!(heap.ledger.live_allocations, 0);
+}
