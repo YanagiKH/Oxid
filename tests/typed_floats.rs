@@ -166,9 +166,78 @@ fn main()->bool {
     }
 }
 
+const COMPUTED_METHODS: &str = r#"
+struct Reading { value:f32, scale:i32, items:[i32;4] }
+fn read_once(value:&mut Reading)->f32 {
+    value.scale=value.scale+1;
+    return value.value;
+}
+fn main()->bool {
+    let mut data=Reading{value:81f32,scale:0,items:[1,2,3,4]};
+    let root=read_once(&mut data).sqrt().to_f64();
+    let size=data.items.len().to_f32().sqrt();
+    let item=data.items[2].to_f64();
+    let bits=f32::from_bits(2143289351u32).to_bits();
+    return data.scale==1 && root==9.0 && data.value.sqrt()==9f32
+        && size==2f32 && item==3.0 && bits==2143289351u32
+        && (item*item).sqrt().to_bits()==item.to_bits();
+}
+"#;
+
+#[test]
+fn floating_methods_use_the_computed_receiver_once_and_round_trip_through_formatting() {
+    for policy in ["bounded", "hosted"] {
+        for source in [
+            COMPUTED_METHODS,
+            "fn main()->bool{let n=4;return (n+5).to_f64().sqrt()==(3).to_f64();}",
+            "fn main()->bool{let n=9;return n.to_f32().sqrt().to_bits()==1077936128u32;}",
+            "fn main()->bool{let xs=[1,2,3];return xs.len() /* count */ .to_f64()==3.0;}",
+            "fn main()->bool{return f64::from_bits(9223372036854775808u64).sqrt().to_bits()==9223372036854775808u64;}",
+        ] {
+            let project=Project::new(source,policy);
+            project.result("bool","true");
+            let formatted=project.invoke(&["fmt","src/main.ox"]);
+            assert!(formatted.status.success(),"{formatted:?}");
+            fs::write(project.0.join("src/main.ox"),formatted.stdout).unwrap();
+            project.result("bool","true");
+            assert!(project.invoke(&["fmt","--check","src/main.ox"]).status.success());
+        }
+    }
+}
+
+#[test]
+fn floating_method_chains_respect_expression_height() {
+    for (count, accepted) in [(63, true), (64, false)] {
+        let source = format!(
+            "fn main()->f64{{let x=1.0;return x{};}}",
+            ".sqrt()".repeat(count)
+        );
+        let project = Project::new(&source, "bounded");
+        let checked = project.invoke(&["check", "--message-format=json"]);
+        assert_eq!(checked.status.success(), accepted, "{checked:?}");
+        if !accepted {
+            assert!(String::from_utf8(checked.stdout).unwrap().contains("E0400"));
+        }
+    }
+}
+
 #[test]
 fn invalid_literals_and_mixed_types_fail_during_checking() {
     for (source, code) in [
+        ("fn main()->f64{return (true).to_f64();}", "E0300"),
+        (
+            "fn main()->f64{let a=[1,2];return a.len().sqrt();}",
+            "E0300",
+        ),
+        (
+            "fn main()->f64{let a=[1,2];return a[0].to_f64(1);}",
+            "E0101",
+        ),
+        ("fn main()->f64{let x=4.0;return x.sqrt().sqrt(;}", "E0100"),
+        (
+            "fn main()->f64{let x=4.0;return x.sqrt().unknown();}",
+            "E0101",
+        ),
         ("fn main()->f32{return 3.5e38f32;}", "E0301"),
         ("fn main()->f64{return 1e309;}", "E0301"),
         ("fn main()->f64{return 1e-;}", "E0101"),
@@ -357,6 +426,7 @@ fn main()->bool {
 fn native_float_aggregates_and_quad_conversions_keep_their_values() {
     for policy in ["bounded", "hosted"] {
         for (source, expected) in [
+            (COMPUTED_METHODS, "true"),
             ("struct Packet{values:[f32;2],scale:f64}fn scaled(packet:&Packet)->f64{let first=packet.values[0];let value=first.to_f64();return value*packet.scale;}fn main()->f64{let mut packet=Packet{values:[0.5f32,-0.25f32],scale:8f64};packet.values[0]=1.5f32;return scaled(&packet);}","12"),
             ("enum Number{Value(f64),Empty}fn unpack(value:Number)->f64{match value{Number::Value(n)=>{return n;},Number::Empty=>{return 0.0;}}}fn main()->f64{return unpack(Number::Value(0.25));}","0.25"),
             ("use std::env::arg_count;fn main()->f64{let n=arg_count();let x=n.to_f64();return 7.5%x;}","0.5"),

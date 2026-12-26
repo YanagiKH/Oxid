@@ -156,15 +156,20 @@ for precedence, examples and execution rules.
 
 ## Floating-point numbers
 
-Use `f32` or `f64` for IEEE 754 binary floating-point arithmetic. Named float
+Use `f32` or `f64` for IEEE 754 binary floating-point arithmetic. Float
 values support `.sqrt()`, preserving the operand width and rounding to nearest,
 ties to even. Negative inputs produce the canonical NaN. Signed zeros keep
 their signs. Each arithmetic operation rounds to its result width before the
 next operation. For example, `a * b + c` rounds the product before adding `c`.
 Decimal and scientific literals default to `f64`; write `0.1f32` for single precision.
-Operations require matching types. Named numeric values convert explicitly
-with `.to_f32()` or `.to_f64()`; `.to_bits()` and the matching `from_bits`
-constructor preserve raw representations. `f32::from_bits` takes a `u32`
+Operations require matching types. Use `.to_f32()` or `.to_f64()` for an explicit
+numeric conversion. You can call these methods, `.sqrt()` and `.to_bits()` on
+a variable, field, indexed element, function result, length, conversion result
+or parenthesized expression. Each method evaluates its input once. For example,
+`values.len().to_f64()` converts a length and `(x * x + y * y).sqrt()` calculates
+a distance.
+
+`.to_bits()` and the matching `from_bits` constructor preserve raw representations. `f32::from_bits` takes a `u32`
 expression and `f64::from_bits` takes a `u64` expression. For example,
 `f32::from_bits(1065353216u32)` gives `1f32`.
 Floats support calls and aggregate

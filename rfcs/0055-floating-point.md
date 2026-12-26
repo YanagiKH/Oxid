@@ -41,7 +41,7 @@ hexadecimal float literals are not supported.
 
 ## Square roots
 
-Call `.sqrt()` on a named `f32` or `f64` value. The result keeps the same type
+Call `.sqrt()` on an `f32` or `f64` value. The result keeps the same type
 and rounds to nearest, ties to even, including for subnormal inputs.
 
 ```oxid
@@ -58,14 +58,19 @@ an explicit conversion to a float first.
 
 ## Explicit conversions and bit patterns
 
-Named numeric values support `.to_f32()` and `.to_f64()`. These conversions
-may round; conversion to a smaller range can produce infinity. Float-to-integer
+Use `.to_f32()` and `.to_f64()` to convert a numeric value. You can use
+`.sqrt()`, `.to_bits()` and these conversions directly after a function call,
+field, index, length, conversion or parenthesized expression. Each evaluates
+its input once, from left to right. For example, `samples.len().to_f64()`
+converts the sample count. Write `(x * x + y * y).sqrt()` to compute a distance.
+
+Conversions may round. Conversion to a smaller range can produce infinity. Float-to-integer
 conversions are not part of these methods. Changing float width canonicalizes
 NaN; conversion to the same float type preserves its bits.
 
 Use `.to_bits()` to obtain a float's exact `u32` or `u64` representation.
 Use `f32::from_bits(bits)` or `f64::from_bits(bits)` to reconstruct a value
-from a named `u32` or `u64` value:
+from a `u32` or `u64` expression.
 
 ```text
 fn main() -> f32 {
@@ -76,8 +81,8 @@ fn main() -> f32 {
 
 This prints `1`. Bit construction and extraction preserve all bits, including
 NaN payloads. Unary negation flips the sign bit. These bit operations do not
-perform a numeric conversion. Constructors currently take a named value;
-store a computed bit pattern in a variable first.
+perform a numeric conversion. For example, `f32::from_bits(1065353216u32)`
+also produces `1`.
 
 ## Storage and execution
 

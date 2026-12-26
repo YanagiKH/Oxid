@@ -2439,7 +2439,7 @@ impl Parser<'_> {
         self.node()?;
         let token = self.peek();
         let mut end = token.span.end;
-        let kind = match self.primary_start() {
+        let mut kind = match self.primary_start() {
             Some(PrimaryStart::Boolean) => {
                 self.bump();
                 ExprKind::Bool(token.kind == Kind::True)
@@ -2748,7 +2748,10 @@ impl Parser<'_> {
                         if self.peek().kind != Kind::Dot || self.double_dot() {
                             break;
                         }
-                        if self.named_conversion_ahead(path).is_some() {
+                        if let Some(op) = self.named_conversion_ahead(path) {
+                            if op.float_method() {
+                                break;
+                            }
                             return Err(self.array_unsupported(self.peek().span));
                         }
                         if hops >= 65 {
@@ -2886,6 +2889,23 @@ impl Parser<'_> {
             }
             None => return Err(self.error("expected a bool, i32 or unit expression")),
         };
+        // Each method contributes a real expression and a level of tree
+        // height. Keep the receiver span before consuming the next dot.
+        if kind.computed_float_receiver() {
+            while let Some(op) = self.floating_method_ahead() {
+                self.node()?;
+                let operand = self.push_expr(kind, self.source.span(token.span.start, end))?;
+                self.bump();
+                let name_span = self.bump().span;
+                self.bump();
+                end = self.conversion_close()?;
+                kind = ExprKind::Conversion {
+                    op,
+                    operand,
+                    name_span,
+                };
+            }
+        }
         if (self.arrays_enabled()
             && (self.array_punctuation("[")
                 || (self.peek().kind == Kind::Dot && !self.double_dot())))
