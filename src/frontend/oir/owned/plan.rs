@@ -176,6 +176,25 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
     pub(super) fn uses_enum_record_nesting(&self) -> bool {
         self.integer_extension & 16 != 0
     }
+    // An aggregate with several owned fields repeats the same validation,
+    // move and release sequence at many source locations. Cache the strategy
+    // once so the native inventory and both emission passes always agree.
+    pub(super) fn share_resource_transfers(&mut self) {
+        if self.uses_dynamic_resources()
+            && self.witness.declarations().records().iter().any(|record| {
+                record.owned_field_count() >= 2
+                    && self
+                        .witness
+                        .contains_resources(AggregateTy::Record(record.id()))
+                        .expect("verified resource containment")
+            })
+        {
+            self.scalar_mode |= 8;
+        }
+    }
+    pub(super) fn has_multi_owner_resources(&self) -> bool {
+        self.scalar_mode & 8 != 0
+    }
     pub(super) fn uses_wide_scalars(&self) -> bool {
         self.wide_scalars
     }
