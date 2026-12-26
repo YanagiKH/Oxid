@@ -54,9 +54,10 @@ pub(in crate::frontend) enum Item {
     WaitReadable,
     ListenLoopback,
     TryAccept,
+    EnableTls,
 }
 impl Item {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -97,6 +98,7 @@ impl Item {
         Self::WaitReadable,
         Self::ListenLoopback,
         Self::TryAccept,
+        Self::EnableTls,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -129,6 +131,7 @@ impl Item {
             Self::WaitReadable => "wait_readable",
             Self::ListenLoopback => "listen_loopback",
             Self::TryAccept => "try_accept",
+            Self::EnableTls => "enable_tls",
             Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -165,6 +168,7 @@ impl Item {
             | Self::OpenAsync
             | Self::ListenLoopback
             | Self::TryAccept
+            | Self::EnableTls
             | Self::FileReadSome
             | Self::TryReadSome
             | Self::WaitReadable
@@ -186,7 +190,11 @@ impl Item {
     pub fn path(self) -> [&'static str; 3] {
         match self.family() {
             0 => ["alloc", "bytes", self.name()],
-            3 if matches!(self, Self::ListenLoopback | Self::TryAccept) => {
+            3 if matches!(
+                self,
+                Self::ListenLoopback | Self::TryAccept | Self::EnableTls
+            ) =>
+            {
                 ["std", "net", self.name()]
             }
             3 => ["std", "fs", self.name()],
@@ -221,6 +229,7 @@ impl Item {
             Self::WaitReadable => Function::WaitReadable,
             Self::ListenLoopback => Function::ListenLoopback,
             Self::TryAccept => Function::TryAccept,
+            Self::EnableTls => Function::EnableTls,
             Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -354,6 +363,7 @@ pub(in crate::frontend) enum Function {
     WaitReadable,
     ListenLoopback,
     TryAccept,
+    EnableTls,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -397,7 +407,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -430,6 +440,7 @@ impl Function {
         Self::WaitReadable,
         Self::ListenLoopback,
         Self::TryAccept,
+        Self::EnableTls,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -455,6 +466,7 @@ impl Function {
             Self::WaitReadable => Item::WaitReadable,
             Self::ListenLoopback => Item::ListenLoopback,
             Self::TryAccept => Item::TryAccept,
+            Self::EnableTls => Item::EnableTls,
             Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -491,9 +503,11 @@ impl Function {
             | Self::ListenLoopback
             | Self::TryAccept
             | Self::OpenAppend => Some(Enumeration::Open),
-            Self::SyncAll | Self::Close | Self::SeekAbsolute | Self::WaitReadable => {
-                Some(Enumeration::File)
-            }
+            Self::SyncAll
+            | Self::Close
+            | Self::SeekAbsolute
+            | Self::WaitReadable
+            | Self::EnableTls => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
             _ => None,
         }
@@ -545,7 +559,7 @@ impl Function {
                 2,
             ),
             FileReadSome | TryReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
-            FileWriteSome => ([file, bytes(BorrowKind::Shared), unit], 2),
+            FileWriteSome | EnableTls => ([file, bytes(BorrowKind::Shared), unit], 2),
             TryAccept | SyncAll | Close => ([file, unit, unit], 1),
             WaitReadable => ([file, scalar(Ty::I32), unit], 2),
             SeekAbsolute => ([file, scalar(Ty::I64), unit], 2),
@@ -624,6 +638,7 @@ const FILE_TRY_READ_ITEM_BIT: usize = 56;
 const FILE_WAIT_ITEM_BIT: usize = 57;
 const NET_LISTEN_ITEM_BIT: usize = 58;
 const NET_ACCEPT_ITEM_BIT: usize = 59;
+const NET_TLS_ITEM_BIT: usize = 60;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -638,6 +653,7 @@ impl Item {
             Self::WaitReadable => FILE_WAIT_ITEM_BIT,
             Self::ListenLoopback => NET_LISTEN_ITEM_BIT,
             Self::TryAccept => NET_ACCEPT_ITEM_BIT,
+            Self::EnableTls => NET_TLS_ITEM_BIT,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -714,9 +730,9 @@ impl Inventory {
     fn bits(self) -> u64 {
         u64::from_le_bytes(self.0)
     }
-    // Four legacy bits and the two closed item catalogs fit in one u64.
+    // Keep the legacy selector separate so it never shifts out a catalog bit.
     // Only dependency-complete inventories reach this path.
-    pub(super) fn pack(self, legacy: u8) -> [u8; 8] {
+    pub(super) fn pack(self, legacy: u8) -> [u8; 9] {
         const {
             assert!(Item::ALL.len() + super::vector::Item::ALL.len() <= 60);
             assert!(VECTOR_ITEM_START + super::vector::Item::ALL.len() <= SEEK_ITEM_BIT);
@@ -743,14 +759,19 @@ impl Inventory {
             assert!(FILE_TRY_READ_ITEM_BIT < FILE_WAIT_ITEM_BIT);
             assert!(FILE_WAIT_ITEM_BIT < NET_LISTEN_ITEM_BIT);
             assert!(NET_LISTEN_ITEM_BIT < NET_ACCEPT_ITEM_BIT);
-            assert!(NET_ACCEPT_ITEM_BIT < 60);
+            assert!(NET_ACCEPT_ITEM_BIT < NET_TLS_ITEM_BIT);
+            assert!(NET_TLS_ITEM_BIT < u64::BITS as usize);
         }
         debug_assert!(legacy < 9);
-        ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
+        let mut packed = [0; 9];
+        packed[..8].copy_from_slice(&self.0);
+        packed[8] = legacy;
+        packed
     }
-    pub(super) fn unpack(packed: [u8; 8]) -> (Self, u8) {
-        let bits = u64::from_le_bytes(packed);
-        (Self((bits >> 4).to_le_bytes()), (bits & 15) as u8)
+    pub(super) fn unpack(packed: [u8; 9]) -> (Self, u8) {
+        let mut inventory = Self::default();
+        inventory.0.copy_from_slice(&packed[..8]);
+        (inventory, packed[8])
     }
     pub fn contains(self, item: Item) -> bool {
         if matches!(
@@ -952,7 +973,7 @@ struct CompilerCarriers {
 #[allow(dead_code)]
 struct PackedInventoryCarriers {
     inventory: Inventory,
-    encoded: [u8; 8],
+    encoded: [u8; 9],
     returned: (Inventory, u8),
     words: [u64; 3],
     legacy: u8,
@@ -1116,7 +1137,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 32));
+        assert_eq!((all.enums(), all.functions()), (6, 33));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

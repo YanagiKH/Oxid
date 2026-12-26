@@ -34,6 +34,7 @@ const FLOAT_FORMAT: &[u8] = &[];
 const INTEGER128_RUNTIME: &str = include_str!("../../native/typed_integer128.c");
 const BYTEBUF_RUNTIME: &str = include_str!("../../native/typed_bytebuf.c");
 const BYTEBUF_CORE: &str = include_str!("../../native/experimental_bytebuf.c");
+const TLS_CORE: &str = include_str!("../../native/experimental_tls.c");
 const TCP_CORE: &str = include_str!("../../native/experimental_tcp.c");
 const FILE_CORE: &str = include_str!("../../native/experimental_files.c");
 const ARGUMENT_CORE: &str = include_str!("../../native/experimental_arguments.c");
@@ -526,15 +527,23 @@ fn compile_inner(
         fs::write(workspace.0.join("experimental_files.c"), FILE_CORE).map_err(io)?;
         fs::write(workspace.0.join("experimental_arguments.c"), ARGUMENT_CORE).map_err(io)?;
         fs::write(workspace.0.join("typed_bytebuf.c"), BYTEBUF_RUNTIME).map_err(io)?;
-        let tcp = if ["__oxid_file_delivery", "__oxid_file_delivery_hosted"]
-            .iter()
-            .any(|helper| {
-                [13, 14]
-                    .iter()
-                    .any(|code| module.contains(&format!("call i32 @{helper}(i32 {code},")))
-            }) {
+        let uses_socket_op = |codes: &[i32]| {
+            ["__oxid_file_delivery", "__oxid_file_delivery_hosted"]
+                .iter()
+                .any(|helper| {
+                    codes
+                        .iter()
+                        .any(|code| module.contains(&format!("call i32 @{helper}(i32 {code},")))
+                })
+        };
+        let tcp = if uses_socket_op(&[13, 14, 15]) {
             fs::write(workspace.0.join("experimental_tcp.c"), TCP_CORE).map_err(io)?;
-            "#define OXID_TCP_RUNTIME 1\n"
+            if uses_socket_op(&[15]) {
+                fs::write(workspace.0.join("experimental_tls.c"), TLS_CORE).map_err(io)?;
+                "#define OXID_TCP_RUNTIME 1\n#define OXID_TLS_RUNTIME 1\n"
+            } else {
+                "#define OXID_TCP_RUNTIME 1\n"
+            }
         } else {
             ""
         };

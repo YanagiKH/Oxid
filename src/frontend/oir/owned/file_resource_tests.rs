@@ -298,6 +298,10 @@ fn loopback_refusals_leave_the_connection_queued_and_cleanup_drops_both_handles(
     let OpenValue::Opened(mut server) = heap.listen_loopback(port).unwrap() else {
         panic!("listen failed");
     };
+    assert!(matches!(
+        heap.enable_tls(&server, b"a\0b"),
+        Ok(Err(22 | 38))
+    ));
     assert!(matches!(heap.try_accept(&server), Ok(OpenValue::Error(11))));
     assert_eq!(heap.ledger.live_bytes, charge);
     let mut client = TcpStream::connect(address).unwrap();
@@ -323,6 +327,7 @@ fn loopback_refusals_leave_the_connection_queued_and_cleanup_drops_both_handles(
         panic!("connection was consumed during a refused allocation");
     };
     assert_eq!(heap.ledger.live_bytes, charge * 2);
+    assert_eq!(heap.enable_tls(&stream, b"none").unwrap(), Err(22));
     assert_eq!(heap.file_sync(&stream).unwrap(), Err(9));
     assert_eq!(heap.file_seek_absolute(&stream, 0).unwrap(), Err(9));
     assert_eq!(
@@ -352,6 +357,7 @@ fn loopback_refusals_leave_the_connection_queued_and_cleanup_drops_both_handles(
     assert_eq!(data, *b"x");
     let stale = server.encoding();
     assert_eq!(heap.file_close(&mut server).unwrap(), Ok(()));
+    assert_eq!(heap.enable_tls(&server, b"none").unwrap(), Err(9));
     assert!(matches!(heap.try_accept(&server), Ok(OpenValue::Error(9))));
     assert!(heap.file_descriptor(&stale).is_err());
     heap.cleanup();

@@ -832,6 +832,7 @@ fn file_operation<W: PlanWitness>(
         Function::WaitReadable => 12,
         Function::ListenLoopback => 13,
         Function::TryAccept => 14,
+        Function::EnableTls => 15,
         _ => unreachable!("closed file primitive"),
     };
     let opening = matches!(code, 0 | 1 | 6..=10 | 13);
@@ -858,7 +859,7 @@ fn file_operation<W: PlanWitness>(
             },
         );
         ("null".to_owned(), timeout)
-    } else if opening || code < 4 || code == 11 {
+    } else if opening || code < 4 || code == 11 || code == 15 {
         let parameter = ReferenceParamId(usize::from(!opening));
         (
             base_pointer(

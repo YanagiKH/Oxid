@@ -446,7 +446,8 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
 
 /* Operation 0=open_read, 1=create, 2=read_some, 3=write_some, 4=sync_all,
  * 5=close, 6=open_append, 7=open_regular_read, 8=create_new, 9=try_open_locked,
- * 10=open_async, 11=try_read_some, 12=wait_readable (scalar milliseconds). */
+ * 10=open_async, 11=try_read_some, 12=wait_readable (scalar milliseconds),
+ * 13=listen_loopback, 14=try_accept, 15=enable_tls. */
 int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     int32_t length, uint64_t *fuel, void *result, uint64_t return_cost) {
     if (!fuel || !result) return OXID_BUFFER_DESCRIPTOR;
@@ -458,7 +459,11 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
         return open_endpoint(&execution_heap, file, length, operation == 14, result);
     }
 #endif
-    if (operation < 0 || operation > 12) return OXID_BUFFER_DESCRIPTOR;
+    if (operation < 0 || (operation > 12
+#ifdef OXID_TLS_RUNTIME
+        && operation != 15
+#endif
+    )) return OXID_BUFFER_DESCRIPTOR;
     int32_t milliseconds = 0;
     if (operation == 12) {
         if (bytes) return OXID_BUFFER_DESCRIPTOR;
@@ -479,7 +484,7 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
         if (status) return status;
     }
     uint64_t work = opening ? (length >= 4096 ? 0 : (uint64_t)length * 3 + 1)
-        : (reading || operation == 3) ? (uint64_t)length : 0;
+        : (reading || operation == 3 || operation == 15) ? (uint64_t)length : 0;
     if (*fuel < work || *fuel - work < return_cost) return OXID_BUFFER_FUEL;
     *fuel -= work + return_cost;
     /* No fallible admission, allocation or loan check after the OS attempt. */
@@ -494,6 +499,12 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
             if (error) { status->tag = 1; status->value = error; }
         } else if (!node) {
             status->tag = reading ? 2 : 1; status->value = EBADF;
+#ifdef OXID_TLS_RUNTIME
+        } else if (operation == 15) {
+            oxid_endpoint *endpoint = node->capacity == OXID_TCP_NODE ? endpoint_for(node) : NULL;
+            status->value = enable_listener_tls(endpoint, bytes, length);
+            if (status->value) status->tag = 1;
+#endif
 #ifdef OXID_TCP_RUNTIME
         } else if (node->capacity == OXID_TCP_NODE) {
             socket_delivery(endpoint_for(node), operation, reading, bytes, length, milliseconds, status);

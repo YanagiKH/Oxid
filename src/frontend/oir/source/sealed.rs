@@ -1209,11 +1209,11 @@ fn bounded_enum_sealed_source_carrier_measurements() {
     // Closed builtin origins add one measured padded header word. None
     // still denies every builtin entry; this is physical carrier accounting.
     // The vector successor embeds one more Vec and grows the closed catalog
-    // from five to nine bytes. Round each catalog independently to the inline
+    // from five to ten bytes. Round each catalog independently to the inline
     // Vec alignment, without deriving the expected delta from SourceProgram.
     let header_alignment = align_of::<Vec<()>>();
     let padded_catalog = |bytes: usize| bytes.div_ceil(header_alignment) * header_alignment;
-    let vector_header_growth = size_of::<Vec<()>>() + padded_catalog(9) - padded_catalog(5);
+    let vector_header_growth = size_of::<Vec<()>>() + padded_catalog(10) - padded_catalog(5);
     let growth = size_of::<Vec<RawEnumDecl>>()
         + size_of::<EnumDeclarations>()
         + size_of::<usize>()
@@ -1236,9 +1236,12 @@ fn bounded_enum_sealed_source_carrier_measurements() {
     );
     #[cfg(target_pointer_width = "64")]
     {
-        assert_eq!(size_of::<crate::frontend::builtin_catalog::BuiltinSet>(), 9);
+        assert_eq!(
+            size_of::<crate::frontend::builtin_catalog::BuiltinSet>(),
+            10
+        );
         assert_eq!(padded_catalog(5), 8);
-        assert_eq!(padded_catalog(9), 16);
+        assert_eq!(padded_catalog(10), 16);
         assert_eq!(vector_header_growth, 32);
         assert_eq!(size_of::<Vec<RawEnumDecl>>(), 24);
         assert_eq!(size_of::<EnumDeclarations>(), 80);

@@ -591,6 +591,38 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Err(code) => Value::status(if reading { 2 } else { 1 }, Some(code), 4),
                 }
             }
+            Function::EnableTls => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                let region = self.byte_region(
+                    frame,
+                    AccessBase::Parameter(ReferenceParamId(1)),
+                    Access::Read,
+                    span,
+                )?;
+                let path = match region {
+                    ByteRegion::Activation { frame, bytes } => {
+                        self.resource_bytes(&BufferPlace::Activation { frame, bytes })
+                    }
+                    ByteRegion::Cell(address) => self.resource_bytes(&BufferPlace::Cell(address)),
+                    ByteRegion::Buffer { value, start, end } => self
+                        .heap
+                        .range(&value, start, end)
+                        .map_err(|failure| heap_failure(failure, span))?,
+                    ByteRegion::Vector { value, start, end } => self
+                        .heap
+                        .vector_range(&value, byte_buffer::VectorElement::U8, start, end)
+                        .map_err(|failure| heap_failure(failure, span))?,
+                };
+                fuel = fuel.checked_sub(path.len()).ok_or(RunFailure::Fuel(span))?;
+                match self
+                    .heap
+                    .enable_tls(&file, path)
+                    .map_err(|failure| heap_failure(failure, span))?
+                {
+                    Ok(()) => Value::status(0, None, 0),
+                    Err(code) => Value::status(1, Some(code), 4),
+                }
+            }
             Function::WaitReadable => {
                 let (_, file) = self.file_parameter(frame, span)?;
                 let operand = Operand {
