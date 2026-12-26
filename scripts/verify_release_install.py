@@ -18,6 +18,7 @@ import zipfile
 
 from check_release_gates import TAG_PATTERN, load_package_version
 from package_release import OFFLINE_FILES, PACKAGE_FILES
+from release_runtime import TARGETS, runtime_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,18 +72,28 @@ def archived_executable_digest(archive: Path) -> str:
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def check_offline_files(archive: Path, version: str) -> None:
+def check_offline_files(archive: Path, version: str) -> bytes:
     """Check only the candidate. Published rollback archives predate the offline kit."""
     expected = {path.as_posix(): (ROOT / path).read_bytes() for path in OFFLINE_FILES}
     expected["VERSION"] = (version + "\n").encode("ascii")
 
-    required = {p.as_posix() for p in PACKAGE_FILES} | {"VERSION"}
+    required = {p.as_posix() for p in PACKAGE_FILES} | {"VERSION", "RUNTIME.json"}
+    requirements = b""
     required.add("oxid.exe" if archive.suffix == ".zip" else "oxid")
 
     def check_member(name, regular, size, read):
+        nonlocal requirements
         if name not in required or not regular:
             raise ValueError(f"unexpected or nonregular release file: {name}")
         required.remove(name)
+        if name == "RUNTIME.json":
+            if not 0 < size <= 65536:
+                raise ValueError("invalid runtime manifest size")
+            with read() as stream:
+                requirements = stream.read(size + 1)
+            if len(requirements) != size:
+                raise ValueError("truncated runtime manifest")
+            return
         if name not in expected:
             return
         body = expected[name]
@@ -104,6 +115,14 @@ def check_offline_files(archive: Path, version: str) -> None:
                 check_member(item.name, item.isfile(), item.size, lambda: package.extractfile(item))
     if required:
         raise ValueError(f"missing offline release files: {sorted(required)}")
+    return requirements
+
+
+def check_runtime(executable: Path, asset: str, requirements: bytes) -> None:
+    if asset not in TARGETS or asset != host_asset():
+        raise ValueError("release asset does not match the installation host")
+    if requirements != runtime_manifest(executable, asset):
+        raise ValueError("RUNTIME.json differs from the installed binary")
 
 
 def check_installed_binary(executable: Path, expected: str) -> None:
@@ -228,7 +247,7 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
                 raise ValueError("installer did not reject the corrupted upgrade checksum")
             check_installed_binary(executable, installed_digest)
 
-        check_offline_files(archive, version)
+        requirements = check_offline_files(archive, version)
         candidate_digest = archived_executable_digest(archive)
         user_file = install_dir / "local-config.toml"
         user_config = b'profile = "personal"\n'
@@ -273,6 +292,7 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
 
         run(installer, work, install_environment(archive))
         check_installed_binary(executable, candidate_digest)
+        check_runtime(executable, archive.name, requirements)
         if not previous:
             user_file.write_bytes(user_config)
         check_files({user_file: user_digest})
@@ -314,9 +334,7 @@ def host_asset() -> str:
     system = {"linux": "linux", "darwin": "macos", "win32": "windows"}.get(sys.platform)
     machine = platform.machine().lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-    supported = {("linux", "x86_64"), ("linux", "aarch64"), ("macos", "x86_64"),
-                 ("macos", "aarch64"), ("windows", "x86_64")}
-    if (system, arch) not in supported:
+    if (system, arch) not in TARGETS.values():
         raise ValueError(f"no release archive for {sys.platform} {machine}")
     suffix = "zip" if system == "windows" else "tar.gz"
     return f"oxid-{system}-{arch}.{suffix}"

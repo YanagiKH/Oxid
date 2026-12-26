@@ -102,6 +102,10 @@ jobs:
         working-directory: ${{ steps.windows_paths.outputs.source || github.workspace }}
         run: python -B scripts/verify_release_install.py "dist/${{ matrix.asset }}" --published-previous auto
 
+      - name: Verify Linux ARM64 rollback from a pinned source build
+        if: matrix.asset == 'oxid-linux-aarch64.tar.gz'
+        run: python -B scripts/verify_source_upgrade.py --archive dist/oxid-linux-aarch64.tar.gz
+
       - name: Sign archive build provenance
         id: provenance
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3

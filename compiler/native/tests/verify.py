@@ -17,6 +17,7 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -2114,8 +2115,38 @@ def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Pat
             evidence / "kit-rebuild", entry_mode="process", linker_environment=environment)
         require(rebuilt["module_sha256"] == expected["module_sha256"]
                 and rebuilt["sha256"] == expected["sha256"], "unpacked compiler rebuilt different bytes")
+
+        # Run the same command as a recipient of the kit, with only the linker
+        # on PATH and no compiler source checkout in the working directory.
+        executable = work / "rebuilt compiler"
+        command = [sys.executable, "-I", str(project / "rebuild.py"), str(executable),
+                   "--clang", str(clang)]
+        isolated = dict(environment, OXID_LLVM_BIN=environment["PATH"])
+        if "SDKROOT" in os.environ:
+            isolated["SDKROOT"] = os.environ["SDKROOT"]
+        checked = subprocess.run(command, cwd=work, env=isolated, timeout=timeout * 5,
+                                 stdin=subprocess.DEVNULL, capture_output=True)
+        (evidence / "kit-rebuild/standalone.stdout").write_bytes(checked.stdout)
+        (evidence / "kit-rebuild/standalone.stderr").write_bytes(checked.stderr)
+        require(checked.returncode == 0 and not checked.stderr, "offline compiler kit command failed")
+        receipt = json.loads(checked.stdout)
+        generations = receipt["generations"]
+        require(receipt["program_result"] == 42 and receipt["target"] == target
+                and len(generations) == 3 and all(
+                    row["module_sha256"] == expected["module_sha256"]
+                    and row["compiler_sha256"] == expected["sha256"]
+                    and row["sha256"] == expected["sha256"] for row in generations)
+                and hashlib.sha256(executable.read_bytes()).hexdigest() == expected["sha256"],
+                "offline compiler kit command did not reproduce the expected compiler")
+        altered = project / "src/main.ox"
+        altered.write_bytes(altered.read_bytes() + b"\n")
+        command[3] = str(work / "rejected")
+        failed = subprocess.run(command, cwd=work, env=isolated, timeout=timeout,
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        require(failed.returncode == 1 and not failed.stdout and b"checksum mismatch" in failed.stderr
+                and not os.path.lexists(command[3]), "modified compiler kit was not rejected")
     return {"archive": bundle, "rebuilt_sha256": rebuilt["sha256"],
-            "module_sha256": rebuilt["module_sha256"]}
+            "module_sha256": rebuilt["module_sha256"], "generations": generations}
 
 
 def verify_native_rebuild(compiler: Path, clang: Path, runtime: Path,

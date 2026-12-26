@@ -3,7 +3,7 @@
 use super::*;
 use crate::frontend::{
     declaration_index::{IndexLimits, WorkMeter},
-    native_library::{Invocation, ScalarResult, CALLBACK_SYMBOL},
+    native_library::{Delivery, Invocation, ScalarResult, BATCH_SYMBOL, CALLBACK_SYMBOL},
     project::budget::Allocator,
 };
 use std::mem::size_of;
@@ -69,6 +69,14 @@ struct CompilerBank {
     scalar_names: [&'static str; 6],
     scalar_results: [ScalarResult; 3],
     operand: [Operand; 3],
+    batch_inputs: [(
+        &'static mut Sink<'static>,
+        &'static Function,
+        ScalarResult,
+        usize,
+    ); 2],
+    batch_indices: [usize; 6],
+    batch_names: [&'static str; 3],
     call_inputs: [(&'static Function, &'static str, usize, usize); 2],
     node_inputs: [(&'static mut Sink<'static>, Span); 2],
     admission_inputs: [(&'static Program, &'static WorkMeter, Span); 2],
@@ -352,7 +360,7 @@ fn module(
         sources,
         Invocation {
             fuel,
-            callback: false,
+            delivery: Delivery::Output,
         },
         IndexLimits::default(),
         work,
@@ -641,6 +649,115 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
     writeln!(out, "}}")
 }
 
+// The host transfers one completion context for the whole call. All paths
+// after acceptance converge at finish; nothing accesses host storage later.
+fn emit_batch(
+    out: &mut Sink<'_>,
+    root: &Function,
+    result: ScalarResult,
+    fuel: usize,
+) -> std::fmt::Result {
+    let arity = root.param_count;
+    let max_rows = i64::MAX as usize / size_of::<i32>() / arity.max(1);
+    let result_type = ty(root.result);
+    writeln!(
+        out,
+        "define i32 @{BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %out, ptr %finish, ptr %context) {{
+entry:
+  %missing = icmp eq ptr %finish, null
+  br i1 %missing, label %reject, label %accept
+reject:
+  ret i32 4
+accept:
+  %oversize = icmp ugt i64 %rows, {max_rows}
+  %required = mul i64 %rows, {arity}
+  %wrong_size = icmp ne i64 %required, %arg_count
+  %bad_shape = or i1 %oversize, %wrong_size
+  br i1 %bad_shape, label %complete, label %shape
+shape:
+  %empty = icmp eq i64 %rows, 0
+  br i1 %empty, label %complete, label %validate
+validate:
+  %out_null = icmp eq ptr %out, null
+  %out_addr = ptrtoint ptr %out to i64
+  %out_bits = and i64 %out_addr, 3
+  %out_unaligned = icmp ne i64 %out_bits, 0
+  %invalid = or i1 %out_null, %out_unaligned"
+    )?;
+    let invalid = if arity > 0 {
+        out.write_str(
+            "  %args_null = icmp eq ptr %args, null
+  %args_addr = ptrtoint ptr %args to i64
+  %args_bits = and i64 %args_addr, 3
+  %args_unaligned = icmp ne i64 %args_bits, 0
+  %bad_args = or i1 %args_null, %args_unaligned
+  %bad = or i1 %invalid, %bad_args
+",
+        )?;
+        "%bad"
+    } else {
+        "%invalid"
+    };
+    let charge = 1 + root.slot_count();
+    writeln!(
+        out,
+        "  br i1 {invalid}, label %complete, label %begin
+begin:
+  %fuel = alloca i64, align 8
+  store i64 {fuel}, ptr %fuel, align 8
+  br label %row
+row:
+  %index = phi i64 [ 0, %begin ], [ %next, %publish ]
+  %ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {charge})
+  br i1 %ready, label %invoke, label %complete
+invoke:
+  %base = mul i64 %index, {arity}"
+    )?;
+    for i in 0..arity {
+        writeln!(
+            out,
+            "  %offset{i} = add i64 %base, {i}
+  %addr{i} = getelementptr i32, ptr %args, i64 %offset{i}
+  %arg{i} = load i32, ptr %addr{i}, align 4"
+        )?;
+    }
+    write!(
+        out,
+        "  %answer = call {{ i32, {result_type} }} @__oxid_library_fn_{}(ptr %fuel",
+        root.id.0
+    )?;
+    for i in 0..arity {
+        write!(out, ", i32 %arg{i}")?;
+    }
+    writeln!(
+        out,
+        ")
+  %status = extractvalue {{ i32, {result_type} }} %answer, 0
+  %ok = icmp eq i32 %status, 0
+  br i1 %ok, label %publish, label %complete
+publish:
+  %value = extractvalue {{ i32, {result_type} }} %answer, 1"
+    )?;
+    let value = match result {
+        ScalarResult::I32 => "%value",
+        ScalarResult::Bool => {
+            out.write_str("  %flag = zext i1 %value to i32\n")?;
+            "%flag"
+        }
+    };
+    writeln!(out, "  %slot = getelementptr i32, ptr %out, i64 %index
+  store i32 {value}, ptr %slot, align 4
+  %next = add i64 %index, 1
+  %done = icmp eq i64 %next, %rows
+  br i1 %done, label %complete, label %row
+complete:
+  %code = phi i32 [ 4, %accept ], [ 0, %shape ], [ 4, %validate ], [ {FUEL}, %row ], [ %status, %invoke ], [ 0, %publish ]
+  %count = phi i64 [ 0, %accept ], [ 0, %shape ], [ 0, %validate ], [ %index, %row ], [ %index, %invoke ], [ %next, %publish ]
+  call void %finish(ptr %context, i32 %code, i64 %count)
+  ret i32 %code
+}}")
+}
+
 fn emit_library(
     program: &Program,
     entry: hir::DefId,
@@ -654,17 +771,16 @@ fn emit_library(
         function(out, program, f)?;
     }
     let root = &program.functions[entry.0];
-    let Invocation { fuel, callback } = invocation;
-    let symbol = if callback {
-        CALLBACK_SYMBOL
-    } else {
-        result.symbol()
+    let Invocation { fuel, delivery } = invocation;
+    out.write_str("define i32 @oxid_library_abi_version() {\nentry:\n  ret i32 1\n}\n")?;
+    let symbol = match delivery {
+        Delivery::Batch => return emit_batch(out, root, result, fuel),
+        Delivery::Callback => CALLBACK_SYMBOL,
+        Delivery::Output => result.symbol(),
     };
+    let callback = delivery == Delivery::Callback;
     let result_type = ty(root.result);
-    write!(
-        out,
-        "define i32 @oxid_library_abi_version() {{\nentry:\n  ret i32 1\n}}\ndefine i32 @{symbol}("
-    )?;
+    write!(out, "define i32 @{symbol}(")?;
     for i in 0..root.param_count {
         write!(out, "i32 %arg{i}, ")?;
     }
@@ -883,7 +999,7 @@ mod tests {
             &sources,
             Invocation {
                 fuel: 4,
-                callback: false,
+                delivery: Delivery::Output,
             },
             limits,
             &work,
@@ -914,7 +1030,7 @@ mod tests {
                 &sources,
                 Invocation {
                     fuel: 4,
-                    callback: false
+                    delivery: Delivery::Output
                 },
                 lower,
                 &work,

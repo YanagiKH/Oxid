@@ -2053,10 +2053,14 @@ fn compile_module_graph(
 fn compile_program(input: &Path) -> Result<(Program, u32), String> {
     let canonical = fs::canonicalize(input).map_err(|e| format!("cannot open source {}: {}", input.display(), e))?;
     let root = project_root_for(&canonical);
+    compile_program_from_root(&canonical, &root)
+}
+
+fn compile_program_from_root(entry: &Path, root: &Path) -> Result<(Program, u32), String> {
     let mut loading = HashSet::new();
     let mut loaded = HashSet::new();
     let mut statements = Vec::new();
-    compile_module_graph(&canonical, &root, &mut loading, &mut loaded, &mut statements)?;
+    compile_module_graph(entry, root, &mut loading, &mut loaded, &mut statements)?;
     Ok((Program { stmts: statements }, loaded.len() as u32))
 }
 
@@ -3110,7 +3114,10 @@ fn embedded_compiler_program() -> Result<(Program, u32), String> {
 fn bootstrap_compiler_program(root: &Path) -> Result<(Program, u32), String> {
     let entry = root.join("compiler/main.ox");
     if entry.is_file() {
-        compile_program(&entry)
+        // The offline kit has no oxid.toml. Its compiler and stdlib are siblings,
+        // so infer neither the compiler subdirectory nor a parent user's project.
+        let base = fs::canonicalize(root).map_err(|e| format!("cannot open {}: {}", root.display(), e))?;
+        compile_program_from_root(&entry, &base)
     } else {
         embedded_compiler_program()
     }
@@ -3693,6 +3700,29 @@ const second = join(task);
         fs::create_dir_all(&root).expect("temp project");
         bootstrap_project(&root, false).expect("bootstrap parity");
         fs::remove_dir_all(&root).expect("remove temp project");
+    }
+
+    #[test]
+    fn bootstrap_uses_portable_module_names_in_standalone_directories() {
+        let root = unique_temp_dir("portable-bootstrap");
+        let (embedded, count) = embedded_compiler_program().unwrap();
+        let expected = artifact::encode(&embedded, count).unwrap();
+        for folder in ["one", "parent/another kit"] {
+            let kit = root.join(folder);
+            fs::create_dir_all(kit.join("compiler")).unwrap();
+            fs::create_dir_all(kit.join("stdlib/frontend")).unwrap();
+            if folder.starts_with("parent/") {
+                fs::write(root.join("parent/oxid.toml"), "[project]\nname = \"parent\"\n").unwrap();
+            }
+            fs::write(kit.join("compiler/main.ox"), include_bytes!("../compiler/main.ox")).unwrap();
+            fs::write(kit.join("stdlib/frontend/bytecode.ox"), include_bytes!("../stdlib/frontend/bytecode.ox")).unwrap();
+            bootstrap_project(&kit, true).unwrap();
+            let bytes = fs::read(kit.join(".oxid/bootstrap/compiler.oxb")).unwrap();
+            assert!(bytes == expected, "bootstrap changed under {folder}");
+            fs::write(kit.join("stdlib/frontend/bytecode.ox"), "fn broken(").unwrap();
+            assert!(bootstrap_compiler_program(&kit).is_err(), "must parse local sources");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

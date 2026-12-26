@@ -190,19 +190,70 @@ ctypes.c_int32)`. In Rust use `extern "C" fn(*mut std::ffi::c_void, i32)`.
 Handle errors inside the callback. Never let a panic or exception cross the
 C boundary. Calling the library again starts an independent invocation.
 
+## Process a batch and release its buffers
+
+Use `--batch` to calculate several results in one call. A completion function
+can free the buffers even if a calculation fails.
+
+```sh
+oxid --edition typed-preview library --batch --export crate::line_total \
+  --profile release --output dist/pricing-batch pricing.ox
+```
+
+Compile this C client with the header and library in `dist/pricing-batch`.
+It prints `1875` and `900`.
+
+```c
+#include "oxid_library.h"
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static void finish(void *context, int32_t status, uint64_t completed) {
+    int32_t *totals = context;
+    for (uint64_t i = 0; i < completed; ++i)
+        printf("%" PRId32 "\n", totals[i]);
+    if (status != OXID_LIBRARY_OK)
+        fprintf(stderr, "Failed at row %" PRIu64 "\n", completed);
+    free(totals);
+}
+
+int main(void) {
+    const int32_t items[] = {1250, 3, 2, 450, 2, 1};
+    int32_t *totals = malloc(2 * sizeof(*totals));
+    if (!totals) return 1;
+    return oxid_library_batch_v1(items, 6, 2, totals, finish, totals);
+}
+```
+
+Pass the arguments in row order, the number of input integers, the number of
+rows, a separate output array, the completion function and its context. Each
+row takes `OXID_LIBRARY_ARITY` inputs and produces one `int32_t`. Boolean results
+are `0` or `1`. Use aligned arrays with room for all rows. Empty arrays may be
+null. A function with no parameters takes zero inputs for any number of rows.
+
+Each batch shares one execution allowance. On error, only the first
+`completed` results have been written. A null completion function returns
+status `4` and leaves cleanup to the caller. Otherwise `finish` runs once on
+the calling thread before return, including on invalid lengths, empty batches
+and errors. It receives the context, the return status and the number of
+completed rows. It can release both arrays and the context. Keep the function
+and library loaded until return and handle any exceptions inside the callback.
+Use separate buffers and contexts for concurrent calls.
+
 ## Errors and limits
 
-The generated header matches the selected function's exact argument list.
+Use the generated header for the selected function and delivery mode.
 `oxid_library_abi_version()` returns `1`; keep the matching header and metadata
 when loading a library with a different source signature.
 
 | Status | Meaning |
 |---|---|
-| `0` | The result was written or delivered to the callback. |
+| `0` | The call completed successfully. |
 | `1` | Integer overflow. |
 | `2` | Division or remainder by zero. |
 | `3` | Execution allowance exhausted. |
-| `4` | Null or misaligned output pointer, or a null callback. |
+| `4` | Invalid buffer, batch length or callback pointer. |
 
 In the default interface, errors leave the output unchanged. Supply live, writable storage
 of the type and alignment specified in the generated header. Each invocation

@@ -13,6 +13,8 @@ import tomllib
 import zipfile
 from pathlib import Path
 
+from release_runtime import TARGETS, runtime_manifest
+
 
 OFFLINE_FILES = (
     Path("LICENSE"),
@@ -196,11 +198,18 @@ def main() -> int:
                 shutil.copyfile(binary, staged)
                 version_path = Path(temp_dir) / "VERSION"
                 version_path.write_bytes(version)
-                write_archive(new_asset, [(staged, staged_name), (version_path, "VERSION"), *release_files])
+                files = [(staged, staged_name), (version_path, "VERSION"), *release_files]
+                if asset_name in TARGETS:
+                    if staged_name != ("oxid.exe" if asset_name.endswith(".zip") else "oxid"):
+                        raise ValueError("binary name does not match the release target")
+                    requirements = Path(temp_dir) / "RUNTIME.json"
+                    requirements.write_bytes(runtime_manifest(staged, asset_name))
+                    files.append((requirements, requirements.name))
+                write_archive(new_asset, files)
             with new_asset.open("rb") as archive:
                 digest = hashlib.file_digest(archive, "sha256").hexdigest()
             new_checksum.write_text(f"{digest}  {asset_name}\n", encoding="utf-8")
-        except OSError as error:
+        except (OSError, ValueError) as error:
             raise SystemExit(f"failed to package {asset_name}: {error}") from error
         try:
             publish([(new_asset, asset), (new_checksum, checksum)], work_dir)

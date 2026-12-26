@@ -5,6 +5,17 @@ Linux and macOS. Build it with the development version of `oxid`. Its offline
 kit can rebuild the same compiler with Python, Clang and LLD. See the
 [build commands and supported syntax](../compiler/native/SCOPE.md).
 
+From the root of an unpacked, trusted scalar compiler kit, set
+`OXID_LLVM_BIN` to the LLVM 19.1.7 tools directory and run the following command.
+
+```sh
+python3 -I compiler/native/rebuild.py ./rebuilt-compiler --clang "$OXID_LLVM_BIN/clang"
+```
+
+The command verifies the kit, compares consecutive builds and runs a test
+program before writing `rebuilt-compiler`. The executable supports the
+[scalar compiler language subset](../compiler/native/SCOPE.md).
+
 The published Oxid 0.9 executable uses the Rust implementation. Run the
 downloaded executable directly. Rebuilding that implementation requires Rust and
 a C/C++ compiler.

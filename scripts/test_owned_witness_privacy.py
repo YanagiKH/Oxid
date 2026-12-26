@@ -212,13 +212,22 @@ class PrivacyCheckoutTests(unittest.TestCase):
             owned_parameter_fixture_reads = 2
             self.assertEqual((checkout / "native/typed_character.c").read_bytes(),
                              (ROOT / "native/typed_character.c").read_bytes())
+            # The portable bootstrap test writes the same two sources that
+            # the compiler embeds as strings into an isolated project.
+            bootstrap_inputs = ("compiler/main.ox", "stdlib/frontend/bytecode.ox")
+            entry = (checkout / "src/main.rs").read_text()
+            for name in bootstrap_inputs:
+                self.assertEqual(entry.count(f'include_bytes!("../{name}")'), 1)
+                self.assertEqual(entry.count(f'include_str!("../{name}")'), 1)
+                self.assertEqual((checkout / name).read_bytes(), (ROOT / name).read_bytes())
             self.assertEqual(count, vector_runtime_inputs + character_runtime_inputs + float_runtime_inputs + predecessor_include_sites + u8_boundary_source_reads
                              + byte_buffer_runtime_reads + native_file_runtime_reads
                              + program_argument_runtime_reads + integer128_runtime_reads
                              + termination_runtime_reads
                              + owned_record_runtime_inputs + owned_vector_runtime_inputs
                              + owned_vector_fixture_reads + owned_text_fixture_reads
-                             + owned_parameter_fixture_reads + element_borrow_test_reads)
+                             + owned_parameter_fixture_reads + element_borrow_test_reads
+                             + len(bootstrap_inputs))
 
     def test_missing_required_fixture_fails_materialization(self):
         with tempfile.TemporaryDirectory() as directory:

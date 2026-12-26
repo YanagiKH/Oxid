@@ -17,7 +17,7 @@ pub struct Options {
     pub release: bool,
     pub linkage: Linkage,
     pub fuel: usize,
-    pub callback: bool,
+    pub(super) delivery: Delivery,
     pub json: bool,
 }
 
@@ -42,9 +42,17 @@ pub(super) enum ScalarResult {
 #[derive(Clone, Copy)]
 pub(super) struct Invocation {
     pub(super) fuel: usize,
-    pub(super) callback: bool,
+    pub(super) delivery: Delivery,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Output,
+    Callback,
+    Batch,
+}
+
+pub(super) const BATCH_SYMBOL: &str = "oxid_library_batch_v1";
 pub(super) const CALLBACK_SYMBOL: &str = "oxid_library_visit_v1";
 
 impl ScalarResult {
@@ -104,7 +112,7 @@ struct DriverBank {
 struct HeaderBank {
     outputs: [String; 2],
     returns: [Result<String, Box<Diagnostic>>; 2],
-    input: [(Signature, bool, &'static mut Allocator); 2],
+    input: [(Signature, Delivery, &'static mut Allocator); 2],
     formatting: [std::fmt::Arguments<'static>; 3],
     // One decimal argument: two-pointer formatter return/backing and the four
     // borrowed call/constructor transports of the existing scalar model.
@@ -225,7 +233,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     let mut profile = None;
     let mut linkage = None;
     let mut fuel = None;
-    let mut callback = false;
+    let mut delivery = Delivery::Output;
     let mut separated = false;
     let mut words = arguments.into_iter().skip(1);
     while let Some(word) = words.next() {
@@ -233,11 +241,15 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
             separated = true;
             continue;
         }
-        if !separated && word == "--callback" {
-            if callback {
-                return invalid("--callback may occur only once", json);
+        if !separated && matches!(word.as_str(), "--callback" | "--batch") {
+            if delivery != Delivery::Output {
+                return invalid("choose --callback or --batch only once", json);
             }
-            callback = true;
+            delivery = if word == "--batch" {
+                Delivery::Batch
+            } else {
+                Delivery::Callback
+            };
             continue;
         }
         if !separated && word.starts_with('-') {
@@ -345,7 +357,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
         export,
         release,
         linkage,
-        callback,
+        delivery,
         fuel,
         json,
     };
@@ -356,10 +368,21 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     }
 }
 
-fn header_bytes(signature: Signature, callback: bool) -> Option<usize> {
+fn header_bytes(signature: Signature, delivery: Delivery) -> Option<usize> {
     let result = signature.result;
     let mut capacity = HEADER_PREFIX.len() + HEADER_SUFFIX.len() + 1;
-    capacity += if callback {
+    if delivery == Delivery::Batch {
+        let digits = signature.parameters.checked_ilog10().unwrap_or(0) as usize + 1;
+        return Some(
+            HEADER_PREFIX.len()
+                + BATCH_PREFIX.len()
+                + digits
+                + 1
+                + BATCH_DECLARATION.len()
+                + HEADER_SUFFIX.len(),
+        );
+    }
+    capacity += if delivery == Delivery::Callback {
         CALLBACK_DECLARATION.len() + CALLBACK_SYMBOL.len() + CALLBACK_PARAMETERS.len()
     } else {
         OUTPUT_CONTRACT.len()
@@ -382,17 +405,21 @@ fn maximum_header_bytes() -> Option<usize> {
         parameters: super::oir::native_library_max_params(),
         result: ScalarResult::Bool,
     };
-    Some(header_bytes(signature, false)?.max(header_bytes(signature, true)?))
+    Some(
+        header_bytes(signature, Delivery::Output)?
+            .max(header_bytes(signature, Delivery::Callback)?)
+            .max(header_bytes(signature, Delivery::Batch)?),
+    )
 }
 
 pub(super) fn header(
     signature: Signature,
-    callback: bool,
+    delivery: Delivery,
     allocator: &mut Allocator,
 ) -> Result<String, Box<Diagnostic>> {
     let maximum = maximum_header_bytes().expect("bounded header size");
     let capacity = (signature.parameters <= super::oir::native_library_max_params())
-        .then(|| header_bytes(signature, callback))
+        .then(|| header_bytes(signature, delivery))
         .flatten()
         .filter(|&n| n <= maximum)
         .ok_or_else(|| {
@@ -425,25 +452,31 @@ pub(super) fn header(
     let result = signature.result;
     let c_type = result.c_type();
     output.push_str(HEADER_PREFIX);
-    if callback {
-        output.push_str(CALLBACK_DECLARATION);
-        output.push_str(CALLBACK_SYMBOL);
+    if delivery == Delivery::Batch {
+        output.push_str(BATCH_PREFIX);
+        writeln!(output, "{}", signature.parameters).expect("admitted batch arity");
+        output.push_str(BATCH_DECLARATION);
     } else {
-        output.push_str(OUTPUT_CONTRACT);
-        output.push_str(c_type);
-        output.push_str(result.header_contract());
-        output.push_str(HEADER_DECLARATION);
-        output.push_str(result.symbol());
-    }
-    output.push('(');
-    for i in 0..signature.parameters {
-        write!(output, "int32_t arg{i}, ").expect("admitted header format");
-    }
-    if callback {
-        output.push_str(CALLBACK_PARAMETERS);
-    } else {
-        output.push_str(c_type);
-        output.push_str(OUTPUT_PARAMETER);
+        if delivery == Delivery::Callback {
+            output.push_str(CALLBACK_DECLARATION);
+            output.push_str(CALLBACK_SYMBOL);
+        } else {
+            output.push_str(OUTPUT_CONTRACT);
+            output.push_str(c_type);
+            output.push_str(result.header_contract());
+            output.push_str(HEADER_DECLARATION);
+            output.push_str(result.symbol());
+        }
+        output.push('(');
+        for i in 0..signature.parameters {
+            write!(output, "int32_t arg{i}, ").expect("admitted header format");
+        }
+        if delivery == Delivery::Callback {
+            output.push_str(CALLBACK_PARAMETERS);
+        } else {
+            output.push_str(c_type);
+            output.push_str(OUTPUT_PARAMETER);
+        }
     }
     output.push_str(HEADER_SUFFIX);
     if output.len() != capacity {
@@ -462,6 +495,16 @@ const OUTPUT_CONTRACT: &str = "/* out must point to caller-owned, writable, natu
 const HEADER_DECLARATION: &str = "\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t ";
 const CALLBACK_DECLARATION: &str = "/* On success visit(context, result) runs once on the calling thread.\n * Boolean results are 0 or 1. Errors never invoke visit. A null visit returns 4.\n * Context may be null. Neither pointer is retained. Do not unwind across C. */\nint32_t ";
 const CALLBACK_PARAMETERS: &str = "void (*visit)(void *context, int32_t result), void *context";
+const BATCH_PREFIX: &str = "#define OXID_LIBRARY_ARITY ";
+const BATCH_DECLARATION: &str =
+    "/* rows of contiguous i32 arguments, one i32 output per row (bool is 0/1).
+ * arg_count must equal rows times OXID_LIBRARY_ARITY.
+ * Provide disjoint aligned arrays. A zero-length array may be null.
+ * A null finish returns 4 without taking context. Otherwise finish runs once
+ * on this thread, even on error, and may release context and both arrays.
+ * Only out[0..completed) is written. Do not unwind across C. */
+int32_t oxid_library_batch_v1(const int32_t *args, uint64_t arg_count, uint64_t rows, int32_t *out,
+    void (*finish)(void *context, int32_t status, uint64_t completed), void *context";
 const OUTPUT_PARAMETER: &str = " *out";
 const HEADER_SUFFIX: &str = ");\n#ifdef __cplusplus\n}\n#endif\n#endif\n";
 
@@ -487,7 +530,7 @@ mod tests {
         };
         assert_eq!(request[0].fuel, MAX_FUEL);
         assert!(!request[0].release);
-        assert!(!request[0].callback);
+        assert_eq!(request[0].delivery, Delivery::Output);
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<Route>(), 56);
         for words in [
@@ -562,8 +605,8 @@ mod tests {
         let Route::TypedLibrary { request } = super::super::options::route(&words) else {
             panic!("expected callback library");
         };
-        assert!(request[0].callback);
-        for invalid in ["--callback", "--callback=true"] {
+        assert_eq!(request[0].delivery, Delivery::Callback);
+        for invalid in ["--callback", "--callback=true", "--batch"] {
             words.push(invalid.into());
             assert!(matches!(
                 super::super::options::route(&words),
@@ -575,7 +618,7 @@ mod tests {
             for result in [ScalarResult::I32, ScalarResult::Bool] {
                 let output = header(
                     Signature { parameters, result },
-                    true,
+                    Delivery::Callback,
                     &mut Allocator::default(),
                 )
                 .unwrap();
@@ -584,6 +627,45 @@ mod tests {
                 assert!(output
                     .contains("void (*visit)(void *context, int32_t result), void *context);"));
             }
+        }
+    }
+
+    #[test]
+    fn batch_delivery_checks_arity_and_rejects_conflicting_flags() {
+        let mut words = args(&[
+            "--edition=typed-preview",
+            "library",
+            "--batch",
+            "--export",
+            "crate::quote",
+            "--output",
+            "out",
+            "quote.ox",
+        ]);
+        let Route::TypedLibrary { request } = super::super::options::route(&words) else {
+            panic!("expected batch library");
+        };
+        assert_eq!(request[0].delivery, Delivery::Batch);
+        for flag in ["--batch", "--callback", "--batch=false"] {
+            words.push(flag.into());
+            assert!(matches!(
+                super::super::options::route(&words),
+                Route::Error { .. }
+            ));
+            words.pop();
+        }
+        for parameters in 0..=super::super::oir::native_library_max_params() {
+            let output = header(
+                Signature {
+                    parameters,
+                    result: ScalarResult::Bool,
+                },
+                Delivery::Batch,
+                &mut Allocator::default(),
+            )
+            .unwrap();
+            assert!(output.contains(&format!("#define OXID_LIBRARY_ARITY {parameters}\n")));
+            assert!(output.contains("int32_t oxid_library_batch_v1("));
         }
     }
 
@@ -607,7 +689,7 @@ mod tests {
                 parameters,
                 result: ScalarResult::I32,
             },
-            false,
+            Delivery::Output,
             &mut allocator,
         )
         .unwrap();
@@ -622,7 +704,7 @@ mod tests {
             release: false,
             linkage: Linkage::Shared,
             fuel: MAX_FUEL,
-            callback: false,
+            delivery: Delivery::Output,
             json: false,
         };
         let paid = limits(&options).unwrap();

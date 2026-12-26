@@ -11,7 +11,12 @@
 #define OXID_ARITY @ARITY@
 #define OXID_LIBRARY "/_oxid_native/@LIBRARY@"
 
+#if @BATCH@
+typedef int32_t (*oxid_call)(const int32_t *, uint64_t, uint64_t, int32_t *,
+                             void (*)(void *, int32_t, uint64_t), void *);
+#else
 typedef int32_t (*oxid_call)(@PARAMETERS@);
+#endif
 typedef uint32_t (*oxid_version)(void);
 
 typedef struct {
@@ -28,57 +33,49 @@ _Static_assert(PY_MAJOR_VERSION == @PY_MAJOR@ && PY_MINOR_VERSION == @PY_MINOR@,
 _Static_assert(sizeof(oxid_call) == sizeof(void *), "POSIX function pointer representation required");
 _Static_assert(sizeof(oxid_version) == sizeof(void *), "POSIX function pointer representation required");
 
-static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
+static int oxid_unpack(PyObject *arguments, int32_t *values) {
+    if (!PyTuple_Check(arguments)) {
+        PyErr_SetString(PyExc_TypeError, "expected a tuple of Oxid arguments");
+        return 0;
+    }
     Py_ssize_t count = PyTuple_Size(arguments);
-    if (count < 0) return NULL;
+    if (count < 0) return 0;
     if (count != OXID_ARITY) {
         PyErr_Format(PyExc_TypeError, "@EXPORT@() requires exactly %d positional arguments", OXID_ARITY);
-        return NULL;
+        return 0;
     }
-    /* Avoid a nonstandard zero-length array for a zero-argument export. */
-    int32_t values[64] = {0};
     for (Py_ssize_t i = 0; i < count; ++i) {
         PyObject *item = PyTuple_GetItem(arguments, i);
-        if (item == NULL) return NULL;
+        if (item == NULL) return 0;
         if (!PyLong_Check(item) || PyBool_Check(item)) {
             PyErr_SetString(PyExc_TypeError, "Oxid arguments must be integers, excluding bool");
-            return NULL;
+            return 0;
         }
         long long value = PyLong_AsLongLong(item);
-        if (value == -1 && PyErr_Occurred()) return NULL;
+        if (value == -1 && PyErr_Occurred()) return 0;
         if (value < INT32_MIN || value > INT32_MAX) {
             PyErr_SetString(PyExc_OverflowError, "Oxid argument is outside the i32 range");
-            return NULL;
+            return 0;
         }
         values[i] = (int32_t)value;
     }
-    oxid_state *state = (oxid_state *)PyModule_GetState(module);
-    if (state == NULL || state->handle == NULL || state->call == NULL) {
-        PyErr_SetString(PyExc_SystemError, "Oxid native module is not initialized");
+    return 1;
+}
+
+static PyObject *oxid_value(int32_t output) {
+#if @RESULT_IS_BOOL@
+    if (output < 0 || output > 1) {
+        PyErr_SetString(PyExc_SystemError, "Oxid returned an invalid boolean value");
         return NULL;
     }
-    oxid_call call = state->call;
-    @RESULT_TYPE@ output = 0;
-    int32_t status;
-    /* The handle belongs to module state. Keep it alive until the GIL returns,
-       even if another thread removes this module and invokes garbage collection. */
-    Py_INCREF(module);
-    Py_BEGIN_ALLOW_THREADS
-    status = call(@ARGUMENTS@);
-    Py_END_ALLOW_THREADS
-    PyObject *result = NULL;
-    switch (status) {
-        case 0:
-#if @RESULT_IS_BOOL@
-            if (output > 1) {
-                PyErr_SetString(PyExc_SystemError, "Oxid returned an invalid boolean value");
-            } else {
-                result = PyBool_FromLong(output);
-            }
+    return PyBool_FromLong(output);
 #else
-            result = PyLong_FromLong((long)output);
+    return PyLong_FromLong((long)output);
 #endif
-            break;
+}
+
+static void oxid_error(int32_t status) {
+    switch (status) {
         case 1:
             PyErr_SetString(PyExc_OverflowError, "Oxid integer overflow");
             break;
@@ -95,13 +92,131 @@ static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
             PyErr_SetString(PyExc_SystemError, "Oxid returned an unknown native status");
             break;
     }
+}
+
+#if @BATCH@
+typedef struct {
+    int calls;
+    int32_t code;
+    uint64_t completed;
+} oxid_completion;
+
+/* Runs without the GIL. All Python allocation and exception handling stays
+   on the calling thread after it regains the GIL. */
+static void oxid_finish(void *context, int32_t code, uint64_t completed) {
+    oxid_completion *receipt = context;
+    receipt->calls++;
+    receipt->code = code;
+    receipt->completed = completed;
+}
+
+static PyObject *oxid_many(PyObject *module, PyObject *items, int single) {
+    Py_ssize_t rows = 1;
+    if (!single) {
+        if (PyList_Check(items)) rows = PyList_Size(items);
+        else if (PyTuple_Check(items)) rows = PyTuple_Size(items);
+        else {
+            PyErr_SetString(PyExc_TypeError, "expected a list or tuple of argument tuples");
+            return NULL;
+        }
+        if (rows < 0) return NULL;
+        if (rows > 65536) {
+            PyErr_SetString(PyExc_ValueError, "split the batch into at most 65536 rows per call");
+            return NULL;
+        }
+    }
+    oxid_state *state = (oxid_state *)PyModule_GetState(module);
+    if (state == NULL || state->handle == NULL || state->call == NULL) {
+        PyErr_SetString(PyExc_SystemError, "Oxid native module is not initialized");
+        return NULL;
+    }
+    /* Arity <= 64 and rows <= 65536. One allocation, including zero-arity
+       functions and empty batches. No Python-owned memory goes into Oxid. */
+    size_t count = (size_t)rows * OXID_ARITY;
+    int32_t *values = PyMem_Malloc((count + (size_t)rows + 1) * sizeof(int32_t));
+    if (values == NULL) return PyErr_NoMemory();
+    int32_t *output = values + count;
+    for (Py_ssize_t i = 0; i < rows; ++i) {
+        PyObject *row = single ? items : (PyList_Check(items) ?
+            PyList_GetItem(items, i) : PyTuple_GetItem(items, i));
+        if (row == NULL || !oxid_unpack(row, values + (size_t)i * OXID_ARITY)) {
+            PyMem_Free(values);
+            return NULL;
+        }
+    }
+    oxid_call call = state->call;
+    oxid_completion receipt = {0};
+    int32_t status;
+    Py_INCREF(module);
+    Py_BEGIN_ALLOW_THREADS
+    status = call(values, count, (uint64_t)rows, output, oxid_finish, &receipt);
+    Py_END_ALLOW_THREADS
+    PyObject *result = NULL;
+    if (receipt.calls != 1 || receipt.code != status ||
+        receipt.completed > (uint64_t)rows || (status == 0) != (receipt.completed == (uint64_t)rows)) {
+        PyErr_SetString(PyExc_SystemError, "Oxid returned an invalid batch completion");
+    } else if (status != 0) {
+        oxid_error(status);
+    } else if (single) {
+        result = oxid_value(output[0]);
+    } else {
+        result = PyList_New(rows);
+        if (result != NULL) {
+            for (Py_ssize_t i = 0; i < rows; ++i) {
+                PyObject *item = oxid_value(output[i]);
+                if (item == NULL || PyList_SetItem(result, i, item) < 0) {
+                    Py_DECREF(result);
+                    result = NULL;
+                    break;
+                }
+            }
+        }
+    }
+    PyMem_Free(values);
+    Py_DECREF(module);
+    return result;
+}
+
+static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
+    return oxid_many(module, arguments, 1);
+}
+
+static PyObject *oxid_batch(PyObject *module, PyObject *items) {
+    return oxid_many(module, items, 0);
+}
+#else
+static PyObject *oxid_invoke(PyObject *module, PyObject *arguments) {
+    int32_t values[64] = {0};
+    if (!oxid_unpack(arguments, values)) return NULL;
+    oxid_state *state = (oxid_state *)PyModule_GetState(module);
+    if (state == NULL || state->handle == NULL || state->call == NULL) {
+        PyErr_SetString(PyExc_SystemError, "Oxid native module is not initialized");
+        return NULL;
+    }
+    oxid_call call = state->call;
+    @RESULT_TYPE@ output = 0;
+    int32_t status;
+    /* The handle belongs to module state. Keep it alive until the GIL returns,
+       even if another thread removes this module and invokes garbage collection. */
+    Py_INCREF(module);
+    Py_BEGIN_ALLOW_THREADS
+    status = call(@ARGUMENTS@);
+    Py_END_ALLOW_THREADS
+    PyObject *result = NULL;
+    if (status == 0) result = oxid_value(output);
+    else oxid_error(status);
     /* No state/handle access follows this release. */
     Py_DECREF(module);
     return result;
 }
 
+#endif
+
 static PyMethodDef oxid_methods[] = {
     {"@EXPORT@", oxid_invoke, METH_VARARGS, "Call the compiled Oxid scalar export."},
+#if @BATCH@
+    {"@EXPORT@_batch", oxid_batch, METH_O, "Compute a list of results from argument tuples."},
+#endif
     {NULL, NULL, 0, NULL}
 };
 

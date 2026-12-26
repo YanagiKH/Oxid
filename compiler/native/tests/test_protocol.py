@@ -2,7 +2,9 @@
 """Host-driver protocol controls. No fake performs Oxid semantics."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +15,85 @@ SPEC = importlib.util.spec_from_file_location("scalar_compiler_build", Path(__fi
 build_driver = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(build_driver)
 MODULE = build_driver.PREFIX + b"define i32 @main() { ret i32 0 }\n" + build_driver.SUFFIX
+
+
+REBUILD_SPEC = importlib.util.spec_from_file_location("scalar_rebuild", Path(__file__).resolve().parents[1] / "rebuild.py")
+kit = importlib.util.module_from_spec(REBUILD_SPEC)
+REBUILD_SPEC.loader.exec_module(kit)
+
+
+class OfflineKit(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "unpacked"
+        self.work = self.root.parent / "stage"
+        self.manifest = self.root / kit.PROJECT / "manifest.json"
+        self.files = {}
+        for name in ("bin/oxid-scalar-compiler", "build.py", "rebuild.py", "runtime.c", "src/main.ox"):
+            path = self.root / kit.PROJECT / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = (Path(__file__).resolve().parents[1] / name).read_bytes() if name == "build.py" else b"input"
+            path.write_bytes(data)
+            self.files[path.relative_to(self.root).as_posix()] = hashlib.sha256(data).hexdigest()
+        self.write_manifest()
+
+    def write_manifest(self):
+        self.manifest.write_text(json.dumps({"target": "other-host", "compiler": kit.SEED.as_posix(),
+                                             "files": self.files}), encoding="ascii")
+
+    def test_stage_only_listed_files(self):
+        (self.manifest.parent / "src/extra.ox").write_bytes(b"extra")
+        self.assertEqual(kit.stage_kit(self.root, self.work), "other-host")
+        staged = {p.relative_to(self.work).as_posix() for p in self.work.rglob("*") if p.is_file()}
+        self.assertEqual(staged, self.files.keys())
+        self.assertTrue(os.access(self.work / kit.SEED, os.X_OK))
+
+    def test_reject_bad_paths(self):
+        for index, name in enumerate(("", ".", "/input", "../input", "src/../input", "src//input", "src\\input")):
+            with self.subTest(name=name):
+                self.files[name] = ""
+                self.write_manifest()
+                with self.assertRaisesRegex(ValueError, "invalid compiler kit path"):
+                    kit.stage_kit(self.root, self.root.parent / f"stage-{index}")
+                del self.files[name]
+
+    def test_reject_duplicate_fields(self):
+        self.manifest.write_text('{"files": {}, "files": {}}')
+        with self.assertRaisesRegex(ValueError, "duplicate manifest field"):
+            kit.stage_kit(self.root, self.work)
+
+    def test_reject_missing_seed(self):
+        del self.files[kit.SEED.as_posix()]
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "missing compiler kit inputs"):
+            kit.stage_kit(self.root, self.work)
+
+    def test_reject_changed_seed(self):
+        (self.root / kit.SEED).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            kit.stage_kit(self.root, self.work)
+
+    @unittest.skipIf(os.name == "nt", "directory symlinks require privileges on Windows")
+    def test_reject_linked_source_directory(self):
+        source = self.manifest.parent / "src"
+        other = self.root.parent / "other"
+        source.rename(other)
+        source.symlink_to(other, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            kit.stage_kit(self.root, self.work)
+
+    def test_reject_wrong_host_before_starting_seed(self):
+        with self.assertRaisesRegex(ValueError, "does not match this host|requires Linux or macOS"):
+            kit.rebuild(self.root, self.root / "absent-clang", self.work)
+        self.assertFalse(self.work.exists())
+        self.assertEqual(list(self.root.parent.iterdir()), [self.root])
+
+    def test_preserve_existing_output(self):
+        self.work.write_bytes(b"existing")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            kit.rebuild(self.root, self.root / "absent-clang", self.work)
+        self.assertEqual(self.work.read_bytes(), b"existing")
 
 
 class Protocol(unittest.TestCase):

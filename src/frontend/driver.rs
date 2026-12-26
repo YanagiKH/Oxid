@@ -1505,14 +1505,14 @@ fn process_library(options: &super::native_library::Options) -> i32 {
             .native_module(
                 super::native_library::Invocation {
                     fuel: options.fuel,
-                    callback: options.callback,
+                    delivery: options.delivery,
                 },
                 &work,
                 &mut allocator,
             )
             .map_err(|e| vec![*e])?;
         let signature = library.signature();
-        let header = super::native_library::header(signature, options.callback, &mut allocator)
+        let header = super::native_library::header(signature, options.delivery, &mut allocator)
             .map_err(|e| vec![*e])?;
         super::native::library::compile(&module, &header, &project, signature, options)
             .map_err(|e| vec![*e])?;

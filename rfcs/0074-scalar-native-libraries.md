@@ -64,19 +64,45 @@ No pointers escape into Oxid source or persist after the call. Each reentrant
 host call starts a new allowance. Host callback execution is outside the
 Oxid execution budget. Source-level indirect calls remain unsupported.
 
-The concrete header contains the exact selected parameter list. Header and
+The mutually exclusive `--batch` option exports the following entry point.
+
+```c
+int32_t oxid_library_batch_v1(const int32_t *args, uint64_t arg_count,
+    uint64_t rows, int32_t *out,
+    void (*finish)(void *, int32_t, uint64_t), void *context);
+```
+
+The header defines `OXID_LIBRARY_ARITY`, the number of parameters. Metadata
+includes the `finish` signature. One synchronous invocation accepts a
+completion obligation for the supplied context if and only if `finish` is
+non-null. A null function returns 4 immediately. Once accepted, exactly one
+call to `finish(context, status, completed)` precedes return on the same
+thread, even on failure. No buffer or context access follows this callback.
+It may free those resources and must return normally. The return code equals
+the callback status. The library retains no pointers.
+
+Before charging fuel or accessing either array, check that `arg_count`
+equals `rows` times the arity and that each byte extent fits signed 64 bits.
+Require four-byte alignment and non-null pointers for nonempty arrays.
+The caller supplies live, disjoint storage for that many row-major inputs
+and `rows` writable outputs. Rows run in order, each paying the scalar entry
+cost from a single shared allowance. Each successful row writes one i32
+(including 0 or 1 for bool). Stop on the first failure. Only the first
+`completed` outputs are written. Empty batches succeed with zero completions.
+
+The concrete header describes the selected interface. Header and
 metadata must accompany the matching library; the ABI version alone is not a
 substitute for checking its signature. Status values are:
 
 | Value | Meaning |
 | --- | --- |
-| 0 | one result written or delivered to the callback |
+| 0 | all requested results written or delivered |
 | 1 | checked integer overflow, including MIN/-1 division or remainder |
 | 2 | division or remainder by zero |
 | 3 | shared invocation fuel exhausted |
-| 4 | null or detectably misaligned output pointer, or null visitor |
+| 4 | null or misaligned required buffer, invalid batch length, or null callback |
 
-`out` remains caller-owned and must otherwise identify live, writable, naturally
+In the default interface, `out` remains caller-owned and must otherwise identify live, writable, naturally
 aligned `int32_t` or `uint8_t` storage as declared in the header. Its memory
 validity cannot be established from an arbitrary C address. Every nonzero status
 leaves that storage unchanged. Valid
