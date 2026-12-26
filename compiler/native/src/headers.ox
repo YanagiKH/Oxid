@@ -903,6 +903,7 @@ fn discover_children(c: &mut Compiler, source_module: i32) -> () {
         let public = k == 19 && next.kind == 18;
         if depth == 0 && k == 46 { collect_import(&mut *c, source_module, true); continue; }
         if depth == 0 && (k == 18 || public) {
+            if crate::model::package_mode(&*c) { fail(&mut *c); return; }
             if public { expect(&mut *c, 19); }
             let name = module_name(&mut *c);
             if c.error != 0 { return; }
@@ -959,6 +960,7 @@ pub fn collect(c: &mut Compiler) -> () {
         c.error = 68;
         return;
     }
+    crate::delivery::load_packages(&mut *c);
     let mut source_module = 0;
     while source_module < len(&*c.sources) && c.error == 0 {
         c.error_module = source_module;

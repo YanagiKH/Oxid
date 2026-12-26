@@ -13,10 +13,12 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import tomllib
 
 DEFAULT_TARGET = "x86_64-unknown-linux-gnu"
 ARM64_TARGET = "aarch64-unknown-linux-gnu"
@@ -130,7 +132,8 @@ def invoke(command: list[str], timeout: int, cwd: Path,
 
 def build(compiler: Path, source: Path, clang: Path, runtime: Path,
           destination: Path, profile: str, timeout: int = 120, evidence: Path | None = None,
-          entry_mode: str = "result", linker_environment: dict[str, str] | None = None) -> dict:
+          entry_mode: str = "result", linker_environment: dict[str, str] | None = None,
+          *, package_graph: str | None = None) -> dict:
     target = host_target()
     compiler = compiler.resolve(strict=True)
     source = source.resolve(strict=True)
@@ -146,7 +149,11 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
     require(not os.path.lexists(destination), "output already exists")
     if evidence is not None:
         evidence.mkdir(parents=True, exist_ok=False)
-    result = invoke(compiler_command(compiler, source, target, entry_mode), timeout, source.parent, environment={})
+    command = compiler_command(compiler, source, target, entry_mode)
+    if package_graph is not None:
+        require(entry_mode == "process", "package builds require process mode")
+        command.append("--packages=" + package_graph)
+    result = invoke(command, timeout, source.parent, environment={})
     if evidence is not None:
         (evidence / "compiler.stdout").write_bytes(result.stdout)
         (evidence / "compiler.stderr").write_bytes(result.stderr)
@@ -219,6 +226,136 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             "self_hosting": False}
 
 
+PROJECT_SOURCE_LIMIT = 512 * 1024
+RESERVED = frozenset("""
+    crate std alloc self super bool i32 u8 fn struct mod use pub let mut return break continue if
+    while else true false import macro macro_rules const for loop match async await move ref unsafe
+    extern enum trait impl type null and or
+""".split())
+
+
+def project_file(root: Path, relative: Path, limit: int) -> bytes:
+    """Open each component under the supplied directory without following links."""
+    directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(root, directory)
+    try:
+        for part in relative.parts[:-1]:
+            child = os.open(part, directory, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            require(stat.S_ISREG(os.fstat(fd).st_mode), f"{relative} must be a regular file")
+            data = stream.read(limit + 1)
+            require(len(data) <= limit, f"project input too large: {relative}")
+            return data
+    finally:
+        os.close(parent)
+
+
+def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destination: Path,
+                  profile: str | None = None, timeout: int = 120, evidence: Path | None = None,
+                  linker_environment: dict[str, str] | None = None) -> dict:
+    """Stage an offline process application and its direct, single-file libraries."""
+    inputs = {}
+    sources = {}
+    names = set()
+    remaining = PROJECT_SOURCE_LIMIT
+
+    def read(relative: Path, maximum: int) -> bytes:
+        raw = project_file(root, relative, maximum)
+        inputs[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
+        return raw
+
+    def package(location: Path, alias: str) -> dict:
+        nonlocal remaining
+        manifest = location / "oxid.toml"
+        require(not os.path.lexists(root / location / "oxid.lock"),
+                f"{location}: locked projects require the full Oxid toolchain")
+        try:
+            data = tomllib.loads(read(manifest, 65536).decode("utf-8"))
+        except (ValueError, RecursionError) as error:
+            raise BuildError(f"invalid manifest: {manifest}") from error
+        supported = {"project", "dependencies"}
+        if not alias:
+            supported.update(("build", "tests"))
+        require(data.keys() <= supported, f"unsupported settings in {manifest}")
+        info = data.get("project")
+        require(isinstance(info, dict) and info.keys() <= {"name", "version", "edition", "kind", "entry"},
+                f"invalid project section in {manifest}")
+        name = info.get("name")
+        version = info.get("version")
+        require(isinstance(name, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", name)
+                and name.lower() not in names, f"invalid or duplicate project name in {manifest}")
+        names.add(name.lower())
+        require(isinstance(version, str) and re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version),
+                f"unsupported project version in {manifest}")
+        kind, entry = ("lib", "src/lib.ox") if alias else ("bin", "src/main.ox")
+        require(info.get("edition") == "typed-preview" and info.get("kind", kind) == kind
+                and info.get("entry", entry) == entry, f"expected a typed-preview {entry} in {manifest}")
+        require(isinstance(data.get("dependencies", {}), dict), f"invalid dependencies in {manifest}")
+        source = read(location / entry, remaining)
+        remaining -= len(source)
+        sources[alias] = source
+        return data
+
+    app = package(Path(), "")
+    settings = app.get("build")
+    require(isinstance(settings, dict) and settings.keys() <= {"entry-mode", "profile", "backend", "reproducible"}
+            and settings.get("entry-mode") == "process" and settings.get("backend", "llvm") == "llvm"
+            and isinstance(settings.get("reproducible", False), bool),
+            "expected an LLVM process application")
+    default_profile = settings.get("profile", "dev")
+    require(default_profile in ("bounded", "dev", "release"), "unsupported application profile")
+    if profile is None:
+        profile = "dev" if default_profile == "bounded" else default_profile
+    deps = app.get("dependencies", {})
+    require(len(deps) <= 32, "expected at most 32 direct local dependencies")
+    aliases = sorted(deps)
+    require(len({key.lower() for key in deps}) == len(deps), "dependency aliases must be distinct")
+    folders = set()
+    edges = {}
+    for alias in aliases:
+        require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", alias) and alias not in RESERVED,
+                "invalid dependency alias")
+        folder = deps[alias]
+        require(isinstance(folder, str) and re.fullmatch(r"packages/[A-Za-z0-9_-]{1,64}", folder)
+                and folder.lower() not in folders, f"expected a distinct packages directory for {alias}")
+        folders.add(folder.lower())
+        sub = package(Path(folder), alias).get("dependencies", {})
+        for other, relative in sub.items():
+            require(other in deps and isinstance(deps[other], str) and relative == "../" + deps[other].split("/")[-1],
+                    f"{alias}: library dependencies must use the same sibling path and alias as the application")
+        edges[alias] = set(sub)
+    pending = set(aliases)
+    while pending:
+        ready = {alias for alias in pending if not edges[alias].intersection(pending)}
+        require(ready, "package dependency cycle")
+        pending -= ready
+    matrix = "".join("1" if other in edges[alias] else "0" for alias in aliases for other in aliases)
+    graph = ",".join(aliases) + ":" + matrix
+    require(len(graph) + len("--packages=") <= 4096, "package graph is too large")
+    with tempfile.TemporaryDirectory(prefix="oxid-packages-") as directory:
+        staged = Path(directory)
+        paths = {staged / "app-entry.ox": Path("src/main.ox")}
+        for alias, source in sources.items():
+            path = staged / (alias + ".ox" if alias else "app-entry.ox")
+            if alias:
+                paths[path] = Path(deps[alias]) / "src/lib.ox"
+            path.write_bytes(source)
+        try:
+            result = build(compiler, staged / "app-entry.ox", clang, runtime, destination,
+                           profile, timeout, evidence, "process", linker_environment, package_graph=graph if aliases else None)
+        except BuildError as error:
+            detail = str(error)
+            for staged_path, path in paths.items():
+                detail = detail.replace(str(staged_path), str(path))
+            raise BuildError(detail) from error
+    result["inputs"] = inputs
+    result["dependencies"] = {alias: sorted(edges[alias]) for alias in aliases}
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -227,13 +364,20 @@ def main() -> int:
                         help="native oxid-scalar-compiler built in process entry mode")
     parser.add_argument("--clang", type=Path, required=True)
     parser.add_argument("--runtime", type=Path, default=DEFAULT_RUNTIME)
-    parser.add_argument("--profile", choices=("dev", "release"), default="dev")
-    parser.add_argument("--entry-mode", choices=("result", "process"), default="result")
+    parser.add_argument("--project", action="store_true",
+                        help="read a local process project from a directory containing oxid.toml")
+    parser.add_argument("--profile", choices=("dev", "release"))
+    parser.add_argument("--entry-mode", choices=("result", "process"))
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     try:
-        receipt = build(args.compiler, args.source, args.clang, args.runtime, args.output,
-                        args.profile, evidence=args.evidence, entry_mode=args.entry_mode)
+        if args.project:
+            require(args.entry_mode in (None, "process"), "project entry mode must match the manifest")
+            receipt = build_project(args.compiler, args.source, args.clang, args.runtime, args.output,
+                                    args.profile, evidence=args.evidence)
+        else:
+            receipt = build(args.compiler, args.source, args.clang, args.runtime, args.output,
+                            args.profile or "dev", evidence=args.evidence, entry_mode=args.entry_mode or "result")
     except (BuildError, OSError) as error:
         parser.exit(1, f"build failed: {error}\n")
     print(json.dumps(receipt, sort_keys=True))

@@ -11,6 +11,21 @@ Build and use it from the repository root:
 python3 compiler/native/build.py input.ox output --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
 ```
 
+To build a local command-line project with Python 3.11 or later, pass its
+directory to `--project`. The manifest selects the default profile.
+
+```sh
+python3 compiler/native/build.py --project apps/frame-filter ./frame-filter --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
+```
+
+Use `src/main.ox`, `edition = "typed-preview"` and `entry-mode = "process"`.
+Declare up to 32 local libraries under `[dependencies]`, for example
+`codec = "packages/codec"`. Each library needs an `oxid.toml` and one
+`src/lib.ox` file. A library can import another listed library by declaring
+the same alias and a sibling path such as `codec = "../codec"`.
+Use the full Oxid toolchain for locked projects, registry dependencies,
+additional modules, custom execution settings or project tests.
+
 To rebuild the compiler, pass `compiler/native/src/main.ox` as the input
 and add `--profile release --entry-mode process`. Use the resulting executable
 as `--compiler` to build another program or repeat the rebuild.
@@ -251,7 +266,7 @@ variants through an imported type name or a path such as
 Calls can be recursive. Compiled programs allow up to 128 active Oxid function
 calls including `main`. The next call exits with status 1 and reports
 `call depth limit exceeded` on standard error. Non-unit functions must return on
-all paths. Loop conditions are checked conservatively. External package imports,
+all paths. Loop conditions are checked conservatively. Registry imports,
 other reference forms, user-defined generics, text strings, nested arrays
 and other integer types are unsupported.
 

@@ -2304,6 +2304,133 @@ fn main() -> i32 {
     return rows
 
 
+def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence: Path,
+                        environment: dict[str, str], timeout: int) -> dict:
+    sys.path.insert(0, str(ROOT.parents[1] / "scripts"))
+    try:
+        import verify_owned_enum_app as frames
+        import verify_typed_package_app as counts
+    finally:
+        sys.path.pop(0)
+
+    evidence.mkdir()
+    result = {"projects": {}, "rejections": []}
+    for name, origin, cases in (
+        ("byte-count", counts.APPLICATION,
+         [(key, data, 0, counts.expected(data)) for key, data in counts.CASES]),
+        ("frame-filter", frames.APPLICATION,
+         [(key, data, *frames.expected(data)) for key, data in frames.CASES]),
+    ):
+        root = evidence / name
+        root.mkdir()
+        source = root / "input"
+        shutil.copytree(origin, source, ignore=shutil.ignore_patterns(".oxid", "oxid.lock"))
+        builds = {}
+        for profile in ("dev", "release"):
+            program = root / profile
+            command = [sys.executable, "-I", "-B", installed_driver.__file__, "--project",
+                       str(source), str(program), "--compiler", str(compiler), "--clang", str(clang),
+                       "--evidence", str(root / (profile + "-build"))]
+            if profile == "release":
+                command.extend(["--profile", "release"])
+            linked = installed_driver.invoke(command, timeout, root, environment=environment)
+            record(root, profile + "-project", command, linked)
+            require(linked.returncode == 0 and not linked.stderr, name + ": project build failed: "
+                    + repr(linked.stderr))
+            receipt = json.loads(linked.stdout)
+            require(receipt["profile"] == profile and receipt["entry_mode"] == "process"
+                    and len(receipt["inputs"]) == 6 and len(receipt["dependencies"]) == 2
+                    and all(hashlib.sha256((source / path).read_bytes()).hexdigest() == digest
+                            for path, digest in receipt["inputs"].items()),
+                    name + ": project inputs or build settings changed")
+            builds[profile] = receipt
+        require(builds["dev"]["module_sha256"] == builds["release"]["module_sha256"],
+                name + ": profile selection changed the frontend output")
+        source.rename(root / "retained")
+        for profile, receipt in builds.items():
+            run_dir = root / (profile + "-deployed")
+            run_dir.mkdir()
+            binary = run_dir / name
+            (root / profile).rename(binary)
+            require(hashlib.sha256(binary.read_bytes()).hexdigest() == receipt["sha256"],
+                    name + ": installed program changed")
+            receipt["output"] = str(binary)
+            receipt["cases"] = []
+            for key, payload, status, expected in cases:
+                command = [str(binary)]
+                observed = subprocess.run(command, input=payload, capture_output=True, env={},
+                                          timeout=timeout, cwd=run_dir)
+                require((observed.returncode, observed.stdout, observed.stderr) == (status, expected, b""),
+                        f"{name} {profile} {key}: output differs from the byte oracle")
+                receipt["cases"].append({"name": key, **record(run_dir, key, command, observed)})
+        result["projects"][name] = builds
+
+    valid = evidence / "byte-count/retained"
+    original = (valid / "oxid.toml").read_text()
+    single = evidence / "single"
+    (single / "src").mkdir(parents=True)
+    (single / "oxid.toml").write_text(original.split("[dependencies]")[0], encoding="ascii")
+    (single / "src/main.ox").write_text("fn main()->i32{return 42;}", encoding="ascii")
+    result["single"] = installed_driver.build_project(
+        compiler, single, clang, installed_driver.DEFAULT_RUNTIME, evidence / "standalone",
+        timeout=timeout, linker_environment=environment)
+    single.rename(evidence / "single-retained")
+    sample = run([result["single"]["output"]], evidence, timeout)
+    require((sample.returncode, sample.stdout, sample.stderr) == (42, b"", b""),
+            "single-source process application failed")
+    library = "packages/report/oxid.toml"
+    report = "packages/report/src/lib.ox"
+    totals = "packages/counts/src/lib.ox"
+    for key, path, content, expected in (
+        ("undeclared", library, (valid / library).read_text().split("[dependencies]")[0],
+         "packages/report/src/lib.ox:"),
+        ("private", totals, (valid / totals).read_text().replace("pub fn byte_count", "fn byte_count"),
+         "packages/report/src/lib.ox:"),
+        ("undeclared-path", totals, (valid / totals).read_text()
+         + "fn illegal(t:&Totals)->i32{return crate::report::write_report(&*t);}",
+         "packages/counts/src/lib.ox:"),
+        ("root-isolation", totals, (valid / totals).read_text()
+         + "fn illegal()->i32{return crate::main();}", "packages/counts/src/lib.ox:"),
+        ("different-sibling", library, (valid / library).read_text().replace("../counts", "../other"),
+         "same sibling path"),
+        ("cycle", "packages/counts/oxid.toml", (valid / "packages/counts/oxid.toml").read_text()
+         + '\n[dependencies]\nreport = "../report"\n', "dependency cycle"),
+        ("path", "oxid.toml", original.replace('"packages/counts"', '"../counts"'), "packages directory"),
+        ("alias", "oxid.toml", original.replace("counts =", '"counts;mod injected" =', 1), "invalid dependency alias"),
+        ("case-fold", "oxid.toml", original.replace("[dependencies]", '[dependencies]\nCounts = "packages/other"'),
+         "aliases must be distinct"),
+        ("lock", "oxid.lock", "", "locked projects"),
+        ("unsupported-setting", "oxid.toml", original + '\n[execution]\npolicy="hosted"\n', "unsupported settings"),
+        ("link", report, None, None),
+        ("directory-link", "packages/report/src", None, None),
+    ):
+        project = evidence / ("invalid-" + key)
+        shutil.copytree(valid, project)
+        target = project / path
+        if content is None:
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+            target.symlink_to(valid / path)
+        else:
+            target.write_text(content, encoding="ascii")
+        program = project / "output"
+        try:
+            installed_driver.build_project(compiler, project, clang, installed_driver.DEFAULT_RUNTIME,
+                                           program, timeout=timeout, linker_environment=environment)
+        except (OSError, installed_driver.BuildError) as error:
+            if expected is None:
+                require(isinstance(error, OSError), key + ": link rejection failed")
+            else:
+                require(expected in str(error), key + ": wrong project diagnostic: " + str(error))
+        else:
+            raise RuntimeError(key + ": invalid project accepted")
+        require(not os.path.lexists(program), key + ": rejected project published a program")
+        result["rejections"].append(key)
+    return result
+
+
 def verify_kit_children(installed_driver, compiler: Path, clang: Path, evidence: Path,
                         environment: dict[str, str], timeout: int) -> dict:
     sys.path.insert(0, str(ROOT.parents[1] / "scripts"))
@@ -2413,6 +2540,8 @@ def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Pat
                     and row["sha256"] == expected["sha256"] for row in generations)
                 and hashlib.sha256(executable.read_bytes()).hexdigest() == expected["sha256"],
                 "offline compiler kit command did not reproduce the expected compiler")
+        projects = verify_kit_projects(installed_driver, executable, clang, evidence / "projects",
+                                       isolated, timeout)
         children = None
         if system == "linux":
             children = verify_kit_children(installed_driver, executable, clang, evidence / "retry",
@@ -2425,7 +2554,7 @@ def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Pat
         require(failed.returncode == 1 and not failed.stdout and b"checksum mismatch" in failed.stderr
                 and not os.path.lexists(command[3]), "modified compiler kit was not rejected")
     return {"archive": bundle, "rebuilt_sha256": rebuilt["sha256"],
-            "module_sha256": rebuilt["module_sha256"], "generations": generations, "retry": children}
+            "module_sha256": rebuilt["module_sha256"], "generations": generations, "retry": children, "projects": projects}
 
 
 def verify_native_rebuild(compiler: Path, clang: Path, runtime: Path,
