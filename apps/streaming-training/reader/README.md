@@ -16,7 +16,12 @@ Use `reader::open_at(path, batch_size, start_row)` to start at a zero-based row.
 
 After a successful seek, any header prefetch is discarded and `position` becomes `start_row`. `row_count` is still the full header count and `remaining` is `row_count - position`. Only the header, selected rows and exact file ending are validated. Skipped rows are not decoded or checked for finite values. Keep the dataset unchanged while using a reader.
 
-Call `reader::seek_row(&mut reader, row)` to move an open reader forward or
+Use `reader::open_prefetched_at(path, batch_size, start_row)` to read a regular
+file in the background. The worker fills a 16 KiB buffer while the reader
+processes the previous block. It reads skipped rows without decoding them.
+This reader is sequential. Reopen the file to change the starting row.
+
+Call `reader::seek_row(&mut reader, row)` to move an ordinary seekable reader forward or
 backward. The next batch starts at that row. An invalid row leaves the reader
 where it was. A failed seek closes the file and future reads return
 `Error::Poisoned`. An exhausted reader returns `Error::End`.
