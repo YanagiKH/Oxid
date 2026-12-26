@@ -2314,11 +2314,11 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
         sys.path.pop(0)
 
     evidence.mkdir()
-    result = {"projects": {}, "rejections": []}
-    for name, origin, cases in (
-        ("byte-count", counts.APPLICATION,
+    result = {"projects": {}, "declared_tests": {}, "rejections": []}
+    for name, test, origin, cases in (
+        ("byte-count", "counts", counts.APPLICATION,
          [(key, data, 0, counts.expected(data)) for key, data in counts.CASES]),
-        ("frame-filter", frames.APPLICATION,
+        ("frame-filter", "codec", frames.APPLICATION,
          [(key, data, *frames.expected(data)) for key, data in frames.CASES]),
     ):
         root = evidence / name
@@ -2344,12 +2344,39 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
                             for path, digest in receipt["inputs"].items()),
                     name + ": project inputs or build settings changed")
             builds[profile] = receipt
+
+            test_program = root / (profile + "-test")
+            command = [sys.executable, "-I", "-B", installed_driver.__file__, "--project",
+                       str(source), str(test_program), "--compiler", str(compiler), "--clang", str(clang),
+                       "--profile", profile, "--test", test]
+            linked = installed_driver.invoke(command, timeout, root, environment=environment)
+            record(root, profile + "-test-project", command, linked)
+            require(linked.returncode == 0 and not linked.stderr,
+                    name + ": named test build failed: " + repr(linked.stderr))
+            test_receipt = json.loads(linked.stdout)
+            expected = receipt["inputs"].copy()
+            del expected["src/main.ox"]
+            selected = f"tests/{test}.ox"
+            expected[selected] = hashlib.sha256((source / selected).read_bytes()).hexdigest()
+            require(test_receipt["test"] == test and test_receipt["inputs"] == expected
+                    and test_receipt["profile"] == profile
+                    and test_receipt["dependencies"] == receipt["dependencies"],
+                    name + ": test executable used the wrong inputs")
+            result["declared_tests"].setdefault(name, {})[profile] = test_receipt
         require(builds["dev"]["module_sha256"] == builds["release"]["module_sha256"],
                 name + ": profile selection changed the frontend output")
         source.rename(root / "retained")
         for profile, receipt in builds.items():
             run_dir = root / (profile + "-deployed")
             run_dir.mkdir()
+            test_program = run_dir / (name + "-test")
+            (root / (profile + "-test")).rename(test_program)
+            test_receipt = result["declared_tests"][name][profile]
+            test_receipt["output"] = str(test_program)
+            outcome = run([str(test_program)], run_dir, timeout)
+            require((outcome.returncode, outcome.stdout, outcome.stderr) == (0, b"", b""),
+                    name + ": installed test failed")
+            test_receipt["run"] = record(run_dir, "test", [str(test_program)], outcome)
             binary = run_dir / name
             (root / profile).rename(binary)
             require(hashlib.sha256(binary.read_bytes()).hexdigest() == receipt["sha256"],
@@ -2442,11 +2469,28 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
         require((sample.returncode, sample.stdout, sample.stderr) == (42, b"", b""),
                 "standalone project resolved a module in the wrong package")
 
-    def refuse(key, root, expected):
+    tests = evidence / "declared"
+    (tests / "tests").mkdir(parents=True)
+    (tests / "oxid.toml").write_text(base + '\n[tests]\nsmoke = "tests/check.ox"\n')
+    (tests / "tests/check.ox").write_text("mod helper;fn main()->i32{return crate::helper::code();}")
+    result["test_status"] = []
+    for value, expected in ((7, 7), (256, 1)):
+        (tests / "tests/helper.ox").write_text(f"pub fn code()->i32{{return {value};}}")
+        receipt = installed_driver.build_project(
+            compiler, tests, clang, installed_driver.DEFAULT_RUNTIME, evidence / f"check-{value}",
+            timeout=timeout, linker_environment=environment, test_name="smoke")
+        observed = run([receipt["output"]], evidence, timeout)
+        require(observed.returncode == expected and not observed.stdout
+                and (not observed.stderr if value == 7 else b"status in 0..255" in observed.stderr),
+                "a failing named test did not report its status")
+        result["test_status"].append({"value": value, "exit_code": observed.returncode})
+
+    def refuse(key, root, expected, test_name=None):
         program = root / "rejected"
         try:
             installed_driver.build_project(compiler, root, clang, installed_driver.DEFAULT_RUNTIME,
-                                           program, timeout=timeout, linker_environment=environment)
+                                           program, timeout=timeout, linker_environment=environment,
+                                           test_name=test_name)
         except (OSError, installed_driver.BuildError) as error:
             if expected is not None:
                 require(expected in str(error), key + ": wrong project diagnostic: " + str(error))
@@ -2454,6 +2498,22 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
             raise RuntimeError(key + ": invalid project accepted")
         require(not os.path.lexists(program), key + ": rejected project published a program")
         result["rejections"].append(key)
+
+    refuse("missing-test", tests, "test name declared", "unknown")
+    for key, entry in (
+        ("parent-test", '"tests/../check.ox"'),
+        ("absolute-test", '"/tests/check.ox"'),
+        ("application-test", '"src/main.ox"'),
+        ("compile-error-test", '{ path = "tests/check.ox", compile-error = "E0310" }'),
+    ):
+        (tests / "oxid.toml").write_text(base + f'\n[tests]\nsmoke = {entry}\n')
+        refuse(key, tests, "expected a test source", "smoke")
+    (tests / "oxid.toml").write_text(base + '\n[tests]\nsmoke = "tests/check.ox"\n')
+    (tests / "tests/helper.ox").write_text("pub fn code()->i32{return true;}")
+    refuse("test-module-error", tests, "tests/helper.ox:", "smoke")
+    (tests / "tests/check.ox").unlink()
+    (tests / "tests/check.ox").symlink_to(valid / "tests/counts.ox")
+    refuse("test-symlink", tests, None, "smoke")
 
     for key, filename, content, expected in (
         ("mixed-undeclared", "packages/report/oxid.toml",

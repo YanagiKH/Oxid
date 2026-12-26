@@ -265,7 +265,7 @@ def project_file(root: Path, relative: Path, limit: int) -> bytes:
             return data
 
 
-def module_files(root: Path, location: Path, entry_name: str):
+def module_files(root: Path, entry_file: Path):
     """Copy candidates without interpreting mod declarations. The compiler resolves them."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     visited = 0
@@ -277,7 +277,7 @@ def module_files(root: Path, location: Path, entry_name: str):
         with os.scandir(directory) as listing:
             for entry in listing:
                 visited += 1
-                require(visited <= 4096, "too many entries under src")
+                require(visited <= 4096, f"too many entries under {entry_file.parent}")
                 if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*(?:\.ox)?", entry.name):
                     entries.append(entry.name)
         folded = set()
@@ -292,7 +292,7 @@ def module_files(root: Path, location: Path, entry_name: str):
             require(name.lower() not in folded, f"ambiguous module path: {relative}")
             folded.add(name.lower())
             if name.endswith(".ox"):
-                if relative != location / "src" / entry_name:
+                if relative != entry_file:
                     yield relative
             else:
                 child = os.open(name, flags, dir_fd=directory)
@@ -301,14 +301,14 @@ def module_files(root: Path, location: Path, entry_name: str):
                 finally:
                     os.close(child)
 
-    with project_directory(root, location / "src") as directory:
-        yield from walk(directory, location / "src", 0)
+    with project_directory(root, entry_file.parent) as directory:
+        yield from walk(directory, entry_file.parent, 0)
 
 
 def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destination: Path,
                   profile: str | None = None, timeout: int = 120, evidence: Path | None = None,
-                  linker_environment: dict[str, str] | None = None) -> dict:
-    """Stage a process application with local modules and libraries."""
+                  linker_environment: dict[str, str] | None = None, *, test_name: str | None = None) -> dict:
+    """Stage a process application or one declared test with its local libraries."""
     inputs = {}
     sources = {}
     names = set()
@@ -346,9 +346,18 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
         require(info.get("edition") == "typed-preview" and info.get("kind", kind) == kind
                 and info.get("entry", entry) == entry, f"expected a typed-preview {entry} in {manifest}")
         require(isinstance(data.get("dependencies", {}), dict), f"invalid dependencies in {manifest}")
-        source = read(location / entry, remaining)
+        if not alias and test_name is not None:
+            tests = data.get("tests")
+            require(isinstance(tests, dict) and test_name in tests and test_name
+                    and len(test_name) <= 128 and test_name.isprintable(),
+                    "expected a test name declared under [tests]")
+            entry = tests[test_name]
+            require(isinstance(entry, str) and re.fullmatch(r"tests/[A-Za-z0-9_-]{1,128}\.ox", entry),
+                    "expected a test source under tests/ such as tests/smoke.ox")
+        entry_file = location / entry
+        source = read(entry_file, remaining)
         remaining -= len(source)
-        sources[alias] = source
+        sources[alias] = (entry_file, source)
         return data
 
     app = package(Path(), "")
@@ -395,20 +404,17 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
     require(len(graph) + len("--packages=") <= 4096, "package graph is too large")
     with tempfile.TemporaryDirectory(prefix="oxid-packages-") as directory:
         staged = Path(directory).resolve(strict=True)
-        # A crate with no dependencies retains the original file layout.
-        # Stage only regular sources, never links or arbitrary project data.
-        entry = staged / ("app-entry.ox" if aliases else "main.ox")
+        # An entry outside src/main.ox must not shadow a sibling main.ox.
+        entry = staged / ("app-entry.ox" if aliases or test_name is not None else "main.ox")
         paths = {}
-        for alias, source in sources.items():
-            location = Path(deps[alias]) if alias else Path()
-            entry_name = "lib.ox" if alias else "main.ox"
+        for alias, (entry_file, source) in sources.items():
             path = staged / (alias + ".ox") if alias else entry
             require(len(paths) < 128, "expected at most 128 Oxid source files in the project")
             with path.open("xb") as output:
                 output.write(source)
-            paths[path] = location / "src" / entry_name
-            for relative in module_files(root, location, entry_name):
-                module = relative.relative_to(location / "src")
+            paths[path] = entry_file
+            for relative in module_files(root, entry_file):
+                module = relative.relative_to(entry_file.parent)
                 # The alias and its directory belong only to the library.
                 require(alias or Path(module.parts[0]).stem.lower() not in folded_aliases,
                         f"module path conflicts with a dependency: {relative}")
@@ -429,6 +435,8 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
             for staged_path, path in paths.items():
                 detail = detail.replace(str(staged_path), str(path))
             raise BuildError(detail) from error
+    if test_name is not None:
+        result["test"] = test_name
     result["inputs"] = inputs
     result["heap_limit"] = heap_limit
     result["dependencies"] = {alias: sorted(edges[alias]) for alias in aliases}
@@ -445,6 +453,8 @@ def main() -> int:
     parser.add_argument("--runtime", type=Path, default=DEFAULT_RUNTIME)
     parser.add_argument("--project", action="store_true",
                         help="read a local process project from a directory containing oxid.toml")
+    parser.add_argument("--test", metavar="NAME",
+                        help="with --project, build a named test executable instead of the application")
     parser.add_argument("--profile", choices=("dev", "release"))
     parser.add_argument("--entry-mode", choices=("result", "process"))
     parser.add_argument("--evidence", type=Path)
@@ -453,8 +463,9 @@ def main() -> int:
         if args.project:
             require(args.entry_mode in (None, "process"), "project entry mode must match the manifest")
             receipt = build_project(args.compiler, args.source, args.clang, args.runtime, args.output,
-                                    args.profile, evidence=args.evidence)
+                                    args.profile, evidence=args.evidence, test_name=args.test)
         else:
+            require(args.test is None, "--test requires --project")
             receipt = build(args.compiler, args.source, args.clang, args.runtime, args.output,
                             args.profile or "dev", evidence=args.evidence, entry_mode=args.entry_mode or "result")
     except (BuildError, OSError) as error:

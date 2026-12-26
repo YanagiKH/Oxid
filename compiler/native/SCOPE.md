@@ -32,12 +32,23 @@ in the codec library loads `packages/codec/src/frame.ox`. Call its public
 `decode` function with `crate::frame::decode()` inside the library and
 `crate::codec::frame::decode()` from the application.
 
-The driver accepts up to 128 regular Oxid source files across all the
-`src` directories, including entry files, with a total limit of 512 KiB.
+To build a test executable, give its name from `[tests]`. For example,
+`codec = "tests/codec.ox"` selects the following test.
+
+```sh
+python3 compiler/native/build.py --project apps/frame-filter ./codec-test --test codec --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
+./codec-test
+```
+
+The test uses its own `fn main() -> i32`, sibling modules under `tests/`
+and the application's dependencies. The command builds the executable.
+Run it separately and check for exit status zero. Use the full Oxid
+toolchain for compile-error tests, locked projects or registry dependencies.
+
+The driver accepts up to 128 regular Oxid source files across the selected
+source directories, including entry files, with a total limit of 512 KiB.
 Keep module names distinct from dependency aliases, even on a
 case-insensitive file system. Links to files and directories are refused.
-Use the full Oxid toolchain for locked projects, registry dependencies
-or project tests.
 
 To set the heap limit in bytes, add the following to the application manifest.
 
