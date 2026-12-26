@@ -16,7 +16,7 @@ explicit when sharing a project. The typed edition remains experimental.
 
 The [typed examples](typed-conformance.json) pair small programs with the
 relevant section of the [language reference](typed-preview.md). Each program
-specifies one expected value, compile-time error or runtime error. The
+specifies a value, a compile-time or runtime error, or process behavior. The
 examples cover selected language features. They do not establish a stable
 edition.
 
@@ -37,7 +37,15 @@ profiles. Diagnostics must point to the specified expression or token.
 `result.json` records the commands, output, return codes and file hashes.
 Look up the failing name in the examples to reproduce a difference. The
 `at` field marks where a diagnostic starts. Positions use one-based lines
-and UTF-8 byte columns.
+and columns. Each Unicode scalar counts as one column. For a diagnostic in
+a second module, set `at_file` to `helper.ox`. The default is `main.ox`.
+The JSON byte offsets count UTF-8 bytes from the start of that file.
+
+Process examples run with `entry-mode = "process"`. The `args` list contains
+the arguments after `oxid run --`. For a native executable, pass the same
+arguments directly. The example records standard input and output as pairs
+of hexadecimal digits so you can distinguish raw bytes and line endings.
+The `exit` field gives the exact process exit status.
 
 ## Version compatibility
 

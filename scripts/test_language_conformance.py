@@ -12,9 +12,9 @@ import verify_language_conformance as checks
 class ConformanceTests(unittest.TestCase):
     def test_reviewed_examples_stay_present(self):
         cases = checks.load_cases()
-        self.assertEqual(len({row["section"] for row in cases}), 19)
+        self.assertEqual(len({row["section"] for row in cases}), 36)
         self.assertEqual({key: sum(key in row for row in cases) for key in checks.OUTCOMES},
-                         {"value": 35, "reject": 16, "runtime": 18})
+                         {"value": 51, "reject": 25, "runtime": 21, "process": 11})
         self.assertTrue(any("helper" in row and "value" in row for row in cases))
         self.assertTrue(any("helper" in row and "reject" in row for row in cases))
 
@@ -31,6 +31,75 @@ class ConformanceTests(unittest.TestCase):
                 path.write_text(json.dumps({"edition": "typed-preview", "cases": invalid}))
                 with self.assertRaises(ValueError):
                     checks.load_cases(path)
+
+    def test_unicode_primary_location_uses_scalar_columns_and_utf8_offsets(self):
+        case = next(row for row in checks.load_cases() if row["name"] == "module-bad-return")
+        self.assertEqual(checks.position(case), (2, 20))
+        start = case["helper"].encode().index(b"true")
+        primary = dict(path="src/helper.ox", start=start, end=start+4, line=2, column=20)
+        diagnostic = dict(kind="diagnostic", severity="error", code="E0300", primary=primary)
+        summary = dict(kind="check-summary", edition="typed-preview", success=False, errors=1)
+        for fields in ({}, {"path": "src/main.ox"}, {"start": start-3}, {"column": 23}):
+            row = {**diagnostic, "primary": {**primary, **fields}}
+            output = json.dumps(row) + "\n" + json.dumps(summary) + "\n"
+            result = subprocess.CompletedProcess(["oxid"], 1, output.encode(), b"")
+            with patch.object(checks.subprocess, "run", return_value=result):
+                if fields:
+                    with self.assertRaises(ValueError):
+                        checks.check_project("oxid", ".", {}, case, {})
+                else:
+                    self.assertEqual(checks.check_project("oxid", ".", {}, case, {}), (2, 20))
+
+    def test_secondary_location_and_suffix_matches_cannot_replace_the_primary_file(self):
+        case = next(row for row in checks.load_cases() if row["name"] == "module-divide-zero")
+        prefix = "error[E0607] (oir-run): division by zero\n"
+        for path in ("src/helper.ox", r"C:\Oxid\src\helper.ox"):
+            self.assertEqual(checks.diagnostic_location(prefix + f"  --> {path}:2:23\n",
+                                                        "E0607", case), (2, 23))
+        for locations in (
+                "  --> src/main.ox:2:23\n  ::: src/helper.ox:2:23\n",
+                "  --> src/not-helper.ox:2:23\n",
+                "  --> src/helper.ox:2:23\n  --> src/main.ox:2:23\n",
+                "  ::: src/helper.ox:2:23\n"):
+            with self.assertRaises(ValueError):
+                checks.diagnostic_location(prefix + locations, "E0607", case)
+
+    def test_diagnostic_file_must_be_a_declared_example_source(self):
+        original = checks.load_cases()
+        value = next(row for row in original if "value" in row)
+        error = next(row for row in original if "runtime" in row and "helper" not in row)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "input.json"
+            for row, filename in ((value, "main.ox"), (error, "helper.ox"),
+                                  (error, "../main.ox"), (error, "other.ox")):
+                invalid = [{**r, "at_file": filename} if r is row else r for r in original]
+                path.write_text(json.dumps({"edition": "typed-preview", "cases": invalid}))
+                with self.assertRaises(ValueError):
+                    checks.load_cases(path)
+
+    def test_binary_process_results_keep_exact_bytes_arguments_and_status(self):
+        contract = dict(args=["--", "🦀", ""], stdin_hex="80ff", stdout_hex="00ff0d0a", exit=17)
+        for status, out, err in ((17, b"\x00\xff\r\n", b""), (0, b"\x00\xff\r\n", b""),
+                                 (17, b"\x00\xff\n", b""), (17, b"\x00\xff\r\n", b"unexpected")):
+            result = subprocess.CompletedProcess([], status, out, err)
+            with patch.object(checks.subprocess, "run", return_value=result) as launch:
+                report = {}
+                if status == 17 and out == bytes.fromhex(contract["stdout_hex"]) and not err:
+                    checks.check_process(["trial"], ".", {}, contract, report)
+                    self.assertEqual(report["command"], ["trial", "--", "🦀", ""])
+                    self.assertEqual(launch.call_args.kwargs["input"], b"\x80\xff")
+                else:
+                    with self.assertRaises(ValueError):
+                        checks.check_process(["trial"], ".", {}, contract, report)
+
+    def test_process_contract_rejects_malformed_inputs_and_status(self):
+        valid = dict(args=[], stdin_hex="", stdout_hex="", exit=0)
+        for fields in (dict(args="abc"), dict(args=[False]), dict(args=["a\0b"]),
+                       dict(args=["x"]*17), dict(args=["🦀"*65]), dict(exit=True), dict(exit=256),
+                       dict(exit=-1), dict(stdin_hex="0"), dict(stdin_hex="00 ff"),
+                       dict(stdout_hex="xx"), dict(stdout_hex="00"*4097), dict(unexpected=0)):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                checks.validate_process("input", {**valid, **fields})
 
     def test_wrong_status_value_error_or_position_fails(self):
         case = next(row for row in checks.load_cases() if row["name"] == "checked-add")

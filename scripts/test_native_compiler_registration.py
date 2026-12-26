@@ -24,6 +24,20 @@ MEMBERS = (
     "compiler/native/src/delivery.ox", "compiler/native/src/vector_schema.ox",
 )
 REJECT_NAMES = {
+    "u64-literal-range",
+    "u64-long-literal",
+    "u64-suffix",
+    "u64-negation",
+    "u64-mixed-width",
+    "u64-mixed-sign",
+    "array-field-index-type",
+    "array-field-store-type",
+    "array-field-borrow-read",
+    "array-field-borrow-write",
+    "array-field-move-index",
+    "array-field-move-store",
+    "array-field-immutable",
+    "array-field-shared",
     "local-slice-replace-owner",
     "local-slice-grow-vector",
     "local-slice-replace-buffer",
@@ -227,12 +241,12 @@ class NativeCompilerRegistration(unittest.TestCase):
 
     def test_all_subject_cases_and_rejections_remain_active_data(self):
         cases, sources = data.load_cases(self.root)
-        self.assertEqual(len(cases), 390)
+        self.assertEqual(len(cases), 453)
         self.assertEqual(set(sources), {case["name"] for case in cases})
         self.assertEqual({case["name"] for case in cases if case["kind"] == "reject"}, REJECT_NAMES)
         self.assertEqual({kind: sum(case["kind"] == kind for case in cases)
                           for kind in ("value", "reject", "runtime")},
-                         {"value": 159, "reject": 152, "runtime": 79})
+                         {"value": 191, "reject": 166, "runtime": 96})
         self.assertEqual(len([case for case in cases if "file" in case]), 11)
         self.assertEqual(data.fixture_data_sources(self.root),
                          {self.root / row[0] for row in data.FIXTURE_INPUTS})

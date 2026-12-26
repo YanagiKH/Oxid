@@ -61,8 +61,8 @@ FIXTURE_INPUTS = (('compiler/native/tests/fixtures/comments.ox',
   51,
   '1ec8b81b351357a5b5597aad6cfa9fd31e56d949d97bb3bf7d3548313107af11'))
 CASES_JSON = ('compiler/native/tests/cases.json',
- 72644,
- '16300d02190f6c14910ea38ad3f7acae6eb249bcfbf75ddbd4bcbe4c61cabb4d')
+ 83194,
+ 'ebfeaa5a93ffb73a244f7ae78c0dae704ecfc7a2edf98f420381c24ddc6321aa')
 CASE_NAMES = ('forward',
  'control',
  'scopes',
@@ -452,7 +452,70 @@ CASE_NAMES = ('forward',
  'shift-bool-count',
  'shift-character-value',
  'shift-separated-angle',
- 'shift-comment-between-angles')
+ 'shift-comment-between-angles',
+ 'u64-zero',
+ 'u64-signed-maximum',
+ 'u64-high-bit',
+ 'u64-high-bit-next',
+ 'u64-maximum',
+ 'u64-unsigned-order',
+ 'u64-cross-sign',
+ 'u64-product',
+ 'u64-division',
+ 'u64-high-divisor',
+ 'u64-remainder',
+ 'u64-remainder-high',
+ 'u64-shift',
+ 'u64-count',
+ 'u64-mask',
+ 'u64-upper-range',
+ 'u64-signed-conversions',
+ 'u64-unsigned-conversions',
+ 'u64-to-u8',
+ 'u64-to-i32',
+ 'u64-to-u32',
+ 'u64-to-i64',
+ 'u64-to-u64',
+ 'u64-to-char',
+ 'u64-slice',
+ 'u64-field',
+ 'u64-vector',
+ 'u64-vector-record',
+ 'u64-add-overflow',
+ 'u64-subtract-overflow',
+ 'u64-product-overflow',
+ 'u64-zero-divisor',
+ 'u64-zero-remainder-divisor',
+ 'u64-shift-width',
+ 'u64-count-before-narrowing',
+ 'u64-negative-i32',
+ 'u64-negative-i64',
+ 'u64-reject-i32',
+ 'u64-reject-u32',
+ 'u64-reject-u8',
+ 'u64-reject-i64',
+ 'u64-reject-char',
+ 'u64-literal-range',
+ 'u64-long-literal',
+ 'u64-suffix',
+ 'u64-negation',
+ 'u64-mixed-width',
+ 'u64-mixed-sign',
+ 'array-field-write',
+ 'array-field-length',
+ 'array-field-index-negative',
+ 'array-field-write-end',
+ 'array-field-order',
+ 'array-field-index-type',
+ 'array-field-store-type',
+ 'array-field-borrow-read',
+ 'array-field-borrow-write',
+ 'array-field-move-index',
+ 'array-field-move-store',
+ 'array-field-ref',
+ 'array-field-immutable',
+ 'array-field-shared',
+ 'array-field-high')
 
 
 def require(condition, message):
@@ -529,11 +592,11 @@ def parse_cases(inputs):
         cases = json.loads(inputs[CASES_JSON[0]].decode("utf-8"), object_pairs_hook=unique_object)
     except (ValueError, UnicodeError) as error:
         raise RuntimeError("invalid scalar compiler case manifest: " + str(error)) from error
-    require(isinstance(cases, list) and len(cases) == 390
+    require(isinstance(cases, list) and len(cases) == 453
             and all(isinstance(case, dict) for case in cases),
-            "scalar compiler acceptance requires all 390 cases")
+            "scalar compiler acceptance requires all 453 cases")
     require(tuple(case.get("name") for case in cases) == CASE_NAMES
-            and len(set(CASE_NAMES)) == 390,
+            and len(set(CASE_NAMES)) == 453,
             "scalar compiler acceptance case names or order changed")
     sources, referenced = {}, []
     for case in cases:
@@ -563,7 +626,7 @@ def parse_cases(inputs):
     require(len(referenced) == 11 and set(referenced) == set(FIXTURE_FILES),
             "scalar compiler file fixtures must each be exercised once")
     require({kind: sum(case["kind"] == kind for case in cases) for kind in ("value", "reject", "runtime")}
-            == {"value": 159, "reject": 152, "runtime": 79},
+            == {"value": 191, "reject": 166, "runtime": 96},
             "scalar compiler positive, negative or runtime case census changed")
     return cases, sources
 

@@ -76,7 +76,7 @@ use alloc::vec::truncate;
 struct IndexedAssignment { index: Value, item: Value }
 
 fn invalid() -> Value { return Value { ty: 0, id: 0 }; }
-fn integer_type(ty: i32) -> bool { return ty == 1 || ty == 4 || ty == 5 || ty == 7; }
+fn integer_type(ty: i32) -> bool { return ty == 1 || ty == 4 || ty == 5 || ty == 7 || ty == 8; }
 fn precedence(op: i32) -> i32 {
     if op == 42 { return 1; }
     if op == 41 { return 2; }
@@ -565,7 +565,7 @@ fn qualified_value(c: &mut Compiler, depth: i32) -> Value {
     return called(&mut *c, target, depth);
 }
 fn as_long(c: &mut Compiler, value: Value) -> Value {
-    if value.ty == 5 { return value; }
+    if value.ty == 5 || value.ty == 8 { return value; }
     return crate::emit::widen(&mut *c, value, 5);
 }
 fn extended_conversion(c: &mut Compiler, value: Value, method: Token) -> Value {
@@ -573,6 +573,7 @@ fn extended_conversion(c: &mut Compiler, value: Value, method: Token) -> Value {
     let code_point = b"to_u32";
     let to_unsigned = b"to_u32_checked";
     let to_long = b"to_i64_checked";
+    let to_ulong = b"to_u64_checked";
     if value.ty == 6 && word(&*c.source, method.start, method.end, &code_point) {
         return Value { ty: 7, id: value.id };
     }
@@ -587,7 +588,13 @@ fn extended_conversion(c: &mut Compiler, value: Value, method: Token) -> Value {
             return crate::emit::narrow_unsigned(&mut *c, number, false);
         }
         if word(&*c.source, method.start, method.end, &to_long) {
+            if value.ty == 8 { return crate::emit::check_long_sign(&mut *c, value, 5); }
             return as_long(&mut *c, value);
+        }
+        if word(&*c.source, method.start, method.end, &to_ulong) {
+            let wide = as_long(&mut *c, value);
+            if value.ty == 1 || value.ty == 5 { return crate::emit::check_long_sign(&mut *c, wide, 8); }
+            return Value { ty: 8, id: wide.id };
         }
     }
     fail(&mut *c); return invalid();
@@ -612,7 +619,7 @@ fn convert_binding(c: &mut Compiler, value: Value) -> Value {
     if word(&*c.source, method.start, method.end, &to_int) {
         if value.ty == 1 { return value; }
         if value.ty == 4 { return crate::emit::widen(&mut *c, value, 1); }
-        if value.ty == 5 { return crate::emit::narrow_long(&mut *c, value, 1); }
+        if value.ty == 5 || value.ty == 8 { return crate::emit::narrow_long(&mut *c, value, 1); }
         if value.ty == 7 {
             let number = as_long(&mut *c, value);
             return crate::emit::narrow_long(&mut *c, number, 1);
@@ -621,7 +628,7 @@ fn convert_binding(c: &mut Compiler, value: Value) -> Value {
     if word(&*c.source, method.start, method.end, &narrow_byte) {
         if value.ty == 4 { return value; }
         if value.ty == 1 { return crate::emit::narrow_byte(&mut *c, value, false); }
-        if value.ty == 5 { return crate::emit::narrow_long(&mut *c, value, 4); }
+        if value.ty == 5 || value.ty == 8 { return crate::emit::narrow_long(&mut *c, value, 4); }
         if value.ty == 7 {
             let number = as_long(&mut *c, value);
             return crate::emit::narrow_long(&mut *c, number, 4);
@@ -706,6 +713,7 @@ fn field_path(c: &mut Compiler, binding: Binding) -> FieldPath {
     let owner = c.functions[c.current];
     let mut path = FieldPath { code: 1i64, depth: 0, ty: record_value_type(binding.ty), pointer: -1 };
     while kind(&*c) == 43 && c.error == 0 {
+        if is_array(path.ty) { return path; }
         if !is_record(path.ty) { fail(&mut *c); return path; }
         let row = c.records[record_index(path.ty)];
         if row.vector_element != 0 { return path; }
@@ -736,11 +744,15 @@ fn vector_field_reference(c: &mut Compiler, binding: Binding, path: FieldPath) -
     return crate::emit::borrow_record(&mut *c, binding, pointer_type);
 }
 
-fn vector_field_value(c: &mut Compiler, binding: Binding, position: i32,
+fn indexed_field_value(c: &mut Compiler, binding: Binding, position: i32,
     path: FieldPath, element: i32, depth: i32) -> Value {
     if kind(&*c) == 43 {
         expect_length_call(&mut *c);
         if c.error != 0 { return invalid(); }
+        if is_array(path.ty) {
+            let count = array_count(path.ty);
+            return crate::emit::constant(&mut *c, 1, count.to_i64());
+        }
         let buffer = vector_field_reference(&mut *c, binding, path);
         return crate::emit::vector_operation(&mut *c, 1, buffer, invalid(), invalid(), invalid());
     }
@@ -752,6 +764,10 @@ fn vector_field_value(c: &mut Compiler, binding: Binding, position: i32,
         || !access_allowed(&*c, position, path.code, path.depth, false) {
         fail(&mut *c); return invalid();
     }
+    if is_array(path.ty) {
+        let address = crate::emit::array_address(&mut *c, path.ty, path.pointer, false, index);
+        return crate::emit::load_element(&mut *c, address, element);
+    }
     let buffer = vector_field_reference(&mut *c, binding, path);
     let pointer = crate::emit::vector_index(&mut *c, buffer, index, element);
     return crate::emit::vector_load(&mut *c, pointer, element);
@@ -762,8 +778,9 @@ fn field_value(c: &mut Compiler, binding: Binding, position: i32, depth: i32) ->
     if c.error != 0 || !access_allowed(&*c, position, path.code, path.depth, false) {
         fail(&mut *c); return invalid();
     }
-    let element = vector_element(&*c, path.ty);
-    if element != 0 { return vector_field_value(&mut *c, binding, position, path, element, depth); }
+    let mut element = vector_element(&*c, path.ty);
+    if is_array(path.ty) { element = array_element(path.ty); }
+    if element != 0 { return indexed_field_value(&mut *c, binding, position, path, element, depth); }
     if !is_value_scalar(path.ty) { fail(&mut *c); return invalid(); }
     return crate::emit::load_element(&mut *c, path.pointer, path.ty);
 }
@@ -916,6 +933,10 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
     if t.kind == 59 {
         c.cursor = c.cursor + 1;
         return crate::emit::constant(&mut *c, 6, t.value);
+    }
+    if t.kind == 72 {
+        c.cursor = c.cursor + 1;
+        return crate::emit::constant(&mut *c, 8, t.value);
     }
     if t.kind == 61 {
         c.cursor = c.cursor + 1;
@@ -1190,7 +1211,7 @@ fn index_assignment(c: &mut Compiler, end: i32) -> () {
     else { crate::emit::array_store(&mut *c, binding, index, item); }
     return;
 }
-fn vector_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
+fn indexed_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
     let position = local(&*c, c.cursor);
     if position < 0 { fail(&mut *c); return; }
     let binding = c.vars[position];
@@ -1198,7 +1219,8 @@ fn vector_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
     if !borrowed && (!binding.writable || !is_record(binding.ty)) { fail(&mut *c); return; }
     c.cursor = c.cursor + 1;
     let path = field_path(&mut *c, binding);
-    let element = vector_element(&*c, path.ty);
+    let mut element = vector_element(&*c, path.ty);
+    if is_array(path.ty) { element = array_element(path.ty); }
     if c.error != 0 || element == 0 || c.cursor != open { fail(&mut *c); return; }
     let pair = parse_indexed_assignment(&mut *c, open, end, element);
     let target = c.vars[position];
@@ -1206,6 +1228,11 @@ fn vector_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
         fail(&mut *c); return;
     }
     let IndexedAssignment { index: index, item: item } = pair;
+    if is_array(path.ty) {
+        let address = crate::emit::array_address(&mut *c, path.ty, path.pointer, false, index);
+        crate::emit::store_element(&mut *c, address, item);
+        return;
+    }
     let buffer = vector_field_reference(&mut *c, binding, path);
     let pointer = crate::emit::vector_index(&mut *c, buffer, index, element);
     crate::emit::vector_store(&mut *c, pointer, item);
@@ -1462,7 +1489,7 @@ fn statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> (
             let mark = token(&*c, terminal);
             if mark.kind == 28 { assign_field(&mut *c); return; }
             let end = index_assignment_end(&*c, terminal);
-            if end >= 0 { vector_field_assignment(&mut *c, terminal, end); return; }
+            if end >= 0 { indexed_field_assignment(&mut *c, terminal, end); return; }
         }
     }
     if k == 1 && next.kind == 51 {
