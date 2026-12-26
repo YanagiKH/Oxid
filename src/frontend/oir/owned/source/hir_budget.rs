@@ -2087,7 +2087,7 @@ mod process_suffix_tests {
                 );
             }
         }
-        assert_eq!(experimental::Function::ALL.len(), 29);
+        assert_eq!(experimental::Function::ALL.len(), 30);
         let outside = experimental::Function::ALL.len() + 1;
         assert!(
             HirPlan::calculate_with_vectors(

@@ -426,6 +426,7 @@ use std::fs::open_regular_read;
 use std::fs::read_some;
 use std::fs::seek_absolute;
 use std::fs::try_read_some;
+use std::fs::wait_readable;
 use std::io::ReadSomeStatus;
 
 fn consume(input: File) -> i32 {
@@ -433,6 +434,11 @@ fn consume(input: File) -> i32 {
     let mut first = b".";
     let original = b".";
     let expected = b"\xFF";
+    let invalid = wait_readable(&mut file, -1);
+    match invalid {
+        FileStatus::Ok => { return 35; },
+        FileStatus::Error(code) => { if code != 22 { return 36; } },
+    }
     let checked = try_read_some(&mut file, &mut first);
     match checked {
         ReadSomeStatus::Data(n) => { if n != 1 { return 1; } },
@@ -449,6 +455,11 @@ fn consume(input: File) -> i32 {
         },
     }
     if first[0] != expected[0] { return 8; }
+    let ready = wait_readable(&mut file, 0);
+    match ready {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 37; },
+    }
     let seek = seek_absolute(&mut file, 0i64);
     match seek {
         FileStatus::Ok => { return 9; },
@@ -467,6 +478,11 @@ fn consume(input: File) -> i32 {
         if tail[i] != wanted[i] { return 14; }
         i = i + 1;
     }
+    let finished = wait_readable(&mut file, 15000);
+    match finished {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 38; },
+    }
     let end = read_some(&mut file, &mut tail);
     match end {
         ReadSomeStatus::Data(n) => { return 15; },
@@ -483,6 +499,11 @@ fn consume(input: File) -> i32 {
     match closed {
         FileStatus::Ok => {},
         FileStatus::Error(error) => { return 19; },
+    }
+    let unavailable = wait_readable(&mut file, 0);
+    match unavailable {
+        FileStatus::Ok => { return 39; },
+        FileStatus::Error(code) => { if code != 9 { return 40; } },
     }
     let after = try_read_some(&mut file, &mut tail);
     match after {
@@ -507,6 +528,11 @@ fn main() -> i32 {
         OpenResult::Opened(value) => {
             let mut file = value;
             let mut bytes = b"----";
+            let invalid = wait_readable(&mut file, 1);
+            match invalid {
+                FileStatus::Ok => { return 41; },
+                FileStatus::Error(code) => { if code != 22 { return 43; } },
+            }
             let status = try_read_some(&mut file, &mut bytes);
             match status {
                 ReadSomeStatus::Data(n) => { return 26; },

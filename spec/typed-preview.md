@@ -497,6 +497,13 @@ allows the worker to start the next read. EOF and read errors persist until
 close. An OS read error numbered 11 is reported as 5 to distinguish it from
 a pending read. Errors and EOF leave the destination unchanged.
 
+`std::fs::wait_readable(&mut file, milliseconds)` waits for a read result
+without consuming it. The timeout is a nonnegative `i32` in milliseconds.
+Zero checks once. `FileStatus::Ok` means that the next `read_some` can
+return bytes, EOF or an error immediately. A timeout returns `Error(11)`
+and leaves the read in progress. An ordinary file or a negative timeout
+returns `Error(22)`. A closed file returns `Error(9)`.
+
 Only the worker advances the file cursor. Writing, syncing or seeking on
 this handle returns `Error(9)`. Polling an ordinary open file returns
 `Error(22)`. The worker has no access to the caller's buffer. A move

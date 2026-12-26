@@ -12,5 +12,8 @@ reproducible = true
 [execution]
 policy = "hosted"
 
+[dependencies]
+file_io = "../../packages/file_io"
+
 [tests]
 records = "src/records_test.ox"

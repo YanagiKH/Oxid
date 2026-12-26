@@ -123,6 +123,13 @@ static void asynchronous_files(void) {
     assert(pthread_mutex_lock(&test_lock) == 0);
     while (!worker_entered) assert(pthread_cond_wait(&test_event, &test_lock) == 0);
     assert(pthread_mutex_unlock(&test_lock) == 0);
+    assert(operation(12, &file, NULL, -1, &result) == 0 && result.tag == 1 && result.value == EINVAL);
+    assert(operation(12, &file, NULL, 0, &result) == 0 && result.tag == 1 && result.value == 11);
+    struct timespec begin, end;
+    assert(clock_gettime(CLOCK_MONOTONIC, &begin) == 0);
+    assert(operation(12, &file, NULL, 15, &result) == 0 && result.tag == 1 && result.value == 11);
+    assert(clock_gettime(CLOCK_MONOTONIC, &end) == 0);
+    assert((end.tv_sec - begin.tv_sec) * 1000000000LL + end.tv_nsec - begin.tv_nsec >= 15000000);
     memset(bytes, 0xaa, sizeof bytes);
     assert(operation(11, &file, bytes, sizeof bytes, &result) == 0);
     assert(result.tag == 2 && result.value == 11);
@@ -137,6 +144,8 @@ static void asynchronous_files(void) {
     pause_worker = 0;
     assert(pthread_cond_signal(&test_event) == 0);
     assert(pthread_mutex_unlock(&test_lock) == 0);
+    assert(operation(12, &file, NULL, INT32_MAX, &result) == 0 && result.tag == 0);
+    assert(operation(12, &file, NULL, 0, &result) == 0 && result.tag == 0);
     size_t total = 0;
     for (;;) {
         assert(operation(2, &file, bytes, sizeof bytes, &result) == 0);
@@ -147,6 +156,7 @@ static void asynchronous_files(void) {
         total += (size_t)result.value;
     }
     assert(total == sizeof data);
+    assert(operation(12, &file, NULL, 0, &result) == 0 && result.tag == 0);
     assert(operation(11, &file, bytes, 1, &result) == 0 && result.tag == 1);
     assert(operation(5, &file, NULL, 0, &result) == 0 && result.tag == 0);
     assert(execution_heap.ledger.live_bytes == 0);
@@ -154,6 +164,7 @@ static void asynchronous_files(void) {
     worker_failure = 1;
     assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 0);
     file = opened.value.file;
+    assert(operation(12, &file, NULL, 10000, &result) == 0 && result.tag == 0);
     assert(operation(2, &file, bytes, 1, &result) == 0 && result.tag == 2 && result.value == EINTR);
     assert(operation(11, &file, bytes, 1, &result) == 0 && result.tag == 2 && result.value == EINTR);
     __oxid_file_drop(&file);
