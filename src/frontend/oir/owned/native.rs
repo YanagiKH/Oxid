@@ -288,6 +288,7 @@ impl Limits {
         if policy.hosted() {
             Self {
                 functions: super::super::native::MAX_HOSTED_FUNCTIONS,
+                function_slots: super::super::native::MAX_HOSTED_FUNCTION_LOCALS,
                 scalar_slots: super::super::native::MAX_HOSTED_LOCALS,
                 blocks: super::super::native::MAX_HOSTED_BLOCKS,
                 inventory_items: MAX_HOSTED_NATIVE_INVENTORY_ITEMS,

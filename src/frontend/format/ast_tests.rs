@@ -712,9 +712,15 @@ impl<'a> Fingerprint<'a> {
                 end,
                 body,
             } => {
-                self.tag("for-range");
+                self.tag(if start.is_some() {
+                    "for-range"
+                } else {
+                    "for-elements"
+                });
                 self.spelling(*name);
-                self.expression(*start);
+                if let Some(first) = start {
+                    self.expression(*first);
+                }
                 self.expression(*end);
                 self.block(function, blocks, *body);
             }

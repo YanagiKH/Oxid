@@ -192,6 +192,26 @@ increment cannot overflow: it executes only when the current value is strictly
 below the end. Compiler limits and the selected execution policy still apply.
 Inclusive ranges, range values and general iterator protocols are unavailable.
 
+## Collection loops
+
+`for item in values { ... }` accepts a named array, slice or vector, including
+a record field path, when both length and indexed reads are available. Elements
+must be scalars or records implementing `Copy`. A generic slice or vector can
+use an element parameter bounded by `Copy`. Bind a temporary collection to
+a local before iterating over it.
+
+The loop reads the length once in the enclosing scope. For each index in
+ascending order from zero up to that exclusive bound it performs a checked
+indexed read and binds the copy to an immutable local scoped to the body.
+An empty collection performs no reads. The loop neither consumes the
+collection nor keeps an element reference across iterations. Ordinary
+move and loan checks apply to the length and each read.
+
+Writes to later elements are visible. Appending cannot increase the iteration
+count. Shortening a vector can cause a later read to fail with E0606. Each
+iteration has the usual cleanup on fallthrough, `continue`, `break` and
+`return`. The innermost loop handles `break` and `continue`.
+
 ## Fixed scalar arrays
 
 Explicit typed-preview `check`, `run` and native `compile --backend llvm` accept
@@ -2214,7 +2234,8 @@ callee. Limits and runtime errors are specified in
 [hosted native recursion](../rfcs/0058-hosted-native-recursion.md). The bounded
 native policy retains its acyclic call-graph and depth requirements.
 
-Hosted native projects permit up to 1,024 functions, 32,768 scalar storage slots,
+Hosted native projects permit up to 2,048 scalar and owner slots per function.
+The program as a whole permits up to 1,024 functions, 32,768 scalar storage slots,
 16,384 basic blocks and 65,536 compiler inventory items and owner width cells.
 All declarations count, including dependencies and unused functions. Per-function,
 verification, metadata, native storage and output limits also apply. See

@@ -63,7 +63,7 @@ fn hosted_size_caps_keep_all_other_budgets_and_clamp_requests() {
             ),
             (
                 d.parameters,
-                d.function_slots,
+                if policy.hosted() { 2048 } else { 256 },
                 d.depth,
                 d.cost,
                 d.bytes,
@@ -89,6 +89,7 @@ fn hosted_size_caps_keep_all_other_budgets_and_clamp_requests() {
             expected
         );
         let requested = Limits {
+            function_slots: usize::MAX,
             functions: usize::MAX,
             scalar_slots: usize::MAX,
             blocks: usize::MAX,
@@ -109,12 +110,15 @@ fn hosted_size_caps_keep_all_other_budgets_and_clamp_requests() {
             ),
             expected
         );
+        assert_eq!(requested.function_slots, limits.function_slots);
         let small = Limits {
+            function_slots: 4,
             inventory_items: 3,
             owner_width: 2,
             ..limits
         }
         .bounded_for(policy);
+        assert_eq!(small.function_slots, 4);
         assert_eq!((small.inventory_items, small.owner_width), (3, 2));
     }
 }
@@ -310,6 +314,38 @@ fn scalar_function(template: &RawOwnedFunction, id: usize, count: usize) -> RawO
         .map(|i| fixtures::assign(i, Rvalue::I32(0), function.span))
         .collect();
     function
+}
+
+#[test]
+fn hosted_function_slots_include_both_scalars_and_owners() {
+    for owners in [0, 1] {
+        for total in [257, 2048, 2049] {
+            let (sources, mut raw) = item_boundary(false, false, false);
+            let mut function = scalar_function(&raw.functions[0], 0, total - owners);
+            if owners != 0 {
+                append_owner(
+                    &mut function,
+                    AggregateTy::FixedArray(FixedArrayTy::check(hir::Ty::I32, 1).unwrap()),
+                );
+            }
+            raw.functions = vec![function];
+            let result = admit_program(&sources, raw);
+            if total <= 2048 {
+                result.unwrap();
+            } else {
+                let label = if owners == 0 {
+                    "scalar"
+                } else {
+                    "scalar and owner"
+                };
+                let error = result.unwrap_err();
+                assert_eq!(error.code, "E0700");
+                assert!(error
+                    .message
+                    .contains(&format!("{label} slots per function limit exceeded (2048)")));
+            }
+        }
+    }
 }
 
 #[test]
