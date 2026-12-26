@@ -145,7 +145,7 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 用 [JSON 函式庫](packages/json/README.md) 讀取物件欄位，或用 [UTF-8 字串對照表](packages/text_map/README.md) 依名稱查值。
 
-用[檔案工作程序](apps/file-worker/README.md) 計算檔案大小、重試找不到的檔案或取消工作。加上 `--jobs 4 --timeout-ms 2000`，就能同時讀取最多四個檔案，每個檔案限時兩秒。
+用[檔案工作程序](apps/file-worker/README.md) 計算檔案大小、重試找不到的檔案或取消工作。加上 `--jobs 4 --timeout-ms 2000`，就能同時讀取最多四個檔案，每個檔案限時兩秒。在 Linux 上，也可以用 [retry](apps/retry/README.md) 重試命令，並為每次執行設定時限。
 
 從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也可將使用 `i32` 和 `bool` 的[獨立 Rust 函式轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)。
 

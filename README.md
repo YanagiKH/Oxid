@@ -146,7 +146,7 @@ The [byte counter](apps/byte-count/README.md) shows how to split a command-line 
 
 Read fields with the [JSON library](packages/json/README.md) or look up values by name in a [UTF-8 text map](packages/text_map/README.md).
 
-Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file.
+Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file. On Linux, [retry a command](apps/retry/README.md) with a time limit for each attempt.
 
 Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. You can also [convert standalone Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`.
 
