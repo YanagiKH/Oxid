@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import platform
+import sqlite3
 import ssl
 import tempfile
 import threading
@@ -116,6 +117,7 @@ def measure(port, context, duration, clients, readers, rate, interval, process):
     return {
         "server_metrics": reported, "samples": samples,
         "readers": readers, "reads": reads, "request_rate_limit": rate,
+        "sample_interval_seconds": interval,
         "clients": clients, "requested_seconds": duration, "elapsed_seconds": elapsed,
         "updates": successes, "conflicts": conflicts, "requests": requests,
         "requests_per_second": requests / elapsed,
@@ -162,6 +164,18 @@ def main():
         with serving([binary], Path(directory), {}, report["updates"], **options) as port:
             metrics(port, context, updates=0, conflicts=0, busy=0, timeouts=0, reads=1)
             report["verified_after_restart"] = report["updates"]
+        if args.sqlite:
+            path = Path(directory).resolve() / "counter.sqlite3"
+            database = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)
+            try:
+                require(database.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
+                        "SQLite integrity check failed")
+                rows = database.execute("SELECT id, value FROM counter").fetchall()
+                require(rows == [(1, report["updates"])], "unexpected persisted counter")
+                report["sqlite"] = {"integrity": "ok", "rows": len(rows), "value": rows[0][1],
+                                    "file_bytes": path.stat().st_size, "sha256": digest(path)}
+            finally:
+                database.close()
     require(digest(binary) == report["binary_sha256"], "executable changed during the run")
     report["finished"] = datetime.now(timezone.utc).isoformat()
     with args.output.open("x", encoding="utf-8") as out:

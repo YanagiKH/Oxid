@@ -136,7 +136,8 @@ python3 ../../scripts/load_counter_service.py .oxid/bin/counter-service \
 Pass `--sqlite` to measure the SQLite store. Each successful update adds one.
 The report records latency, reads, conflicts and successful updates. It checks
 the responses against the server's metrics and verifies the saved value
-after restarting the service.
+after restarting the service. With SQLite it also checks the file for
+corruption and reads the stored row directly after shutdown.
 
 For a mix of reads and updates, use `--readers` to choose how many clients
 only read. The remaining clients compete to update the counter. This example
