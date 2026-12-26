@@ -41,12 +41,20 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def diagnostic_source(case):
+    name = case.get("at_file", "main.ox")
+    require(name in ("main.ox", "helper.ox"), "unexpected diagnostic file")
+    require(name != "helper.ox" or "helper" in case, "missing diagnostic source")
+    return name, case["source" if name == "main.ox" else "helper"]
+
+
 def position(case):
-    source, token = case["source"], case["at"]
+    _, source = diagnostic_source(case)
+    token = case["at"]
     require(isinstance(token, str) and token and source.count(token) == 1,
             f"{case['name']}: expected one occurrence of the diagnostic site")
     before = source[:source.index(token)]
-    return before.count("\n") + 1, len(before.rsplit("\n", 1)[-1].encode()) + 1
+    return before.count("\n") + 1, len(before.rsplit("\n", 1)[-1]) + 1
 
 
 def load_cases(path=CORPUS):
@@ -63,7 +71,7 @@ def load_cases(path=CORPUS):
         names.add(name)
         require(row["section"] in sections, f"{name}: no matching specification section")
         outcomes = row.keys() & set(OUTCOMES)
-        require(len(outcomes) == 1 and row.keys() - {"name", "source", "section", "helper", "at"} == outcomes,
+        require(len(outcomes) == 1 and row.keys() - {"name", "source", "section", "helper", "at", "at_file"} == outcomes,
                 f"{name}: expected exactly one outcome")
         key = outcomes.pop()
         counts[key] += 1
@@ -73,7 +81,7 @@ def load_cases(path=CORPUS):
         require(isinstance(row[key], str) and row[key].strip() and len(row[key].splitlines()) == 1,
                 f"{name}: expected one result line")
         if key == "value":
-            require("at" not in row, f"{name}: unexpected diagnostic site")
+            require("at" not in row and "at_file" not in row, f"{name}: unexpected diagnostic site")
         else:
             require("at" in row, f"{name}: missing diagnostic site")
             position(row)
@@ -104,9 +112,11 @@ def check_project(compiler, project, env, case, evidence):
     if invalid:
         diagnostic = rows[0]
         primary = diagnostic["primary"]
+        name, source = diagnostic_source(case)
+        start = len(source[:source.index(case["at"])].encode())
         require(diagnostic["kind"] == "diagnostic" and diagnostic["severity"] == "error"
-                and diagnostic["code"] == case["reject"] and Path(primary["path"]).name == "main.ox"
-                and 0 <= primary["start"] < primary["end"] <= len(case["source"].encode()),
+                and diagnostic["code"] == case["reject"] and Path(primary["path"]).name == name
+                and primary["start"] == start < primary["end"] <= len(source.encode()),
                 "wrong diagnostic or source span")
         expected = position(case)
         require((primary["line"], primary["column"]) == expected, "wrong diagnostic location")
@@ -114,11 +124,14 @@ def check_project(compiler, project, env, case, evidence):
     return None
 
 
-def diagnostic_location(stderr, code):
+def diagnostic_location(stderr, code, case):
     require(re.findall(r"error\[(E[0-9]{4})\]", stderr) == [code], f"expected exactly {code}")
-    location = re.search(r"main\.ox:([0-9]+):([0-9]+)", stderr)
-    require(location, "missing source location")
-    return tuple(map(int, location.groups()))
+    locations = re.findall(r"(?m)^[ \t]*-->[ \t]+(.+):([0-9]+):([0-9]+)[ \t]*$", stderr)
+    require(len(locations) == 1, "expected one primary source location")
+    path, line, column = locations[0]
+    name, _ = diagnostic_source(case)
+    require(path.replace("\\", "/").rsplit("/", 1)[-1] == name, "wrong primary source file")
+    return int(line), int(column)
 
 
 def check_execution(command, cwd, env, case, evidence, location=None):
@@ -128,7 +141,7 @@ def check_execution(command, cwd, env, case, evidence, location=None):
         return None
     stdout, stderr = invoke(command, cwd, env, 1, evidence)
     require(not stdout, "failed execution emitted a result")
-    actual = diagnostic_location(stderr, case.get("reject") or case["runtime"])
+    actual = diagnostic_location(stderr, case.get("reject") or case["runtime"], case)
     require(actual == position(case) and (location is None or actual == location), "error location differs")
     return actual
 
@@ -156,7 +169,7 @@ def exercise(case, compiler, root, report):
         target = project / ".oxid/bin" / ("trial" + suffix)
         if invalid:
             require(not stdout and not os.path.lexists(target)
-                    and diagnostic_location(stderr, case["reject"]) == location,
+                    and diagnostic_location(stderr, case["reject"], case) == location,
                     f"{profile} build accepted invalid source or disagreed with check")
         else:
             require(target.is_file() and not target.is_symlink(), f"missing {profile} program")

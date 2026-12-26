@@ -12,9 +12,9 @@ import verify_language_conformance as checks
 class ConformanceTests(unittest.TestCase):
     def test_reviewed_examples_stay_present(self):
         cases = checks.load_cases()
-        self.assertEqual(len({row["section"] for row in cases}), 19)
+        self.assertEqual(len({row["section"] for row in cases}), 33)
         self.assertEqual({key: sum(key in row for row in cases) for key in checks.OUTCOMES},
-                         {"value": 35, "reject": 16, "runtime": 18})
+                         {"value": 51, "reject": 25, "runtime": 21})
         self.assertTrue(any("helper" in row and "value" in row for row in cases))
         self.assertTrue(any("helper" in row and "reject" in row for row in cases))
 
@@ -28,6 +28,51 @@ class ConformanceTests(unittest.TestCase):
                             [{**error, "at": "missing"}, *rest],
                             [{**error, "value": "7"}, *rest],
                             [{**error, "section": "future"}, *rest], [{**error, "runtime": "E0300"}, *rest]):
+                path.write_text(json.dumps({"edition": "typed-preview", "cases": invalid}))
+                with self.assertRaises(ValueError):
+                    checks.load_cases(path)
+
+    def test_unicode_primary_location_uses_scalar_columns_and_utf8_offsets(self):
+        case = next(row for row in checks.load_cases() if row["name"] == "module-bad-return")
+        self.assertEqual(checks.position(case), (2, 20))
+        start = case["helper"].encode().index(b"true")
+        primary = dict(path="src/helper.ox", start=start, end=start+4, line=2, column=20)
+        diagnostic = dict(kind="diagnostic", severity="error", code="E0300", primary=primary)
+        summary = dict(kind="check-summary", edition="typed-preview", success=False, errors=1)
+        for fields in ({}, {"path": "src/main.ox"}, {"start": start-3}, {"column": 23}):
+            row = {**diagnostic, "primary": {**primary, **fields}}
+            output = json.dumps(row) + "\n" + json.dumps(summary) + "\n"
+            result = subprocess.CompletedProcess(["oxid"], 1, output.encode(), b"")
+            with patch.object(checks.subprocess, "run", return_value=result):
+                if fields:
+                    with self.assertRaises(ValueError):
+                        checks.check_project("oxid", ".", {}, case, {})
+                else:
+                    self.assertEqual(checks.check_project("oxid", ".", {}, case, {}), (2, 20))
+
+    def test_secondary_location_and_suffix_matches_cannot_replace_the_primary_file(self):
+        case = next(row for row in checks.load_cases() if row["name"] == "module-divide-zero")
+        prefix = "error[E0607] (oir-run): division by zero\n"
+        for path in ("src/helper.ox", r"C:\Oxid\src\helper.ox"):
+            self.assertEqual(checks.diagnostic_location(prefix + f"  --> {path}:2:23\n",
+                                                        "E0607", case), (2, 23))
+        for locations in (
+                "  --> src/main.ox:2:23\n  ::: src/helper.ox:2:23\n",
+                "  --> src/not-helper.ox:2:23\n",
+                "  --> src/helper.ox:2:23\n  --> src/main.ox:2:23\n",
+                "  ::: src/helper.ox:2:23\n"):
+            with self.assertRaises(ValueError):
+                checks.diagnostic_location(prefix + locations, "E0607", case)
+
+    def test_diagnostic_file_must_be_a_declared_example_source(self):
+        original = checks.load_cases()
+        value = next(row for row in original if "value" in row)
+        error = next(row for row in original if "runtime" in row and "helper" not in row)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "input.json"
+            for row, filename in ((value, "main.ox"), (error, "helper.ox"),
+                                  (error, "../main.ox"), (error, "other.ox")):
+                invalid = [{**r, "at_file": filename} if r is row else r for r in original]
                 path.write_text(json.dumps({"edition": "typed-preview", "cases": invalid}))
                 with self.assertRaises(ValueError):
                     checks.load_cases(path)

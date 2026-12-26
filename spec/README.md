@@ -37,7 +37,9 @@ profiles. Diagnostics must point to the specified expression or token.
 `result.json` records the commands, output, return codes and file hashes.
 Look up the failing name in the examples to reproduce a difference. The
 `at` field marks where a diagnostic starts. Positions use one-based lines
-and UTF-8 byte columns.
+and columns. Each Unicode scalar counts as one column. For a diagnostic in
+a second module, set `at_file` to `helper.ox`. The default is `main.ox`.
+The JSON byte offsets count UTF-8 bytes from the start of that file.
 
 ## Version compatibility
 

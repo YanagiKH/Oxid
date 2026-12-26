@@ -450,6 +450,194 @@
       "source": "fn main() -> i32 { let data = [3, 2, 1]; let empty = &data[1..1]; return empty[0]; }\n",
       "runtime": "E0606",
       "at": "empty[0]"
+    },
+    {
+      "name": "narrow-nan-payload",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let bits=4286578689u32; let x=f32::from_bits(bits); return x.to_bits(); }\n",
+      "value": "4286578689"
+    },
+    {
+      "name": "signed-nan-arithmetic",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let bits=18442240474082181121u64; let x=f64::from_bits(bits); let y=x*1f64; return y.to_bits(); }\n",
+      "value": "9221120237041090560"
+    },
+    {
+      "name": "narrowing-nan",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let bits=9221120237041090571u64; let x=f64::from_bits(bits); let y=x.to_f32(); return y.to_bits(); }\n",
+      "value": "2143289344"
+    },
+    {
+      "name": "negative-zero-infinity",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let x=1.0 / -0.0; return x.to_bits(); }\n",
+      "value": "18442240474082181120"
+    },
+    {
+      "name": "negative-root",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let x=-1f64; let root=x.sqrt(); return root.to_bits(); }\n",
+      "value": "9221120237041090560"
+    },
+    {
+      "name": "exact-minimum",
+      "section": "Exact decimal i32 literals",
+      "source": "fn main()->i32 { return -2147483648; }\n",
+      "value": "-2147483648"
+    },
+    {
+      "name": "literal-too-large",
+      "section": "Exact decimal i32 literals",
+      "source": "fn main()->i32 { return 2147483648; }\n",
+      "reject": "E0203",
+      "at": "2147483648"
+    },
+    {
+      "name": "remainder-overflow",
+      "section": "Checked i32 arithmetic",
+      "source": "fn main()->i32 { return -2147483648 % -1; }\n",
+      "runtime": "E0604",
+      "at": "%"
+    },
+    {
+      "name": "signed-comparison",
+      "section": "Scalar comparisons",
+      "source": "fn main()->bool { return -2147483648 < 0 && 2147483647 > 0; }\n",
+      "value": "true"
+    },
+    {
+      "name": "short-circuit-call",
+      "section": "Boolean logical operators",
+      "source": "fn trap()->bool { return 1/0==2; } fn main()->bool { return true || trap(); }\n",
+      "value": "true"
+    },
+    {
+      "name": "immutable-write",
+      "section": "Initialized mutable scalar locals",
+      "source": "fn main()->i32 { let old=0; old=1; return old; }\n",
+      "reject": "E0304",
+      "at": "old=1"
+    },
+    {
+      "name": "loop-reassignment",
+      "section": "Ordinary while and operation budget",
+      "source": "fn main()->i32 { let mut n=7; let mut total=0; while n>0 { total=total+n; n=n-1; } return total; }\n",
+      "value": "28"
+    },
+    {
+      "name": "nested-break-and-continue",
+      "section": "Unlabeled loop transfers",
+      "source": "fn main()->i32 { let mut x=0; for i in 0..4 { if i==1 { continue; } for j in 0..4 { if j==2 { break; } x=x+i+j; } } return x; }\n",
+      "value": "13"
+    },
+    {
+      "name": "break-outside-loop",
+      "section": "Unlabeled loop transfers",
+      "source": "fn main()->i32 { break; return 0; }\n",
+      "reject": "E0204",
+      "at": "break"
+    },
+    {
+      "name": "binary-and-unicode",
+      "section": "Byte string literals",
+      "source": "fn main()->i32 { let bytes=b\"🥝\\xFF\"; let end=bytes[4]; return bytes.len()+end.to_i32_checked(); }\n",
+      "value": "260"
+    },
+    {
+      "name": "surrogate-in-bytes",
+      "section": "Byte string literals",
+      "source": "fn main()->i32 { let bytes=b\"\\u{D800}\"; return bytes.len(); }\n",
+      "reject": "E0101",
+      "at": "\\u{D800}"
+    },
+    {
+      "name": "projected-array-edit",
+      "section": "Call-only projected array slices",
+      "source": "struct Sample{data:[i32;2]} fn set(xs:&mut [i32])->(){ xs[1]=42; return; } fn main()->i32 { let mut s=Sample{data:[7,9]}; set(&mut s.data); let xs=&s.data; return xs[1]; }\n",
+      "value": "42"
+    },
+    {
+      "name": "disjoint-field-loans",
+      "section": "Nominal owned structs and call-only borrowing",
+      "source": "struct Cell{n:i32} struct Pair{a:Cell,b:Cell} fn copy(a:&mut Cell,b:&Cell)->(){a.n=b.n;return;} fn main()->i32 { let mut p=Pair{a:Cell{n:0},b:Cell{n:42}}; copy(&mut p.a,&p.b); return p.a.n; }\n",
+      "value": "42"
+    },
+    {
+      "name": "overlapping-field-loans",
+      "section": "Nominal owned structs and call-only borrowing",
+      "source": "struct Cell{n:i32} struct Pair{a:Cell} fn copy(a:&mut Cell,b:&Cell)->(){a.n=b.n;return;} fn main()->i32 { let mut p=Pair{a:Cell{n:0}}; copy(&mut p.a,&p.a); return p.a.n; }\n",
+      "reject": "E0311",
+      "at": "&p.a"
+    },
+    {
+      "name": "pattern-reorder",
+      "section": "Record patterns",
+      "source": "struct Pair{left:i32,right:i32} fn main()->i32 { let p=Pair{left:6,right:7}; let Pair{right:r,left:l}=p; return r*l; }\n",
+      "value": "42"
+    },
+    {
+      "name": "incomplete-pattern",
+      "section": "Record patterns",
+      "source": "struct Pair{left:i32,right:i32} fn main()->i32 { let p=Pair{left:6,right:7}; let Pair{left}=p; return left; }\n",
+      "reject": "E0300",
+      "at": "let Pair{left}"
+    },
+    {
+      "name": "generic-enum-field",
+      "section": "Enums in structs",
+      "source": "enum State<T>{None,Some(T)} struct Cell<T>{value:State<T>} fn main()->i32 { let c=Cell::<i32>{value:State::<i32>::Some(42)}; let Cell{value}=c; match value{State::None=>{return 0;},State::Some(n)=>{return n;},} }\n",
+      "value": "42"
+    },
+    {
+      "name": "enum-match-empty",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Answer{Empty,Value(i32)} fn main()->i32 { let a=Answer::Empty; match a{Answer::Empty=>{return 42;},Answer::Value(n)=>{return n;},} }\n",
+      "value": "42"
+    },
+    {
+      "name": "enum-match-repeated",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Side{Left,Right} fn main()->i32 { let s=Side::Right; match s{Side::Left=>{return 1;},Side::Left=>{return 2;},Side::Right=>{return 3;},} }\n",
+      "reject": "E0300",
+      "at": "Side::Left=>{return 2;"
+    },
+    {
+      "name": "module-divide-zero",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 {\n    /* 🥝 */ return 42 / (x-1);\n}\n",
+      "runtime": "E0607",
+      "at": "/ (x-1)",
+      "at_file": "helper.ox"
+    },
+    {
+      "name": "module-bad-return",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 {\n    /* 🥝 */ return true;\n}\n",
+      "reject": "E0300",
+      "at": "true",
+      "at_file": "helper.ox"
+    },
+    {
+      "name": "module-index-bounds",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 { let a=[42]; return a[x]; }\n",
+      "runtime": "E0606",
+      "at": "a[x]",
+      "at_file": "helper.ox"
+    },
+    {
+      "name": "module-unknown-name",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 { return missing; }\n",
+      "reject": "E0200",
+      "at": "missing",
+      "at_file": "helper.ox"
     }
   ]
 }
