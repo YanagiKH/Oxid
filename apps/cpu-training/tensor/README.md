@@ -92,6 +92,33 @@ Use `backward_with(&mut graph, &output, &seed)` to differentiate an output of an
 
 Use `detach(&mut graph, &variable)` to copy the forward values into a new leaf. The leaf can receive gradients from later operations. Those gradients stop at the leaf.
 
+For inference, start with `let mut tape = crate::tensor::graph::no_grad();`.
+Use the same forward operations and read results with `values` or `value_at`.
+The graph stores the forward values without gradient buffers, saved derivatives
+or backward edges. Gradient reads, backward passes and SGD updates on this
+graph return `Error::InvalidNode`. Use `create()` for training.
+
+### Custom gradients
+
+To differentiate a function you wrote, compute its output and derivative at
+the current input. For an elementwise function, call
+`custom_elementwise(&mut tape, &input, &output, &derivative)`. All three
+shapes must match. For example, for $f(x) = x^3$ supply $x^3$ and $3x^2$
+at each position. Storage and backward work are linear in the element count.
+
+When an output depends on several inputs, call
+`custom(&mut tape, &input, &output, &jacobian)`. Flatten the input and
+output in row-major order. Row `i` of the Jacobian contains the derivatives
+of output element `i` with respect to each input element. For
+$(x,y) \mapsto (xy,x+y,x-y)$ the three rows are `[y, x]`, `[1, 1]`
+and `[1, -1]`. The backward pass multiplies the transposed Jacobian by the
+upstream gradient and adds this contribution to the input gradient.
+
+Both functions check shapes and require finite values before adding a node.
+A training graph copies the output and derivative, so editing the caller's
+tensors afterward is safe. A dense Jacobian costs one `f64` per pair of input
+and output elements. The caller is responsible for the derivative formula.
+
 `sgd_update` checks the learning rate, shape and every candidate value before changing a tensor. Non-finite candidates leave the tensor unchanged. The model API validates all four parameter tensors before committing any update.
 
 ## Model

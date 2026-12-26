@@ -125,6 +125,15 @@ def view_loss(values, targets):
     return average([(value - target) ** 2 for value, target in zip(selected, targets, strict=True)])
 
 
+def custom_loss(a):
+    x, y = a
+    return average([value * value for value in (x*y, x+y, x-y)])
+
+
+def cubic_skip(a):
+    return average([x**3 + x for x in a])
+
+
 cases=[
  {'name':'square-alias','data':[('a',1,2,[1.5,-2.0])],'ops':[('s','multiply','a','a'),('root','mean','s')],'function':square_model,'gradients':['a']},
  {'name':'matmul-mean','data':[('a',2,3,[-1.0,0.2,1.5,0.7,-0.9,0.3]),('b',3,2,[0.5,-0.6,1.2,0.8,-0.4,1.1])],'ops':[('p','matmul','a','b'),('root','mean','p')],'function':mat_model,'gradients':['a','b']},
@@ -144,6 +153,14 @@ cases=[
            ('t', 2, 4, [0.25, 0.5, 1.0, 1.5, 0.0, -0.75, -1.0, 0.5])],
   'ops': [('s', 'gather', 'a'), ('root', 'mse', 's', 't')],
   'function': view_loss, 'gradients': ['a', 't']},
+ {'name': 'custom-jacobian',
+  'data': [('a', 1, 2, [-1.25, 0.75])],
+  'ops': [('p', 'custom', 'a'), ('s', 'multiply', 'p', 'p'), ('root', 'mean', 's')],
+  'function': custom_loss, 'gradients': ['a']},
+ {'name': 'custom-elementwise-skip',
+  'data': [('a', 1, 2, [-1.25, 0.75])],
+  'ops': [('p', 'custom_elementwise', 'a'), ('s', 'add', 'a', 'p'), ('root', 'mean', 's')],
+  'function': cubic_skip, 'gradients': ['a']},
  {'name':'unreachable-nan','data':[('a',1,2,[1.5,-2.0]),('n',1,2,[float('nan'),float('nan')])],'ops':[('unused','multiply','a','n'),('root','mean','a')],'function':lambda a,n:average(a),'gradients':['a']},
 ]
 
@@ -203,7 +220,19 @@ def generate(case,mutate=False):
   bindings.append((f'make_input(&mut tape,{rows},{cols},&data_{name})',f'var_{name}'))
  for op in case['ops']:
   name,method,*parents=op
-  if method == 'gather':
+  if method in ('custom', 'custom_elementwise'):
+   source, = parents
+   prefix.append(f'let x=data_{source}[0];let y=data_{source}[1];')
+   if method == 'custom':
+    prefix.append('let fx=[x*y,x+y,x-y];let slopes=[y,x,1.0,1.0,1.0,-1.0];')
+    result_shape, slope_shape = '3,1', '3,2'
+   else:
+    prefix.append('let fx=[x*x*x,y*y*y];let slopes=[3.0*x*x,3.0*y*y];')
+    result_shape = slope_shape = '1,2'
+   bindings.append((f'crate::tensor::from_slice({result_shape},&fx)', 'output'))
+   bindings.append((f'crate::tensor::from_slice({slope_shape},&slopes)', 'derivative'))
+   expression=f'crate::tensor::graph::{method}(&mut tape,&var_{source},&output,&derivative)'
+  elif method == 'gather':
    source, = parents
    prefix.append('let shape=[2,2,2];let steps=[-3,0,2];')
    bindings.append((f'crate::tensor::from_slice(2,3,&data_{source})', 'storage'))
