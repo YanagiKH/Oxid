@@ -3,6 +3,7 @@ use std::fs::File;
 use std::fs::FileStatus;
 use std::io::ReadSomeStatus;
 use std::sqlite::execute;
+use std::time::sleep_millis;
 use std::sqlite::query_i32;
 
 fn statement(file: &mut File, sql: &[u8]) -> i32 {
@@ -65,7 +66,18 @@ pub fn request(file: &mut File, state: &mut State, expected: i32, value: i32) ->
         if state.value != expected { status = 409; }
         else { status = replace(&mut *file, value); }
     }
-    if status == 200 { status = statement(&mut *file, &commit); }
+    if status == 200 {
+        // A second writer can briefly hold a read lock while it tries BEGIN.
+        // SQLite keeps our transaction open on a busy COMMIT. Retry only that
+        // statement, never the update, and roll back if the reader stays.
+        status = statement(&mut *file, &commit);
+        let mut retries = 0;
+        while status == 503 && retries < 8 {
+            sleep_millis(1);
+            status = statement(&mut *file, &commit);
+            retries = retries + 1;
+        }
+    }
     if status == 200 { state.value = value; }
     else {
         if statement(&mut *file, &cancel) != 200 { return -1; }
