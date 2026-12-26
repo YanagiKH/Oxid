@@ -219,6 +219,12 @@ Type `point.` to complete fields of a record parameter (`Point`, `&Point`, or
 follow unsaved declarations and module visibility. Partial names replace the
 whole identifier, including when the cursor is in its middle.
 
+For a record inside another record, type `row.place.point.` to list the
+fields of `point`. Each field must be visible where you type. Type aliases
+introduced by `use ... as ...` are resolved in the module that declares the
+field. Use concrete record types for the intermediate fields. The final
+record may have explicit scalar type arguments.
+
 For generic records, specify the scalar type arguments. For example, type
 `point.` after declaring a parameter `point: &Point<i32>` or a local such as
 `let point = Point::<i32> { x: 20, y: 22 };`. Local names, imports, aliases

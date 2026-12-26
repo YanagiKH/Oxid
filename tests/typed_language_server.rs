@@ -2597,6 +2597,124 @@ fn record_field_completion_checks_explicit_scalar_arguments_and_constructor_type
 }
 
 #[test]
+fn nested_field_completion_follows_only_visible_declared_types_and_replaces_the_whole_name() {
+    let p = Project::new();
+    p.write("main.ox", "fn main()->i32{return 0;}");
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    let model =
+        "struct Point<T>{value:T,other:bool}struct Place{point:Point<i32>}struct Row{place:Place}";
+    let text = format!("{model}fn main()->i32{{let row=Row{{place:Place{{point:Point::<i32>{{value:42,other:true}}}}}};/*🦀*/return row.place.point.va_old;}}");
+    c.open(&path, &text);
+    let items = completion_at(&mut c, &path, &text, "va_old", 2);
+    assert_eq!(completion_labels(&items), ["value"]);
+    assert_eq!(items["items"][0]["textEdit"]["newText"], "value");
+    let start = position_at(&text, "va_old");
+    let mut end = start.clone();
+    end["character"] = json!(start["character"].as_u64().unwrap() + 6);
+    assert_eq!(
+        items["items"][0]["textEdit"]["range"],
+        json!({"start":start,"end":end})
+    );
+    let text = format!("{model}fn read(row:&mut Row)->i32{{return row /*note*/ . place . point.");
+    c.change(&path, 2, json!([{"text":text}]));
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &path, &text, "point.", 6)),
+        ["other", "value"]
+    );
+    for (index, body) in [
+        "fn read(row:Row)->i32{let moved=row;return row.place.point.;}",
+        "fn read(row:Row)->i32{return row.absent.point.;}",
+        "fn read(row:Row)->i32{return row.place.point.value.;}",
+        "fn read(row:Row)->i32{return make().place.point.;}",
+        "fn read(row:Row)->i32{return row[0].place.point.;}",
+        "fn read(row:Row)->i32{return row..place.point.;}",
+        "fn read(row:Row)->i32{return row.place.missing.;}",
+        "fn main()->i32{let row=Row{};return row.place.point.;}",
+        "fn main()->i32{let row:Place=Row{place:unknown};return row.place.point.;}",
+        "struct Generic<Place>{inner:Place}fn read(row:Generic<i32>)->i32{return row.inner.;}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bad = format!("{model}{body}");
+        c.change(&path, (index + 3) as i32, json!([{"text":bad}]));
+        assert_eq!(
+            completion_at(&mut c, &path, &bad, ".;", 1)["items"],
+            json!([]),
+            "{body}"
+        );
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+fn nested_field_completion_resolves_aliases_in_the_declaring_module_and_checks_each_hop() {
+    let p = Project::new();
+    let text = "mod model;mod geo;struct Alias{wrong:i32}fn read(row:&crate::model::Row)->i32{return row.point.;}fn main()->i32{return 0;}";
+    p.package("", "fields", "", text);
+    let saved = "use crate::geo::Point as Alias;pub struct Row{pub point:Alias}";
+    p.write("src/model.ox", saved);
+    p.write("src/geo.ox", "pub struct Point{pub x:i32,secret:i32}");
+    let main = p.uri("src/main.ox");
+    let model = p.uri("src/model.ox");
+    let geo = p.uri("src/geo.ox");
+    let mut c = Client::spawn(&p, false);
+    c.initialize(&p);
+    c.open(&main, text);
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, text, "point.", 6)),
+        ["x"]
+    );
+    c.open(&geo, "pub struct Point{pub changed:i32,secret:i32}");
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, text, "point.", 6)),
+        ["changed"]
+    );
+    c.open(
+        &model,
+        "use crate::geo::Point as Alias;pub struct Row{point:Alias}",
+    );
+    assert_eq!(
+        completion_at(&mut c, &main, text, "point.", 6)["items"],
+        json!([])
+    );
+    for (index, decl) in [
+        "struct Local{pub secret:i32}pub struct Row{pub point:Local}",
+        "pub struct Row{pub point:Alias}",
+        "pub struct Row{pub point:i32}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.change(&model, (index + 2) as i32, json!([{"text":decl}]));
+        assert_eq!(
+            completion_at(&mut c, &main, text, "point.", 6)["items"],
+            json!([]),
+            "{decl}"
+        );
+    }
+    c.change(
+        &model,
+        5,
+        json!([{"text":"pub struct Row{pub point:crate::geo::Point}"}]),
+    );
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, text, "point.", 6)),
+        ["changed"]
+    );
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
 fn record_field_completion_never_falls_back_to_lexical_names_for_unsupported_receivers() {
     let p = Project::new();
     p.write("main.ox", "fn main()->i32{return 0;}");
