@@ -33,6 +33,39 @@ to load complete rows into two matrices with the same height. Each row stores
 its input values followed by its targets as little-endian f64 values. If the
 range, length or a value is invalid, both matrices stay unchanged.
 
+## Read a tensor without copying it
+
+Use `tensor::view` to change how you read a tensor. A `Layout` owns just the
+dimensions, strides, starting position and storage length. Pass the layout
+and the tensor to each operation. Later changes to the tensor are visible
+through the layout. You can reuse it with another tensor of the same
+storage length, even if that tensor has different row and column counts.
+
+For example, start with the values `[1, 2, 3, 4, 5, 6]`. A shape of
+`[2, 3]`, strides of `[3, -1]` and an offset of `2` read the rows
+`[3, 2, 1]` and `[6, 5, 4]`. The first value stays at position 0 in the
+original tensor. A zero stride repeats one element along that axis.
+
+| Operation in `tensor::view` | Result |
+| --- | --- |
+| `contiguous(&tensor, &shape)` | Read the entire tensor in row-major order with the given dimensions. |
+| `strided(&tensor, &shape, &strides, offset)` | Read a region using signed strides measured in elements. |
+| `rank(&layout)` and `count(&layout)` | Number of axes and number of logical elements. |
+| `extent(&layout, axis)` and `stride(&layout, axis)` | Length and step of one axis. Axes start at zero. |
+| `swap_axes(&mut layout, a, b)` and `reverse(&mut layout, axis)` | Change the traversal order in place. |
+| `narrow(&mut layout, axis, start, end)` | Keep positions from `start` up to but excluding `end`. |
+| `broadcast(&layout, &shape)` | Create a new layout. Trailing dimensions must match or have input length one. |
+| `read(&layout, &tensor, &indices)` and `read_flat(&layout, &tensor, index)` | Read a checked coordinate or a flat row-major position. |
+| `storage_len(&layout)` and `storage_index(&layout, index)` | Required storage length and the source position for a flat index. An invalid index gives -1. |
+| `sum(&layout, &tensor)` | Add the logical elements in row-major order, counting repetitions. |
+| `matmul(&a, &x, &b, &y)` | Multiply two rank-two views, allocating only the output matrix. |
+| `materialize(&layout, &tensor, rows, columns)` | Copy the logical elements into an independent matrix. |
+
+A shape with no axes selects one scalar. A zero-length axis gives an empty
+view whose sum is positive zero. Nonempty views must fit the backing
+storage at every coordinate. Logical counts and indices must fit in
+`i32`. A rejected axis change leaves the layout unchanged.
+
 ## Automatic differentiation
 
 Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `sum_axis`, `mean` or `mse`. Variables belong to the graph that created them. Using a variable with a different graph returns `InvalidNode`.
@@ -42,6 +75,13 @@ For example, 32 rows of 4 inputs, a 4 × 8 weight matrix and a 1 × 8 bias row
 produce 32 rows of 8 outputs. Use `graph::linear_relu` with the same arguments
 to set negative outputs to zero. Each call adds one node and propagates
 gradients to all three inputs. The ReLU derivative at zero is zero.
+
+Use `graph::gather(&mut graph, &input, layout, rows, columns)` to read a
+view into a new matrix in the graph. The graph takes ownership of the layout.
+The input must have the same element count as the original storage, and the
+output shape must match the number of logical elements. Backpropagation adds
+the gradients of all repeated positions. Unselected input positions receive
+zero from this operation.
 
 The `graph::slice_rows` and `graph::concat_rows` operations send gradients
 back to the selected or joined input rows.
@@ -57,6 +97,12 @@ Use `detach(&mut graph, &variable)` to copy the forward values into a new leaf. 
 ## Model
 
 `model::initialize(inputs, hidden, outputs, seed)` creates a two-layer ReLU network with deterministic initialization. `predict`, `loss` and `train_step` run inference, compute mean squared error and perform one full-batch SGD update. `parameter` exports a parameter tensor and `update_count` reports successful updates.
+
+For large batches, call `model::streaming_loss(&model, &inputs, &targets)` or
+`model::train_streaming_step(&mut model, &inputs, &targets, rate)`. Both work
+one row at a time. The training step stores one gradient per parameter and
+two rows of hidden values. It applies a single SGD update after checking all
+the candidate parameters. The input and target tensors still hold the batch.
 
 `model::checkpoint::encode` and `decode` preserve parameter bits, RNG state and the update count. The decoder checks the format, exact size, dimensions, checksum and finite parameters before allocating a model. File I/O lives in the separate `checkpoint` package.
 

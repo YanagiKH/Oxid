@@ -19,13 +19,16 @@ its libraries, unused functions and untaken branches.
 | Resource | Bounded | Hosted |
 | --- | ---: | ---: |
 | Functions | 256 | 1,024 |
+| Scalar and owner slots per function | 256 | 2,048 |
 | Scalar storage slots | 8,192 | 32,768 |
 | Basic blocks | 4,096 | 16,384 |
 | Compiler inventory items for owned values | 8,192 | 65,536 |
 | Owner width cells | 8,192 | 65,536 |
 
-Each function still permits at most 64 source parameters and 256 scalar plus
-owner slots. Compiler inventory items count scalar declarations, argument
+Each function permits at most 64 source parameters. A large array literal
+uses scalar slots for the expressions that produce its elements. Hosted builds
+can initialize all 1,024 elements of an integer array and iterate over them
+in one function. Compiler inventory items count scalar declarations, argument
 descriptors, owner declarations, incoming references, loans and calls. Owner
 width counts the scalar or resource cells represented by owned values.
 

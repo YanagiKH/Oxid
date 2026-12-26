@@ -51,8 +51,11 @@ pub(super) enum Delivery {
     Output,
     Callback,
     Batch,
+    OwnedBatch,
 }
 
+pub(super) const OWNED_BATCH_SYMBOL: &str = "oxid_library_owned_batch_v1";
+pub(super) const RELEASE_SYMBOL: &str = "oxid_library_release_v1";
 pub(super) const BATCH_SYMBOL: &str = "oxid_library_batch_v1";
 pub(super) const CALLBACK_SYMBOL: &str = "oxid_library_visit_v1";
 
@@ -250,14 +253,17 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
             rust = true;
             continue;
         }
-        if !separated && matches!(word.as_str(), "--callback" | "--batch") {
+        if !separated && matches!(word.as_str(), "--callback" | "--batch" | "--owned-batch") {
             if delivery != Delivery::Output {
-                return invalid("choose --callback or --batch only once", json);
+                return invalid(
+                    "choose only one of --callback, --batch and --owned-batch",
+                    json,
+                );
             }
-            delivery = if word == "--batch" {
-                Delivery::Batch
-            } else {
-                Delivery::Callback
+            delivery = match word.as_str() {
+                "--batch" => Delivery::Batch,
+                "--owned-batch" => Delivery::OwnedBatch,
+                _ => Delivery::Callback,
             };
             continue;
         }
@@ -378,17 +384,25 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     }
 }
 
+fn batch_declaration(delivery: Delivery) -> Option<&'static str> {
+    match delivery {
+        Delivery::Batch => Some(BATCH_DECLARATION),
+        Delivery::OwnedBatch => Some(OWNED_DECLARATION),
+        _ => None,
+    }
+}
+
 fn header_bytes(signature: Signature, delivery: Delivery) -> Option<usize> {
     let result = signature.result;
     let mut capacity = HEADER_PREFIX.len() + HEADER_SUFFIX.len() + 1;
-    if delivery == Delivery::Batch {
+    if let Some(declaration) = batch_declaration(delivery) {
         let digits = signature.parameters.checked_ilog10().unwrap_or(0) as usize + 1;
         return Some(
             HEADER_PREFIX.len()
                 + BATCH_PREFIX.len()
                 + digits
                 + 1
-                + BATCH_DECLARATION.len()
+                + declaration.len()
                 + HEADER_SUFFIX.len(),
         );
     }
@@ -418,7 +432,8 @@ fn maximum_header_bytes() -> Option<usize> {
     Some(
         header_bytes(signature, Delivery::Output)?
             .max(header_bytes(signature, Delivery::Callback)?)
-            .max(header_bytes(signature, Delivery::Batch)?),
+            .max(header_bytes(signature, Delivery::Batch)?)
+            .max(header_bytes(signature, Delivery::OwnedBatch)?),
     )
 }
 
@@ -462,10 +477,10 @@ pub(super) fn header(
     let result = signature.result;
     let c_type = result.c_type();
     output.push_str(HEADER_PREFIX);
-    if delivery == Delivery::Batch {
+    if let Some(declaration) = batch_declaration(delivery) {
         output.push_str(BATCH_PREFIX);
         writeln!(output, "{}", signature.parameters).expect("admitted batch arity");
-        output.push_str(BATCH_DECLARATION);
+        output.push_str(declaration);
     } else {
         if delivery == Delivery::Callback {
             output.push_str(CALLBACK_DECLARATION);
@@ -515,6 +530,25 @@ const BATCH_DECLARATION: &str =
  * Only out[0..completed) is written. Do not unwind across C. */
 int32_t oxid_library_batch_v1(const int32_t *args, uint64_t arg_count, uint64_t rows, int32_t *out,
     void (*finish)(void *context, int32_t status, uint64_t completed), void *context";
+const OWNED_DECLARATION: &str = "#define OXID_LIBRARY_ALLOCATION_FAILED 5
+typedef void *(*oxid_allocate_v1)(void *context, uint64_t rows);
+typedef void (*oxid_deallocate_v1)(void *context, void *data, uint64_t rows);
+typedef struct {
+    const int32_t *data;
+    uint64_t rows;
+    void *context;
+    oxid_deallocate_v1 deallocate;
+} oxid_results_v1;
+/* Start with {0}. After success, release exactly once before unloading.
+ * Do not copy, edit, or access an owner concurrently. Releasing an empty
+ * owner is harmless. Both callbacks and context must outlive the owner. */
+int32_t oxid_library_release_v1(oxid_results_v1 *out);
+/* arg_count = rows * OXID_LIBRARY_ARITY. At most 1000000 rows.
+ * allocate returns disjoint aligned storage for rows int32_t values or null.
+ * Errors publish no results. Allocated storage is returned to deallocate.
+ * Do not unwind through C or reenter with the same owner. */
+int32_t oxid_library_owned_batch_v1(const int32_t *args, uint64_t arg_count, uint64_t rows,
+    oxid_results_v1 *out, oxid_allocate_v1 allocate, oxid_deallocate_v1 deallocate, void *context";
 const OUTPUT_PARAMETER: &str = " *out";
 const HEADER_SUFFIX: &str = ");\n#ifdef __cplusplus\n}\n#endif\n#endif\n";
 
@@ -668,7 +702,7 @@ mod tests {
             panic!("expected batch library");
         };
         assert_eq!(request[0].delivery, Delivery::Batch);
-        for flag in ["--batch", "--callback", "--batch=false"] {
+        for flag in ["--batch", "--callback", "--owned-batch", "--batch=false"] {
             words.push(flag.into());
             assert!(matches!(
                 super::super::options::route(&words),
@@ -688,6 +722,51 @@ mod tests {
             .unwrap();
             assert!(output.contains(&format!("#define OXID_LIBRARY_ARITY {parameters}\n")));
             assert!(output.contains("int32_t oxid_library_batch_v1("));
+        }
+    }
+
+    #[test]
+    fn owned_results_require_a_distinct_delivery_and_an_exact_header() {
+        let mut words = args(&[
+            "--edition=typed-preview",
+            "library",
+            "--owned-batch",
+            "--rust",
+            "--export",
+            "crate::quote",
+            "--output",
+            "out",
+            "quote.ox",
+        ]);
+        let Route::TypedLibrary { request } = super::super::options::route(&words) else {
+            panic!("expected owned results");
+        };
+        assert_eq!(request[0].delivery, Delivery::OwnedBatch);
+        for flag in [
+            "--batch",
+            "--callback",
+            "--owned-batch",
+            "--owned-batch=true",
+        ] {
+            words.push(flag.into());
+            assert!(matches!(
+                super::super::options::route(&words),
+                Route::Error { .. }
+            ));
+            words.pop();
+        }
+        for parameters in 0..=super::super::oir::native_library_max_params() {
+            for result in [ScalarResult::Bool, ScalarResult::I32] {
+                let signature = Signature { parameters, result };
+                let output =
+                    header(signature, Delivery::OwnedBatch, &mut Allocator::default()).unwrap();
+                assert_eq!(
+                    Some(output.len()),
+                    header_bytes(signature, Delivery::OwnedBatch)
+                );
+                assert!(output.contains(&format!("#define OXID_LIBRARY_ARITY {parameters}\n")));
+                assert!(output.contains(OWNED_BATCH_SYMBOL) && output.contains(RELEASE_SYMBOL));
+            }
         }
     }
 

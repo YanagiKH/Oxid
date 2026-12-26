@@ -20,6 +20,9 @@ const MAX_STORAGE: usize = 8 * 1024 * 1024;
 fn error(message: &'static str, at: Span) -> Box<Diagnostic> {
     diagnostic("E0300", "generics", message, at)
 }
+fn private_field(message: &'static str, at: Span) -> Box<Diagnostic> {
+    diagnostic("E0207", "resolve", message, at)
+}
 fn exhausted(at: Span) -> Box<Diagnostic> {
     diagnostic(
         "E0400",
@@ -1985,6 +1988,14 @@ impl<'a, 's> Walker<'a, 's> {
                 return Ok(id);
             }
         }
+        if self.index.owned_vector_builder().is_some() {
+            return Err(owned_diagnostic::diagnostic(
+                "E0200",
+                "resolve",
+                format_args!("unknown local `{}`", owned_diagnostic::name(spelling)),
+                Some(name),
+            ));
+        }
         Err(error("unknown local variable", name))
     }
     fn expect(&self, actual: Type, expected: Type, at: Span) -> Result<(), Box<Diagnostic>> {
@@ -2161,7 +2172,10 @@ impl<'a, 's> Walker<'a, 's> {
                             )?,
                             Access::Allowed
                         ) {
-                            return Err(error("record pattern uses a private field", field.field));
+                            return Err(private_field(
+                                "record pattern uses a private field",
+                                field.field,
+                            ));
                         }
                         let ty = Type::Value(self.nominals.records[application].fields[position]);
                         self.bind(field.binding, ty, false)?;
@@ -2297,18 +2311,28 @@ impl<'a, 's> Walker<'a, 's> {
                     end,
                     body,
                 } => {
-                    let first = self.expression(*start)?;
-                    if !matches!(first, Type::Value(Value::Concrete(ValueTy::Scalar(ty))) if ty.integer_bits().is_some())
-                    {
-                        return Err(error(
-                            "range bounds require known integer types",
-                            self.program.expressions[start.0].span,
-                        ));
-                    }
-                    let last = self.expression(*end)?;
-                    self.expect(last, first, self.program.expressions[end.0].span)?;
+                    let item = if let Some(start) = start {
+                        let first = self.expression(*start)?;
+                        if !matches!(first, Type::Value(Value::Concrete(ValueTy::Scalar(ty))) if ty.integer_bits().is_some())
+                        {
+                            return Err(error(
+                                "range bounds require known integer types",
+                                self.program.expressions[start.0].span,
+                            ));
+                        }
+                        let last = self.expression(*end)?;
+                        self.expect(last, first, self.program.expressions[end.0].span)?;
+                        first
+                    } else {
+                        let ExprKind::ArrayLength { base } = self.program.expressions[end.0].kind
+                        else {
+                            return Err(bad(statement.span));
+                        };
+                        self.work.debit(1, base, "collection element")?;
+                        Type::Value(self.element(base)?.value())
+                    };
                     let outer = self.bindings.len();
-                    self.bind(*name, first, false)?;
+                    self.bind(*name, item, false)?;
                     let flow = self.check_loop(None, *body, loops, statement.span)?;
                     self.bindings.truncate(outer);
                     flow
@@ -2763,7 +2787,7 @@ impl<'a, 's> Walker<'a, 's> {
                     )?,
                     Access::Allowed
                 ) {
-                    return Err(error(
+                    return Err(private_field(
                         "record construction uses a private field",
                         expression.span,
                     ));
@@ -3122,7 +3146,7 @@ impl<'a, 's> Walker<'a, 's> {
                 )?,
                 Access::Allowed
             ) {
-                return Err(error("field access uses a private field", fields));
+                return Err(private_field("field access uses a private field", fields));
             }
             ty = match application {
                 Some(id) => Type::Value(self.nominals.records[id].fields[position]),

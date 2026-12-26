@@ -1592,12 +1592,28 @@ impl Parser<'_> {
                 ));
             }
             let first = self.expression(0, LiteralContext::ConditionRoot)?;
-            if !self.double_dot() {
-                return Err(self.error("range loop requires an exclusive `start..end` range"));
-            }
-            self.bump();
-            self.bump();
-            let end = self.expression(0, LiteralContext::ConditionRoot)?;
+            let (first, end) = if self.double_dot() {
+                self.bump();
+                self.bump();
+                (
+                    Some(first),
+                    self.expression(0, LiteralContext::ConditionRoot)?,
+                )
+            } else {
+                if !self.arrays_enabled()
+                    || !matches!(
+                        self.expressions[first.0].kind,
+                        ExprKind::Name(_) | ExprKind::FieldRead { .. }
+                    )
+                {
+                    return Err(self.error("expected a named collection or a `start..end` range"));
+                }
+                // Keep the source path and span. Resolve the length once in
+                // the outer scope, without creating a user-visible index.
+                let path = &mut self.expressions[first.0];
+                path.kind = ExprKind::ArrayLength { base: path.span };
+                (None, first)
+            };
             if depth >= MAX_BLOCK_NESTING {
                 return Err(self.diagnostic(
                     "E0400",

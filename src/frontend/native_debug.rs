@@ -1,7 +1,7 @@
 //! Optional source locations and variables for verified LLVM emitters.
 //!
-//! Only their private source markers are interpreted. This pass adds metadata;
-//! it cannot select instructions, declarations, an entry point, or an ABI.
+//! The debug metadata and optional profiling passes share private source
+//! markers emitted by the verified scalar and owned backends.
 use super::{
     ast,
     build_config::NativeSourceNames,
@@ -13,9 +13,11 @@ use super::{
 };
 use std::fmt::{self, Write};
 
+mod instrumentation;
 #[cfg(test)]
 mod record_tests;
 mod records;
+pub(super) use instrumentation::instrument;
 
 const MAX_DEBUG_IR_BYTES: usize = 128 * 1024 * 1024;
 const FUNCTION: &str = "; oxid.debug.function ";

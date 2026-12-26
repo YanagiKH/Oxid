@@ -1,0 +1,350 @@
+{
+  "edition": "typed-preview",
+  "cases": [
+    {
+      "name": "precedence",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 5 + 3 * 2; }\n",
+      "value": "11"
+    },
+    {
+      "name": "division-sign",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return (-7 / 3) * 10 + (-9 % 6); }\n",
+      "value": "-23"
+    },
+    {
+      "name": "short-circuit",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { if false && 1 / 0 == 0 { return 0; } if true || 1 / 0 == 0 { return 42; } return 1; }\n",
+      "value": "42"
+    },
+    {
+      "name": "checked-add",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 2147483647 + 1; }\n",
+      "runtime": "E0604",
+      "at": "+ 1"
+    },
+    {
+      "name": "checked-negation",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { let n = -2147483648; return -n; }\n",
+      "runtime": "E0604",
+      "at": "-n"
+    },
+    {
+      "name": "checked-division",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return -2147483648 / -1; }\n",
+      "runtime": "E0604",
+      "at": "/ -1"
+    },
+    {
+      "name": "divide-by-zero",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 5 / 0; }\n",
+      "runtime": "E0607",
+      "at": "/ 0"
+    },
+    {
+      "name": "remainder-by-zero",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 5 % 0; }\n",
+      "runtime": "E0607",
+      "at": "% 0"
+    },
+    {
+      "name": "unreachable-types",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { if false { return true; } return 42; }\n",
+      "reject": "E0300",
+      "at": "true"
+    },
+    {
+      "name": "wrong-condition",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { if 1 { return 3; } return 2; }\n",
+      "reject": "E0300",
+      "at": "1 {"
+    },
+    {
+      "name": "mutable-local",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { let mut x = 4; while x < 40 { x = x + 6; } return x + 2; }\n",
+      "value": "42"
+    },
+    {
+      "name": "immutable-local",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { let x = 1; x = 2; return x; }\n",
+      "reject": "E0304",
+      "at": "x = 2"
+    },
+    {
+      "name": "exact-i64",
+      "section": "64-bit signed integers",
+      "source": "fn main() -> i64 { let n = 9007199254740993i64; return n + 1i64; }\n",
+      "value": "9007199254740994"
+    },
+    {
+      "name": "underflow-i64",
+      "section": "64-bit signed integers",
+      "source": "fn main() -> i64 { return -9223372036854775808i64 - 1i64; }\n",
+      "runtime": "E0604",
+      "at": "- 1i64"
+    },
+    {
+      "name": "byte-maximum",
+      "section": "More integer widths",
+      "source": "fn main() -> u8 { let n = 255; return n.to_u8_checked(); }\n",
+      "value": "255"
+    },
+    {
+      "name": "byte-narrowing",
+      "section": "More integer widths",
+      "source": "fn main() -> u8 { let n = 256; return n.to_u8_checked(); }\n",
+      "runtime": "E0610",
+      "at": "to_u8_checked"
+    },
+    {
+      "name": "mixed-width",
+      "section": "More integer widths",
+      "source": "fn main() -> u8 { return 2u8 + 1; }\n",
+      "reject": "E0300",
+      "at": "1; }"
+    },
+    {
+      "name": "exact-u128",
+      "section": "128-bit integers",
+      "source": "fn main() -> u128 { return 340282366920938463463374607431768211454u128 + 1u128; }\n",
+      "value": "340282366920938463463374607431768211455"
+    },
+    {
+      "name": "multiply-i128",
+      "section": "128-bit integers",
+      "source": "fn main() -> i128 { return 170141183460469231731687303715884105727i128 * 2i128; }\n",
+      "runtime": "E0604",
+      "at": "* 2i128"
+    },
+    {
+      "name": "shift-precedence",
+      "section": "Integer bit operations",
+      "source": "fn main() -> i32 { return 1 << 2 + 3; }\n",
+      "value": "32"
+    },
+    {
+      "name": "shift-truncation",
+      "section": "Integer bit operations",
+      "source": "fn main() -> u8 { return 255u8 << 1; }\n",
+      "value": "254"
+    },
+    {
+      "name": "shift-sign",
+      "section": "Integer bit operations",
+      "source": "fn main() -> i8 { return -4i8 >> 1; }\n",
+      "value": "-2"
+    },
+    {
+      "name": "negative-shift",
+      "section": "Integer bit operations",
+      "source": "fn main() -> u8 { let n = -1; return 1u8 << n; }\n",
+      "runtime": "E0611",
+      "at": "<<"
+    },
+    {
+      "name": "oversized-shift",
+      "section": "Integer bit operations",
+      "source": "fn main() -> u64 { return 1u64 >> 64u128; }\n",
+      "runtime": "E0611",
+      "at": ">>"
+    },
+    {
+      "name": "float-widen",
+      "section": "Floating-point numbers",
+      "source": "fn main() -> f64 { let first = 1.5f32; return first.to_f64() * 8f64; }\n",
+      "value": "12"
+    },
+    {
+      "name": "float-negative-zero",
+      "section": "Floating-point numbers",
+      "source": "fn main() -> u32 { let n = -0.0f32; return n.to_bits(); }\n",
+      "value": "2147483648"
+    },
+    {
+      "name": "float-precision",
+      "section": "Floating-point numbers",
+      "source": "fn main() -> f32 { return 16777216f32 + 1f32; }\n",
+      "value": "16777216"
+    },
+    {
+      "name": "unicode-escape",
+      "section": "Characters",
+      "source": "fn main() -> char { return '\\u{1f980}'; }\n",
+      "value": "🦀"
+    },
+    {
+      "name": "unicode-ordinal",
+      "section": "Characters",
+      "source": "fn main() -> u32 { let c = '中'; return c.to_u32(); }\n",
+      "value": "20013"
+    },
+    {
+      "name": "surrogate",
+      "section": "Characters",
+      "source": "fn main() -> char { let n = 55296u32; return n.to_char_checked(); }\n",
+      "runtime": "E0612",
+      "at": "to_char_checked"
+    },
+    {
+      "name": "range-snapshot",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { let mut limit = 4; let mut total = 0; for n in 0..limit { limit = 0; total = total + n; } return total; }\n",
+      "value": "6"
+    },
+    {
+      "name": "reversed-range",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { for n in 5..2 { return n; } return 12; }\n",
+      "value": "12"
+    },
+    {
+      "name": "range-control",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { let mut sum = 0; for n in 1..9 { if n == 2 { continue; } if n == 5 { break; } sum = sum + n; } return sum; }\n",
+      "value": "8"
+    },
+    {
+      "name": "range-binding",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { for n in 0..2 { n = 7; } return 0; }\n",
+      "reject": "E0304",
+      "at": "n = 7"
+    },
+    {
+      "name": "later-writes",
+      "section": "Collection loops",
+      "source": "fn main() -> i32 { let mut a = [1,2,3]; let mut sum = 0; for v in a { sum = sum + v; a[1] = 7; } return sum; }\n",
+      "value": "11"
+    },
+    {
+      "name": "empty-array",
+      "section": "Collection loops",
+      "source": "fn main() -> i32 { let a: [i32; 0] = []; for item in a { return item; } return 7; }\n",
+      "value": "7"
+    },
+    {
+      "name": "write-and-read",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let mut a = [4,5]; a[0] = a[1] + 7; return a[0]; }\n",
+      "value": "12"
+    },
+    {
+      "name": "read-bounds",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let a = [4,5]; return a[2]; }\n",
+      "runtime": "E0606",
+      "at": "a[2]"
+    },
+    {
+      "name": "write-bounds",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let mut a = [4,5]; a[-1] = 7; return a[0]; }\n",
+      "runtime": "E0606",
+      "at": "a[-1]"
+    },
+    {
+      "name": "heterogeneous-array",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let a = [4,true]; return a[0]; }\n",
+      "reject": "E0300",
+      "at": "true"
+    },
+    {
+      "name": "slice-reborrow",
+      "section": "Call-only borrowed scalar slices",
+      "source": "fn set(a: &mut [i32]) -> () { a[1] = 17; return; }\nfn main() -> i32 { let mut data = [1, 2]; set(&mut data); return data[1]; }\n",
+      "value": "17"
+    },
+    {
+      "name": "slice-conflict",
+      "section": "Call-only borrowed scalar slices",
+      "source": "fn both(a: &mut [i32], b: &[i32]) -> i32 { return a[0] + b[1]; }\nfn main() -> i32 { let mut a = [1,2]; return both(&mut a, &a); }\n",
+      "reject": "E0311",
+      "at": "&a)"
+    },
+    {
+      "name": "copied-value",
+      "section": "Copy records",
+      "source": "#[derive(Copy)]\nstruct Point { x: i32 }\nfn main() -> i32 { let p = Point { x: 6 }; let mut q = p; q.x = 7; return p.x + q.x; }\n",
+      "value": "13"
+    },
+    {
+      "name": "use-after-move",
+      "section": "Copy records",
+      "source": "struct Point { x: i32 }\nfn main() -> i32 { let p = Point { x: 6 }; let q = p; return p.x + q.x; }\n",
+      "reject": "E0310",
+      "at": "p.x"
+    },
+    {
+      "name": "generic-identity",
+      "section": "Generic functions",
+      "source": "fn id<T>(x: T) -> T { return x; }\nfn main() -> i32 { return id::<i32>(42); }\n",
+      "value": "42"
+    },
+    {
+      "name": "generic-argument",
+      "section": "Generic functions",
+      "source": "fn id<T>(x: T) -> T { return x; }\nfn main() -> i32 { return id::<i32>(true); }\n",
+      "reject": "E0300",
+      "at": "id::<i32>"
+    },
+    {
+      "name": "constructor-inference",
+      "section": "Generic structs and enums",
+      "source": "enum Maybe<T> { Empty, Value(T) }\nfn main() -> i32 { let x = Maybe::Value(37); match x { Maybe::Empty => { return 0; }, Maybe::Value(v) => { return v; }, } }\n",
+      "value": "37"
+    },
+    {
+      "name": "missing-variant",
+      "section": "Generic structs and enums",
+      "source": "enum Maybe<T> { Empty, Value(T) }\nfn main() -> i32 { let x = Maybe::Value(37); match x { Maybe::Value(v) => { return v; }, } }\n",
+      "reject": "E0300",
+      "at": "match x"
+    },
+    {
+      "name": "vector-transfer",
+      "section": "Growable vectors",
+      "source": "use alloc::vec::new;\nuse alloc::vec::try_push;\nuse alloc::vec::take;\nuse alloc::vec::len;\nfn main() -> i32 { let mut v = new::<i32>(); let state = try_push(&mut v, 8); let w = take(&mut v); return len(&v) + w[0]; }\n",
+      "value": "8"
+    },
+    {
+      "name": "byte-buffer-move",
+      "section": "Growable byte buffers and partial binary I/O",
+      "source": "use alloc::bytes::new;\nuse alloc::bytes::len;\nfn main() -> i32 { let a = new(); let b = a; return len(&a); }\n",
+      "reject": "E0310",
+      "at": "&a)"
+    },
+    {
+      "name": "module-call",
+      "section": "Bounded typed projects",
+      "source": "mod helper;\nfn main() -> i32 { return crate::helper::answer(); }\n",
+      "helper": "pub fn answer() -> i32 { return 42; }\n",
+      "value": "42"
+    },
+    {
+      "name": "private-function",
+      "section": "Bounded typed projects",
+      "source": "mod helper;\nfn main() -> i32 { return crate::helper::answer(); }\n",
+      "helper": "fn answer() -> i32 { return 42; }\n",
+      "reject": "E0206",
+      "at": "answer()"
+    },
+    {
+      "name": "hosted-recursion",
+      "section": "Project execution policy",
+      "source": "fn sum(n: i32) -> i32 { if n == 0 { return 0; } return n + sum(n - 1); }\nfn main() -> i32 { return sum(10); }\n",
+      "value": "55"
+    }
+  ]
+}

@@ -8,7 +8,10 @@ use std::{
     time::Instant,
 };
 
-const USAGE: &str = "oxid profile [--json NEW_FILE] EXECUTABLE [-- PROGRAM_ARGUMENTS...]";
+mod functions;
+
+const USAGE: &str =
+    "oxid profile [--functions] [--json NEW_FILE] EXECUTABLE [-- PROGRAM_ARGUMENTS...]";
 
 struct Sample {
     status: ExitStatus,
@@ -20,7 +23,7 @@ struct Sample {
 
 pub(crate) fn dispatch(args: &[OsString]) -> i32 {
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
-        println!("{USAGE}\nMeasure elapsed time, CPU time and peak resident memory for one native program.");
+        println!("{USAGE}\nMeasure elapsed time, CPU time and peak resident memory for one native program.\nOn Linux, --functions shows call counts and time for builds made with --instrument-functions.");
         return 0;
     }
     match run(args) {
@@ -33,10 +36,22 @@ pub(crate) fn dispatch(args: &[OsString]) -> i32 {
 }
 
 fn run(args: &[OsString]) -> Result<i32, String> {
-    let (report, rest) = match args {
-        [flag, path, rest @ ..] if flag == "--json" && !path.is_empty() => (Some(path), rest),
-        _ => (None, args),
-    };
+    let mut report = None;
+    let mut profile_functions = false;
+    let mut rest = args;
+    loop {
+        match rest {
+            [flag, path, more @ ..] if flag == "--json" && !path.is_empty() && report.is_none() => {
+                report = Some(path);
+                rest = more;
+            }
+            [flag, more @ ..] if flag == "--functions" && !profile_functions => {
+                profile_functions = true;
+                rest = more;
+            }
+            _ => break,
+        }
+    }
     let (executable, arguments) = match rest {
         [path] => (Path::new(path), &[][..]),
         [path, separator, rest @ ..] if separator == "--" => (Path::new(path), rest),
@@ -62,21 +77,30 @@ fn run(args: &[OsString]) -> Result<i32, String> {
     {
         return Err("a native Windows .exe is required".into());
     }
+    let mut command = Command::new(&program);
+    command.args(arguments);
+    let counters = functions::configure(&mut command, &program, profile_functions)?;
     let mut file = report
         .map(|path| {
             File::create_new(path)
                 .map_err(|error| format!("cannot create {}: {error}", Path::new(path).display()))
         })
         .transpose()?;
-    let mut command = Command::new(&program);
-    command.args(arguments);
     let start = Instant::now();
     let sample =
         measure(&mut command).map_err(|e| format!("cannot profile {}: {e}", program.display()))?;
     let elapsed_us = start.elapsed().as_micros();
     let code = sample.status.code();
+    let functions = match counters.map(functions::collect).transpose() {
+        Ok(result) => result,
+        Err(reason) if !sample.status.success() => {
+            let _ = writeln!(io::stderr().lock(), "oxid profile: {reason}");
+            None
+        }
+        Err(reason) => return Err(reason),
+    };
     let result = if let Some(out) = &mut file {
-        let report = serde_json::json!({
+        let mut report = serde_json::json!({
             "schema_version": 1,
             "kind": "native-profile",
             "elapsed_us": elapsed_us,
@@ -86,13 +110,16 @@ fn run(args: &[OsString]) -> Result<i32, String> {
             "exit_code": code,
             "signal": sample.signal,
         });
+        if let Some(rows) = functions {
+            report["functions"] = serde_json::Value::Array(rows);
+        }
         writeln!(out, "{report}")
     } else {
         writeln!(
             io::stderr().lock(),
             "Oxid profile ({})\nElapsed: {} us\nUser CPU: {} us\nSystem CPU: {} us\nPeak resident memory: {} bytes",
             sample.status, elapsed_us, sample.user_us, sample.system_us, sample.peak_bytes,
-        )
+        ).and_then(|()| functions.as_deref().map_or(Ok(()), functions::print))
     };
     result.map_err(|e| format!("cannot write the profile: {e}"))?;
     Ok(code.unwrap_or_else(|| 128 + sample.signal.unwrap_or(0)))

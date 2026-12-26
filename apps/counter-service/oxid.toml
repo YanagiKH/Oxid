@@ -1,0 +1,20 @@
+[project]
+name = "counter-service"
+version = "0.1.0"
+edition = "typed-preview"
+entry = "src/main.ox"
+
+[build]
+entry-mode = "process"
+profile = "release"
+reproducible = true
+
+[execution]
+policy = "hosted"
+
+[dependencies]
+file_io = "../../packages/file_io"
+json = "../../packages/json"
+
+[tests]
+requests = "src/requests_test.ox"

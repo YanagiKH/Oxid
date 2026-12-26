@@ -51,10 +51,11 @@ class ManifestApplications(unittest.TestCase):
                     "examples/projects/owned_enum_payload_acceptance/values",
                     "examples/projects/owned_enum_payload_acceptance/library", "examples/typed-unicode-range",
                     "packages/float_vector", "examples/typed-float-vector", "examples/typed-vectors", "packages/matrix", "examples/typed-matrix", "apps/cpu-training", "apps/minibatch-training", "apps/streaming-training", "apps/sequence-training",
-                    "apps/file-worker", "packages/owned_vec", "packages/file_io", "examples/owned-vector-results", "compiler/native",
-                    "packages/core_types", "examples/typed-option-result", "packages/int_map", "examples/typed-int-map",
+                    "apps/counter-service", "apps/retry", "apps/file-worker", "packages/owned_vec", "packages/file_io", "examples/owned-vector-results", "compiler/native",
+                    "packages/core_types", "examples/typed-option-result", "packages/boxed", "examples/typed-box", "packages/int_map", "examples/typed-int-map",
                     "packages/json", "examples/typed-json", "packages/logging", "examples/typed-logging",
-                    "packages/random", "examples/typed-random", "packages/utf8_stream", "examples/typed-utf8-stream")
+                    "packages/random", "examples/typed-random", "packages/text_map", "examples/typed-text-map",
+                    "packages/utf8_stream", "examples/typed-utf8-stream")
         selected = set(self.members)
         entries = [self.root / self.application]
         for project in projects:
@@ -184,8 +185,8 @@ class GenericOwnedVectorApplications(unittest.TestCase):
     def test_both_exact_projects_keep_their_own_members_and_real_dependency(self):
         self.assertEqual({name: members for name, members in verify_repo.TYPED_MANIFEST_PROJECTS.items()
                           if name in self.PROJECTS}, self.PROJECTS)
-        added_projects = {"apps/sequence-training", "compiler/native", "apps/file-worker", "packages/file_io", "packages/core_types", "examples/typed-option-result",
-                          "packages/int_map", "examples/typed-int-map", "packages/json", "examples/typed-json",
+        added_projects = {"apps/sequence-training", "compiler/native", "apps/counter-service", "apps/retry", "apps/file-worker", "packages/file_io", "packages/core_types", "examples/typed-option-result",
+                          "packages/boxed", "examples/typed-box", "packages/int_map", "examples/typed-int-map", "packages/text_map", "examples/typed-text-map", "packages/json", "examples/typed-json",
                           "packages/random", "examples/typed-random", "packages/utf8_stream", "examples/typed-utf8-stream",
                           "packages/logging", "examples/typed-logging"}
         self.assertEqual(len(verify_repo.TYPED_MANIFEST_PROJECTS.keys() - added_projects), 24)
@@ -205,7 +206,7 @@ class GenericOwnedVectorApplications(unittest.TestCase):
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/owned_vec"), 1)
         self.assertNotIn("examples/owned-vector-results", verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS)
         self.assertFalse(self.PROJECTS.keys() & set(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS))
-        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 15)
+        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 17)
         selected, roots = verify_repo.manifest_project_members(self.sources(), self.root)
         self.assertEqual(selected, set(self.sources()))
         self.assertEqual(roots, [self.root / project for project in self.PROJECTS])

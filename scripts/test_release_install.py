@@ -2,6 +2,7 @@
 import hashlib
 import io
 from pathlib import Path
+import re
 import stat
 import tarfile
 import tempfile
@@ -66,6 +67,28 @@ class CompilerIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs"):
             installer.check_installed_binary(binary, expected)
 
+    def test_localized_guides_have_the_same_programs_and_only_bundled_links(self):
+        bundled = {path.name for path in package_release.OFFLINE_FILES if path.parent == Path("docs")}
+        examples = []
+        for guide in package_release.GUIDES:
+            source = installer.ROOT / guide
+            original = source.read_bytes()
+            body = package_release.guide_bytes(source, "1.0.0-rc.12")
+            self.assertEqual(body, original.replace(b"# Oxid ", b"# Oxid 1.0.0-rc.12 ", 1))
+            text = body.decode("utf-8")
+            snippets = re.findall(r"```(oxid|sh)\r?\n(.*?)\r?\n```", text, re.DOTALL)
+            self.assertEqual([language for language, _ in snippets], ["oxid", "sh", "oxid", "sh"])
+            examples.append(snippets)
+            links = re.findall(r"\]\(([^)#]+)(?:#[^)]+)?\)", text)
+            self.assertEqual(set(links), bundled - {guide.name})
+        self.assertEqual(examples, [examples[0]] * 3)
+
+    def test_unrecognized_guide_heading_cannot_be_packaged(self):
+        path = self.root / "unknown.md"
+        path.write_bytes(b"# Another program\n")
+        with self.assertRaisesRegex(ValueError, "missing Oxid heading"):
+            package_release.guide_bytes(path, "1.0.0")
+
     def test_offline_material_matches_the_candidate_before_installation(self):
         compiler = self.root / "binary"
         compiler.write_bytes(b"candidate")
@@ -74,8 +97,15 @@ class CompilerIdentityTests(unittest.TestCase):
         guide = self.root / "modified"
         original = (installer.ROOT / "docs/OFFLINE.md").read_bytes()
         guide.write_bytes(b"!" + original[1:])
-        sources = [(installer.ROOT / path if path.parts[0] != ".oxid" else compiler, path.as_posix())
-                   for path in package_release.PACKAGE_FILES]
+        sources = []
+        for path in package_release.PACKAGE_FILES:
+            source = installer.ROOT / path if path.parts[0] != ".oxid" else compiler
+            if path in package_release.GUIDES:
+                data = package_release.guide_bytes(source, "1.0.0-rc.2")
+                self.assertTrue(data.startswith(b"# Oxid 1.0.0-rc.2 "))
+                source = self.root / path.name
+                source.write_bytes(data)
+            sources.append((source, path.as_posix()))
         for name, binary, writer in (("oxid.zip", "oxid.exe", package_release.write_zip),
                                      ("oxid.tar.gz", "oxid", package_release.write_tar_gz)):
             archive = self.root / name
@@ -86,6 +116,9 @@ class CompilerIdentityTests(unittest.TestCase):
                 installer.check_offline_files(archive, "1.0.0-rc.1")
             for case, members in (
                 ("missing runtime", [row for row in files if row[1] != "RUNTIME.json"]),
+                ("missing guide", [row for row in files if row[1] != "docs/START_ZH.md"]),
+                ("wrong edition", [(installer.ROOT / key if key == "docs/START_JP.md" else path, key)
+                                   for path, key in files]),
                 ("missing", [row for row in files if row[1] != "install.sh"]),
                 ("changed", [(guide if key == "docs/OFFLINE.md" else path, key) for path, key in files]),
                 ("extra", files + [(compiler, "other")]),

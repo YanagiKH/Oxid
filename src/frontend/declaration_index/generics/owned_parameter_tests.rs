@@ -118,7 +118,9 @@ fn borrowed_owned_parameter_unused_definitions_still_prove_affine_operations() {
         "fn bad<T>(v:&Vec<T>,x:T)->(){push_reserved(&mut *v,x);return;}",
         "fn bad<T>(v:&mut Vec<T>,x:T)->(){while true{push_reserved(&mut *v,x);}return;}",
         "fn bad<T>(v:&[T])->(){return;}",
-        "struct Packet<T>{value:T}fn bad<T>(v:&mut Vec<Packet<T>>)->(){return;}",
+        "struct Packet<T>{value:T}fn bad<T,U>(v:&mut Vec<Packet<T>>,x:Packet<U>)->(){push_reserved(&mut *v,x);return;}",
+        "struct Packet<T>{value:T}fn bad<T>(v:&mut Vec<Packet<T>>,x:Packet<T>)->(){push_reserved(&mut *v,x);push_reserved(&mut *v,x);return;}",
+        "enum Event<T>{Data(T)}fn bad<T>(v:&mut Vec<Event<T>>,x:Event<T>)->(){push_reserved(&mut *v,x);push_reserved(&mut *v,x);return;}",
         "fn bad<T>(v:&mut Vec<Vec<T>>)->(){return;}",
         "use alloc::vec::try_push;fn bad<T>(v:&mut Vec<T>,x:T)->(){try_push(&mut *v,x);return;}",
     ] {
@@ -138,6 +140,9 @@ fn function_owned_vector_parameters_and_results_remain_abstract_until_substituti
         "fn discard<T>(v:Vec<T>)->(){return;}",
         "fn empty<T>()->Vec<T>{return new::<T>();}",
         "fn unused<T>()->(){let values=new::<T>();return;}",
+        "struct Packet<T>{value:T}fn accept<T>(v:&mut Vec<Packet<T>>)->(){return;}",
+        "struct Packet<T>{value:T}struct Store<T>{items:Vec<Packet<T>>}fn empty<T>()->Vec<Packet<T>>{return new::<Packet<T>>();}",
+        "enum Event<T>{Data(T)}fn empty<T>()->Vec<Event<T>>{return new::<Event<T>>();}",
     ] {
         let fixture = Fixture::new(&format!(
             "{IMPORTS}{declaration}fn main()->i32{{return 0;}}"

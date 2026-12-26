@@ -288,6 +288,7 @@ impl Limits {
         if policy.hosted() {
             Self {
                 functions: super::super::native::MAX_HOSTED_FUNCTIONS,
+                function_slots: super::super::native::MAX_HOSTED_FUNCTION_LOCALS,
                 scalar_slots: super::super::native::MAX_HOSTED_LOCALS,
                 blocks: super::super::native::MAX_HOSTED_BLOCKS,
                 inventory_items: MAX_HOSTED_NATIVE_INVENTORY_ITEMS,
@@ -1296,6 +1297,10 @@ fn runtime_storage_bytes<W: PlanWitness>(
                 0
             } + if plan.has_environment_read() {
                 experimental::ENVIRONMENT_DELIVERY_BYTES
+            } else {
+                0
+            } + if plan.has_tcp() {
+                byte_buffer::tcp_control_bytes()
             } else {
                 0
             } + if plan.has_regular_file_open() {

@@ -1396,7 +1396,7 @@ fn preflight_hir(
     let shared_selectors = crate::frontend::builtin_catalog::termination::shared_selector_bytes();
     plan.fixed = add(plan.fixed, shared_selectors, at)?;
     plan.total = admit(plan.total, shared_selectors, MAX_HIR_BYTES, at)?;
-    if !index.builtin_set().experimental().is_empty() {
+    if index.builtin_set().has_extensions() {
         let extra = crate::frontend::builtin_catalog::experimental::compiler_carrier_bytes();
         plan.fixed = add(plan.fixed, extra, at)?;
         plan.total = admit(plan.total, extra, MAX_HIR_BYTES, at)?;
@@ -1579,7 +1579,9 @@ fn count_statement(
         }
         ast::StmtKind::ForRange { start, end, .. } => {
             increment(&mut c.bindings, 1, at)?;
-            count_expression(ast, *start, at, work, c)?;
+            if let Some(first) = start {
+                count_expression(ast, *first, at, work, c)?;
+            }
             count_expression(ast, *end, at, work, c)?;
         }
         ast::StmtKind::DestructureRecord { fields, init, .. } => {
@@ -2087,16 +2089,17 @@ mod process_suffix_tests {
                 );
             }
         }
-        assert_eq!(experimental::Function::ALL.len(), 26);
+        assert_eq!(experimental::Function::ALL.len(), 47);
+        let outside = experimental::Function::ALL.len() + 1;
         assert!(
             HirPlan::calculate_with_vectors(
                 HirCounts {
                     functions: 1,
-                    signatures: 28,
+                    signatures: 1 + outside,
                     ..Default::default()
                 },
                 at,
-                27,
+                outside,
                 0
             )
             .is_err(),

@@ -1,3 +1,6 @@
+#if defined(OXID_CHILD_RUNTIME) && defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #if (defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION) || defined(OXID_RANDOM_U32)) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif

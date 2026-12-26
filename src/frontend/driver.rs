@@ -714,7 +714,9 @@ impl PreparedPackageProject<'_> {
         logical_root: &Path,
     ) -> Result<String, Box<Diagnostic>> {
         super::windows_native::preflight_checked(self.project(), checked, process, Some(settings))?;
-        if process && (settings.reproducible() || settings.debug_info()) {
+        if process
+            && (settings.reproducible() || settings.debug_info() || settings.instrument_functions())
+        {
             checked.process_preflight()?;
         }
         let names = if settings.reproducible() {
@@ -722,7 +724,7 @@ impl PreparedPackageProject<'_> {
         } else {
             None
         };
-        if settings.debug_info() {
+        if settings.debug_info() || settings.instrument_functions() {
             let marked = if settings.optimized() {
                 checked.native_optimized_module_with_execution(
                     process,
@@ -737,6 +739,14 @@ impl PreparedPackageProject<'_> {
                     names.as_ref(),
                 )?
             };
+            let marked = if settings.instrument_functions() {
+                super::native_debug::instrument(&marked, self.project(), names.as_ref())?
+            } else {
+                marked
+            };
+            if !settings.debug_info() {
+                return Ok(marked);
+            }
             return super::native_debug::add(
                 &marked,
                 self.project(),
@@ -766,7 +776,11 @@ impl PreparedPackageProject<'_> {
         settings: &NativeBuildSettings,
         logical_root: &Path,
     ) -> i32 {
-        if !settings.reproducible() && !settings.execution().hosted() && !settings.debug_info() {
+        if !settings.reproducible()
+            && !settings.execution().hosted()
+            && !settings.debug_info()
+            && !settings.instrument_functions()
+        {
             return self.workspace_preflight(json, process, true, false);
         }
         let admitted = self.checked().and_then(|checked| {
@@ -1942,6 +1956,29 @@ fn process_file_with_lexical(
         return process_compile_loaded(&project, json, output, executable);
     }
     process_loaded(&project, json, operation, output, executable)
+}
+
+/// Validate a generated, self-contained scalar module before exposing it to the caller.
+pub(crate) fn check_generated_module(text: &str) -> Result<(), String> {
+    use super::project::editor_sources::SourceOverlay;
+    // The source comes entirely from the in-memory overlay. Disallow loading
+    // children even if a future emitter accidentally introduces a module.
+    let entry = if cfg!(windows) {
+        r"C:\generated.ox"
+    } else {
+        "/generated.ox"
+    };
+    let files = [(Path::new(entry), text)];
+    let overlay = SourceOverlay::new(&files)?;
+    let limits = ProjectLimits {
+        modules: 1,
+        ..Default::default()
+    };
+    let project = ProjectSources::load_typed_editor(entry, limits, &overlay)
+        .map_err(|error| preparation_message(&error.sources, &error.diagnostics))?;
+    check_loaded_project(&project)
+        .map(|_| ())
+        .map_err(|errors| preparation_message(project.sources(), &errors))
 }
 
 fn check_loaded_project(

@@ -3237,16 +3237,21 @@ fn help() {
     println!("  oxid build --profile dev          Build without optimization");
     println!("  oxid build --profile release      Build with optimization");
     println!("  oxid build --reproducible         Use relative runtime error locations");
+    #[cfg(target_os = "linux")]
+    println!("  oxid build --instrument-functions  Enable per-function timings in a Linux build");
     println!("  oxid build --debug-info           Include source line information for debuggers");
     println!("  oxid build --incremental          Reuse matching native objects");
     println!("  oxid fmt <file.ox>                Print formatted source");
     println!("  oxid fmt --check [--workspace]   Check project formatting");
     println!("  oxid fmt --write [--workspace]   Format project source files");
+    #[cfg(target_os = "linux")]
+    println!("  oxid profile --functions FILE      Show calls and time by function");
     println!("  oxid profile EXECUTABLE         Measure runtime, CPU time and peak resident memory");
     println!("  oxid build --timings            Show build times by stage");
     println!("  oxid lsp --stdio                 Start editor diagnostics and formatting");
     println!("  oxid doctor --native              Check native build tools");
     println!("  oxid migrate rust [path]          Inspect a Cargo project before porting it");
+    println!("  oxid migrate rust --emit-oxid file.rs  Convert standalone i32 and bool functions");
     println!("  oxid check --workspace            Check all workspace members");
     println!("  oxid run --package <name-or-path>  Run one workspace member");
     println!("  oxid lock                        Record dependency inputs");
@@ -3262,13 +3267,18 @@ fn help() {
     println!("  oxid vendor --frozen --output NEW_DIRECTORY  Copy a project for offline use (Linux)");
     println!("  oxid registry init NEW_DIRECTORY          Create a private file registry on Linux or macOS");
     println!("  oxid registry search SOURCE [PREFIX] [--token-env NAME]");
+    println!("  oxid registry fetch HTTPS_BASE PACKAGE VERSION --sha256 HEX [--token-env NAME]");
     println!("  oxid registry mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX");
+    println!("  oxid registry repair-cache HTTPS_BASE PACKAGE VERSION [--token-env NAME]");
+    println!("  oxid registry repair-cache HTTPS_BASE --all [--token-env NAME]");
     println!("  oxid registry repair-cache FILE_URI PACKAGE VERSION [--from HTTPS_BASE [--token-env NAME]]");
     println!("  oxid registry repair-cache FILE_URI --all [--from HTTPS_BASE [--token-env NAME]]");
     println!("  oxid registry catalog FILE_URI            Export a catalog for HTTPS search");
     println!("  oxid registry yank FILE_URI NAME VERSION Stop selecting a version for new ranges");
     println!("  oxid registry unyank FILE_URI NAME VERSION Restore a version for new ranges");
     println!("  oxid publish --registry file:///DIRECTORY [--package MEMBER]");
+    println!("  oxid publish --registry HTTPS_BASE --token-env NAME [--package MEMBER]");
+    println!("  oxid registry import FILE_URI PACKAGE VERSION ARCHIVE --sha256 HEX");
     println!();
     println!("More project tools:");
     println!("  oxid init <name>");

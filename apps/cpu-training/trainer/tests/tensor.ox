@@ -1,3 +1,4 @@
+use crate::tensor::view::Layout;
 use crate::tensor::TensorResult;
 use crate::tensor::Tensor;
 use crate::tensor::Error;
@@ -63,7 +64,7 @@ fn empty_shapes() -> bool {
     }
 }
 
-fn layout(tensor: Tensor, numbers: &[f64]) -> i32 {
+fn matrix_layout(tensor: Tensor, numbers: &[f64]) -> i32 {
     let mut matrix = tensor;
     let reshaped = crate::tensor::reshape(&mut matrix, 3, 2);
     match reshaped { TensorResult::Ok(done) => {}, TensorResult::Err(error) => { return 31; } }
@@ -90,7 +91,7 @@ fn layout(tensor: Tensor, numbers: &[f64]) -> i32 {
 fn matrix_layouts() -> i32 {
     let numbers = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
     let made = crate::tensor::from_slice(2, 3, &numbers);
-    match made { TensorResult::Ok(tensor) => { return layout(tensor, &numbers); }, TensorResult::Err(error) => { return 43; } }
+    match made { TensorResult::Ok(tensor) => { return matrix_layout(tensor, &numbers); }, TensorResult::Err(error) => { return 43; } }
 }
 
 fn repeats(matrix: &Tensor, rows: i32, columns: i32, expected: &[f64]) -> bool {
@@ -727,7 +728,275 @@ fn dense_layers() -> i32 {
     }
 }
 
+fn value_is(result: TensorResult<f64>, expected: f64) -> bool {
+    match result {
+        TensorResult::Ok(value) => { return value.to_bits() == expected.to_bits(); },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn axis_is(result: TensorResult<i32>, expected: i32) -> bool {
+    match result {
+        TensorResult::Ok(value) => { return value == expected; },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn bad_layout(result: TensorResult<Layout>) -> bool {
+    match result {
+        TensorResult::Ok(value) => { return false; },
+        TensorResult::Err(error) => { return true; },
+    }
+}
+
+fn bad_coordinate(result: TensorResult<f64>) -> bool {
+    match result {
+        TensorResult::Ok(value) => { return false; },
+        TensorResult::Err(error) => { return true; },
+    }
+}
+
+fn expanded_view(source: &Tensor, layout: &Layout) -> i32 {
+    let shape = [2, 3, 2, 2];
+    let made = crate::tensor::view::broadcast(&*layout, &shape);
+    match made {
+        TensorResult::Err(error) => { return 214; },
+        TensorResult::Ok(full) => {
+            if crate::tensor::view::rank(&full) != 4 || crate::tensor::view::count(&full) != 24 { return 215; }
+            if !axis_is(crate::tensor::view::stride(&full, 0), 0) { return 216; }
+            if !axis_is(crate::tensor::view::stride(&full, 1), 0) { return 217; }
+            if !value_is(crate::tensor::view::sum(&full, &*source), 102.0) { return 218; }
+            let expected = [5.0, 2.0, 9.0, 1.0];
+            for index in 0..24 {
+                if !value_is(crate::tensor::view::read_flat(&full, &*source, index), expected[index % 4]) { return 219; }
+            }
+            if !bad_coordinate(crate::tensor::view::read_flat(&full, &*source, 24)) { return 220; }
+            let other = crate::tensor::empty();
+            if !bad_coordinate(crate::tensor::view::read_flat(&full, &other, 0)) { return 221; }
+            let wrong = [3, 2, 3];
+            if !bad_layout(crate::tensor::view::broadcast(&*layout, &wrong)) { return 222; }
+            return 0;
+        },
+    }
+}
+
+fn transformed_view(input: Tensor, initial: Layout) -> i32 {
+    let mut source = input;
+    let mut layout = initial;
+    let ok = crate::tensor::view::swap_axes(&mut layout, 1, 2);
+    if rejected_shape(ok) { return 200; }
+    if rejected_shape(crate::tensor::view::reverse(&mut layout, 1)) { return 201; }
+    if rejected_shape(crate::tensor::view::narrow(&mut layout, 1, 1, 3)) { return 202; }
+    if !axis_is(crate::tensor::view::extent(&layout, 1), 2) { return 203; }
+    if !axis_is(crate::tensor::view::stride(&layout, 1), -1) { return 204; }
+    let coordinates = [0, 1, 1];
+    if !value_is(crate::tensor::view::read(&layout, &source, &coordinates), 4.0) { return 205; }
+    let copied = crate::tensor::view::materialize(&layout, &source, 2, 2);
+    match copied {
+        TensorResult::Ok(matrix) => {
+            if rejected_shape(crate::tensor::set(&mut source, 1, 0, 9.0)) { return 206; }
+            if !value_is(crate::tensor::view::read(&layout, &source, &coordinates), 9.0) { return 207; }
+            let old = [2.0, 5.0, 1.0, 4.0];
+            if !same_values(&matrix, &old) { return 208; }
+        },
+        TensorResult::Err(error) => { return 209; },
+    }
+    if !rejected_shape(crate::tensor::view::narrow(&mut layout, 2, 0, 3)) { return 210; }
+    if !rejected_shape(crate::tensor::view::swap_axes(&mut layout, -1, 1)) { return 211; }
+    if !rejected_shape(crate::tensor::view::reverse(&mut layout, 3)) { return 212; }
+    if rejected_shape(crate::tensor::view::reverse(&mut layout, 2)) { return 213; }
+    return expanded_view(&source, &layout);
+}
+
+fn strided_views(source: &Tensor) -> i32 {
+    let shape = [2, 2, 2];
+    let steps = [-3, 0, 2];
+    let made = crate::tensor::view::strided(&*source, &shape, &steps, 3);
+    match made {
+        TensorResult::Err(error) => { return 223; },
+        TensorResult::Ok(layout) => {
+            let expected = [4.0, 6.0, 4.0, 6.0, 1.0, 3.0, 1.0, 3.0];
+            for index in 0..8 {
+                if !value_is(crate::tensor::view::read_flat(&layout, &*source, index), expected[index]) { return 224; }
+            }
+            let outside = [0, 2, 0];
+            if !bad_coordinate(crate::tensor::view::read(&layout, &*source, &outside)) { return 225; }
+            if !bad_coordinate(crate::tensor::view::read(&layout, &*source, &outside[0..2])) { return 226; }
+        },
+    }
+    if !bad_layout(crate::tensor::view::strided(&*source, &shape, &steps, 2)) { return 227; }
+    if !bad_layout(crate::tensor::view::strided(&*source, &shape, &steps, 4)) { return 228; }
+    if !bad_layout(crate::tensor::view::strided(&*source, &shape, &steps[0..2], 0)) { return 229; }
+    if !bad_layout(crate::tensor::view::contiguous(&*source, &shape)) { return 230; }
+    let huge = [2147483647, 2147483647, 0];
+    if !bad_layout(crate::tensor::view::strided(&*source, &huge[0..2], &steps[0..2], 0)) { return 231; }
+    let empty = crate::tensor::view::strided(&*source, &huge, &huge, 6);
+    match empty {
+        TensorResult::Err(error) => { return 232; },
+        TensorResult::Ok(layout) => {
+            if !value_is(crate::tensor::view::sum(&layout, &*source), 0.0) { return 233; }
+            if !bad_coordinate(crate::tensor::view::read_flat(&layout, &*source, 0)) { return 234; }
+        },
+    }
+    let scalar = crate::tensor::view::strided(&*source, &shape[0..0], &steps[0..0], 5);
+    match scalar {
+        TensorResult::Err(error) => { return 235; },
+        TensorResult::Ok(layout) => {
+            if crate::tensor::view::rank(&layout) != 0 || crate::tensor::view::count(&layout) != 1 { return 236; }
+            if !value_is(crate::tensor::view::read(&layout, &*source, &shape[0..0]), 6.0) { return 237; }
+        },
+    }
+    return 0;
+}
+
+fn view_product(source: &Tensor, matrix: &Layout, transpose: Layout) -> i32 {
+    let mut left = transpose;
+    if rejected_shape(crate::tensor::view::swap_axes(&mut left, 0, 1)) { return 240; }
+    let product = crate::tensor::view::matmul(&left, &*source, &*matrix, &*source);
+    match product {
+        TensorResult::Err(error) => { return 241; },
+        TensorResult::Ok(output) => {
+            let expected = [17.0, 22.0, 27.0, 22.0, 29.0, 36.0, 27.0, 36.0, 45.0];
+            if !same_values(&output, &expected) { return 242; }
+        },
+    }
+    if rejected_shape(crate::tensor::view::reverse(&mut left, 1)) { return 243; }
+    let reversed = crate::tensor::view::matmul(&left, &*source, &*matrix, &*source);
+    match reversed {
+        TensorResult::Err(error) => { return 244; },
+        TensorResult::Ok(output) => {
+            let expected = [8.0, 13.0, 18.0, 13.0, 20.0, 27.0, 18.0, 27.0, 36.0];
+            if !same_values(&output, &expected) { return 245; }
+        },
+    }
+    let invalid = crate::tensor::view::matmul(&left, &*source, &left, &*source);
+    match invalid {
+        TensorResult::Err(error) => { if !expected_error(error, false) { return 246; } },
+        TensorResult::Ok(value) => { return 247; },
+    }
+    return 0;
+}
+
+fn view_products(source: &Tensor) -> i32 {
+    let shape = [2, 3];
+    let first = crate::tensor::view::contiguous(&*source, &shape);
+    match first {
+        TensorResult::Ok(matrix) => {
+            let second = crate::tensor::view::contiguous(&*source, &shape);
+            match second {
+                TensorResult::Ok(other) => { return view_product(&*source, &matrix, other); },
+                TensorResult::Err(error) => { return 248; },
+            }
+        },
+        TensorResult::Err(error) => { return 249; },
+    }
+}
+
+fn seeded_gather(tape: &mut Graph, input: &Variable, selected: &Variable, seed: &Tensor) -> bool {
+    let output = crate::tensor::graph::values(&*tape, &*selected);
+    match output {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(matrix) => {
+            let expected = [4.0, 6.0, 4.0, 6.0, 1.0, 3.0, 1.0, 3.0];
+            if !same_values(&matrix, &expected) { return false; }
+        },
+    }
+    let squared = crate::tensor::graph::multiply(&mut *tape, &*selected, &*selected);
+    match squared {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(root) => {
+            for iteration in 0..2 {
+                let done = backward_with(&mut *tape, &root, &*seed);
+                if rejected_shape(done) { return false; }
+                let expected = [24.0, 0.0, 84.0, 32.0, 0.0, 72.0];
+                if !matches_gradient(&*tape, &*input, &expected) { return false; }
+            }
+        },
+    }
+    if rejected_shape(backward_with(&mut *tape, &*selected, &*seed)) { return false; }
+    let direct = [12.0, 0.0, 14.0, 4.0, 0.0, 6.0];
+    return matches_gradient(&*tape, &*input, &direct);
+}
+
+fn gather_once(tape: &mut Graph, input: &Variable, source: &Tensor, rows: i32) -> TensorResult<Variable> {
+    let shape = [2, 2, 2];
+    let steps = [-3, 0, 2];
+    let mapped = crate::tensor::view::strided(&*source, &shape, &steps, 3);
+    match mapped {
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+        TensorResult::Ok(layout) => {
+            return crate::tensor::graph::gather(&mut *tape, &*input, layout, rows, 4);
+        },
+    }
+}
+
+fn gather_checks(tape: &mut Graph, input: &Variable, source: &Tensor) -> bool {
+    let invalid = gather_once(&mut *tape, &*input, &*source, 3);
+    match invalid {
+        TensorResult::Ok(node) => { return false; },
+        TensorResult::Err(error) => { if !expected_error(error, false) { return false; } },
+    }
+    let mut foreign = crate::tensor::graph::create();
+    let rejected = gather_once(&mut foreign, &*input, &*source, 2);
+    match rejected {
+        TensorResult::Ok(node) => { return false; },
+        TensorResult::Err(error) => {},
+    }
+    if crate::tensor::graph::count(&foreign) != 0 || crate::tensor::graph::count(&*tape) != 1 { return false; }
+    // Grow the layout table and leave the earlier views disconnected.
+    for iteration in 0..3 {
+        let unused = gather_once(&mut *tape, &*input, &*source, 2);
+        match unused {
+            TensorResult::Ok(node) => {},
+            TensorResult::Err(error) => { return false; },
+        }
+    }
+    let selected = gather_once(&mut *tape, &*input, &*source, 2);
+    match selected {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(variable) => {
+            let weights = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+            let made = crate::tensor::from_slice(2, 4, &weights);
+            match made {
+                TensorResult::Err(error) => { return false; },
+                TensorResult::Ok(seed) => { return seeded_gather(&mut *tape, &*input, &variable, &seed); },
+            }
+        },
+    }
+}
+
+fn gather_gradient(source: &Tensor) -> bool {
+    let mut tape = crate::tensor::graph::create();
+    let added = crate::tensor::graph::input(&mut tape, &*source);
+    match added {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(variable) => { return gather_checks(&mut tape, &variable, &*source); },
+    }
+}
+
+fn tensor_views() -> i32 {
+    let numbers = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let made = crate::tensor::from_slice(2, 3, &numbers);
+    match made {
+        TensorResult::Err(error) => { return 238; },
+        TensorResult::Ok(source) => {
+            if !gather_gradient(&source) { return 250; }
+            let products = view_products(&source);
+            if products != 0 { return products; }
+            let checked = strided_views(&source);
+            if checked != 0 { return checked; }
+            let shape = [1, 2, 3];
+            let view = crate::tensor::view::contiguous(&source, &shape);
+            match view {
+                TensorResult::Err(error) => { return 239; },
+                TensorResult::Ok(layout) => { return transformed_view(source, layout); },
+            }
+        },
+    }
+}
+
 fn main() -> i32 {
+    let views = tensor_views(); if views != 0 { return views; }
     let layers = dense_layers(); if layers != 0 { return layers; }
     let strided = strided_inputs(); if strided != 0 { return strided; }
     let first = matrices(); if first != 0 { return first; }

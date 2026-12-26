@@ -71,7 +71,7 @@ static uint8_t *owned_vector_data(oxid_allocation *node) {
 static uint64_t owned_vector_extent(const oxid_allocation *node) {
     if (node->capacity == OXID_OWNED_VECTOR_NODE) return oxid_owned_vector_node_charge(node);
     if (node->capacity == OXID_VECTOR_NODE) return oxid_vector_node_charge(node);
-    return OXID_BYTEBUF_HEADER + (node->capacity == UINT32_MAX ? 0 : (uint64_t)node->capacity);
+    return OXID_BYTEBUF_HEADER + oxid_payload_size(node->capacity);
 }
 static int owned_vector_disjoint(oxid_byte_heap *heap,
     const owned_vector_range *ranges, size_t count) {

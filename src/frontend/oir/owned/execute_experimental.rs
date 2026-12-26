@@ -14,6 +14,7 @@ pub(super) use delivery::argument_control_bytes as argument_delivery_control_byt
 pub(super) use delivery::control_bytes as binary_delivery_control_bytes;
 pub(super) use file_delivery::control_bytes as file_delivery_control_bytes;
 pub(super) use file_delivery::seek_control_bytes as file_seek_control_bytes;
+pub(super) use file_delivery::wait_control_bytes as file_wait_control_bytes;
 pub(super) use process_delivery::control_bytes as process_delivery_control_bytes;
 
 pub(super) enum ByteRegion {
