@@ -90,6 +90,25 @@ the counter.
   the newest intact record of the last two. If both records are unreadable,
   restore a backup before restarting. An empty file starts a new counter.
 
+## Inspect activity
+
+```sh
+curl http://127.0.0.1:7878/metrics
+```
+
+Each process reports its own JSON counters. They reset on restart.
+Reading this endpoint leaves the stored counter unchanged.
+
+| Field | What it counts |
+|---|---|
+| `reads` | Successful reads of `/counter` |
+| `updates` | Changes saved before sending the response |
+| `conflicts` | Updates refused because the expected value was stale |
+| `busy` | Requests refused because SQLite was busy or locked |
+| `timeouts` | Connections closed at the five-second deadline |
+| `active` | Connections in use, including this request |
+| `peak` | Most connections in use at the same time |
+
 ## Measure local HTTPS updates
 
 With the Linux release binary built, run the following command from this
@@ -102,5 +121,6 @@ python3 ../../scripts/load_counter_service.py .oxid/bin/counter-service \
 ```
 
 Pass `--sqlite` to measure the SQLite store. Each successful request adds one. The report records request latency,
-conflicts and successful updates. The test restarts the server and checks
+conflicts and successful updates. It compares the responses with the server's
+metrics. The test restarts the server and checks
 that the saved value equals the number of successful updates.
