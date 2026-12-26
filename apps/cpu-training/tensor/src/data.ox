@@ -200,10 +200,14 @@ fn unpack_rows(bytes: &[u8], features: i32, targets: i32, count: i32, inputs: &m
     for row in 0..count {
         let base = row * (features + targets);
         for column in 0..features {
-            inputs[row * features + column] = crate::codec::load(&*bytes, base + column);
+            let start = (base + column) * 8;
+            let bits = crate::codec::first_word(&*bytes[start..start + 8]);
+            inputs[row * features + column] = f64::from_bits(bits);
         }
         for column in 0..targets {
-            outputs[row * targets + column] = crate::codec::load(&*bytes, base + features + column);
+            let start = (base + features + column) * 8;
+            let bits = crate::codec::first_word(&*bytes[start..start + 8]);
+            outputs[row * targets + column] = f64::from_bits(bits);
         }
     }
     return;

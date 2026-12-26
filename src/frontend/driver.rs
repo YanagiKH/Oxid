@@ -5,7 +5,9 @@ use super::{
     diagnostic::{json_string, Diagnostic},
     oir,
     options::{self, EntryPolicy, Operation, Route},
-    project::{budget::Allocator, ProjectLimits, ProjectSources, SyntaxFlavor},
+    project::{
+        budget::Allocator, incremental::ModuleCache, ProjectLimits, ProjectSources, SyntaxFlavor,
+    },
     source::SourceMap,
 };
 use sha2::{Digest, Sha256};
@@ -185,11 +187,58 @@ fn prepare_package_with_limits<'a>(
     prepare_package_with_editor(packages, entry_override, limits, None)
 }
 
+/// A session owns at most one previous set of parsed files. No package
+/// capabilities, dependency fingerprints or semantic results survive a build.
+#[derive(Default)]
+pub(crate) struct BuildSession {
+    cache: ModuleCache,
+}
+impl BuildSession {
+    pub(crate) fn begin(&mut self) {
+        self.cache.begin();
+    }
+
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        self.cache.counts()
+    }
+
+    pub(crate) fn prepare<'a>(
+        &mut self,
+        packages: &'a [PackageSpec],
+    ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
+        prepare_package_with_cache(
+            packages,
+            None,
+            ProjectLimits::default(),
+            None,
+            Some(&mut self.cache),
+        )
+    }
+
+    pub(crate) fn retain(&mut self, prepared: PreparedPackageProject<'_>) {
+        let project = match prepared.sources {
+            PreparedSources::Single(project) => project,
+            PreparedSources::Packages(packages) => packages.project,
+        };
+        self.cache.retain(project);
+    }
+}
+
 fn prepare_package_with_editor<'a>(
     packages: &'a [PackageSpec],
     entry_override: Option<&Path>,
     limits: ProjectLimits,
     overlay: Option<&super::project::editor_sources::SourceOverlay<'_>>,
+) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
+    prepare_package_with_cache(packages, entry_override, limits, overlay, None)
+}
+
+fn prepare_package_with_cache<'a>(
+    packages: &'a [PackageSpec],
+    entry_override: Option<&Path>,
+    limits: ProjectLimits,
+    overlay: Option<&super::project::editor_sources::SourceOverlay<'_>>,
+    cache: Option<&mut ModuleCache>,
 ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
     packages::validate_graph(packages, entry_override).map_err(|error| {
         PackagePreparationError {
@@ -203,24 +252,29 @@ fn prepare_package_with_editor<'a>(
             .to_str()
             .expect("validated UTF-8 entry");
         #[cfg(not(windows))]
-        let project = if let Some(overlay) = overlay {
+        let project = if let Some(cache) = cache {
+            ProjectSources::load_typed_incremental(entry, limits, cache)?
+        } else if let Some(overlay) = overlay {
             ProjectSources::load_typed_editor(entry, limits, overlay)?
         } else {
             ProjectSources::load_typed(entry, limits)?
         };
         #[cfg(windows)]
-        let project = ProjectSources::load_local_package_entry(
+        let project = ProjectSources::load_local_package_cached(
             &packages[0],
             Path::new(entry),
             limits,
             overlay,
+            cache,
         )?;
         return Ok(PreparedPackageProject {
             sources: PreparedSources::Single(project),
             dependencies: Vec::new(),
         });
     }
-    let sources = if overlay.is_some() {
+    let sources = if let Some(cache) = cache {
+        PackageSources::load_syntax_cached(packages, entry_override, limits, None, Some(cache))?
+    } else if overlay.is_some() {
         PackageSources::load_with_editor(packages, entry_override, limits, overlay)?
     } else {
         PackageSources::load(packages, entry_override, limits)?
@@ -714,7 +768,9 @@ impl PreparedPackageProject<'_> {
         logical_root: &Path,
     ) -> Result<String, Box<Diagnostic>> {
         super::windows_native::preflight_checked(self.project(), checked, process, Some(settings))?;
-        if process && (settings.reproducible() || settings.debug_info()) {
+        if process
+            && (settings.reproducible() || settings.debug_info() || settings.instrument_functions())
+        {
             checked.process_preflight()?;
         }
         let names = if settings.reproducible() {
@@ -722,7 +778,7 @@ impl PreparedPackageProject<'_> {
         } else {
             None
         };
-        if settings.debug_info() {
+        if settings.debug_info() || settings.instrument_functions() {
             let marked = if settings.optimized() {
                 checked.native_optimized_module_with_execution(
                     process,
@@ -737,6 +793,14 @@ impl PreparedPackageProject<'_> {
                     names.as_ref(),
                 )?
             };
+            let marked = if settings.instrument_functions() {
+                super::native_debug::instrument(&marked, self.project(), names.as_ref())?
+            } else {
+                marked
+            };
+            if !settings.debug_info() {
+                return Ok(marked);
+            }
             return super::native_debug::add(
                 &marked,
                 self.project(),
@@ -766,7 +830,11 @@ impl PreparedPackageProject<'_> {
         settings: &NativeBuildSettings,
         logical_root: &Path,
     ) -> i32 {
-        if !settings.reproducible() && !settings.execution().hosted() && !settings.debug_info() {
+        if !settings.reproducible()
+            && !settings.execution().hosted()
+            && !settings.debug_info()
+            && !settings.instrument_functions()
+        {
             return self.workspace_preflight(json, process, true, false);
         }
         let admitted = self.checked().and_then(|checked| {
@@ -1224,6 +1292,29 @@ impl PreparedPackageProject<'_> {
         else {
             return self.execute_with_execution(command, json, process, settings.execution());
         };
+        let build = self.compile_native(
+            output,
+            managed,
+            incremental,
+            process,
+            settings,
+            logical_root,
+        );
+        self.report_build(build, json)
+    }
+
+    /// Workers return diagnostics with their owning project. Only the calling
+    /// thread writes cache events, diagnostics and summaries.
+    pub(crate) fn compile_native(
+        &self,
+        output: &str,
+        managed: bool,
+        incremental: bool,
+        process: bool,
+        settings: &NativeBuildSettings,
+        logical_root: &Path,
+    ) -> NativeBuildResult {
+        let mut cache = None;
         let result = (|| {
             let checked = self.checked()?;
             let module = self
@@ -1231,17 +1322,29 @@ impl PreparedPackageProject<'_> {
                 .map_err(|error| vec![*error])?;
             if managed && incremental {
                 super::native::compile_managed_incremental_with_settings(&module, output, settings)
-                    .map(|outcome| report_cache(outcome, json))
+                    .map(|outcome| cache = Some(outcome))
             } else if managed {
                 super::native::compile_managed_with_settings(&module, output, settings)
             } else {
                 super::native::compile_with_settings(&module, output, settings)
             }
             .map_err(|error| vec![*error])?;
-            Ok(Summary::Compile(Some(output.to_owned())))
+            Ok(output.to_owned())
         })();
-        match result {
-            Ok(summary) => report(self.project().sources(), Vec::new(), json, summary),
+        NativeBuildResult { cache, result }
+    }
+
+    pub(crate) fn report_build(&self, build: NativeBuildResult, json: bool) -> i32 {
+        if let Some(outcome) = build.cache {
+            report_cache(outcome, json);
+        }
+        match build.result {
+            Ok(output) => report(
+                self.project().sources(),
+                Vec::new(),
+                json,
+                Summary::Compile(Some(output)),
+            ),
             Err(errors) => report(
                 self.project().sources(),
                 errors,
@@ -1726,6 +1829,11 @@ fn process_producer(request: &options::ProducerOptions) -> i32 {
     }
 }
 
+pub(crate) struct NativeBuildResult {
+    cache: Option<super::native_cache::Outcome>,
+    result: Result<String, Vec<Diagnostic>>,
+}
+
 enum Summary {
     Check(Option<usize>),
     Run(Option<oir::RuntimeValue>),
@@ -1942,6 +2050,29 @@ fn process_file_with_lexical(
         return process_compile_loaded(&project, json, output, executable);
     }
     process_loaded(&project, json, operation, output, executable)
+}
+
+/// Validate a generated, self-contained scalar module before exposing it to the caller.
+pub(crate) fn check_generated_module(text: &str) -> Result<(), String> {
+    use super::project::editor_sources::SourceOverlay;
+    // The source comes entirely from the in-memory overlay. Disallow loading
+    // children even if a future emitter accidentally introduces a module.
+    let entry = if cfg!(windows) {
+        r"C:\generated.ox"
+    } else {
+        "/generated.ox"
+    };
+    let files = [(Path::new(entry), text)];
+    let overlay = SourceOverlay::new(&files)?;
+    let limits = ProjectLimits {
+        modules: 1,
+        ..Default::default()
+    };
+    let project = ProjectSources::load_typed_editor(entry, limits, &overlay)
+        .map_err(|error| preparation_message(&error.sources, &error.diagnostics))?;
+    check_loaded_project(&project)
+        .map(|_| ())
+        .map_err(|errors| preparation_message(project.sources(), &errors))
 }
 
 fn check_loaded_project(

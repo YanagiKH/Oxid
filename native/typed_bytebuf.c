@@ -1,5 +1,6 @@
 /* Private generated-program adapter. One process entry owns one execution.
  * Included only when a sealed native module declares resource operations. */
+#define OXID_FILE_RUNTIME
 #include "experimental_bytebuf.c"
 #include "experimental_vector.h"
 

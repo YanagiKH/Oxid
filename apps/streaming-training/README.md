@@ -69,6 +69,39 @@ Each epoch reads selected rows in file order. Pass a seed to shuffle them for tr
 
 The seed is an integer from 0 to 4,294,967,295. The trainer reads up to eight batches at a time and shuffles rows within that group. Memory use depends on the batch size and row width. Use the same seed, dataset and batch size to repeat the row order. If you pass a starting row, put it before `--shuffle`.
 
+## Read ahead during training
+
+Add `--prefetch` to overlap reading a regular file with processing a batch.
+
+```sh
+.oxid/bin/streaming-training training.oxds 30 4 --shuffle 42 --prefetch
+```
+
+Put the flag after the starting row and shuffle options, before `--target-loss`,
+`--checkpoint` or `--resume`. The trainer keeps two 16 KiB buffers and reads
+in order. You can switch this option on or off when resuming a checkpoint.
+For a late starting row, the default reader can be faster because it seeks
+directly to that row. The background reader reads and discards the prefix.
+
+## Train from two files
+
+Use `--interleave` when you store even-numbered rows in one file and
+odd-numbered rows in another. Each file needs its own dataset header and
+a positive row count. Both files must have the same input and target widths.
+The first file can contain one extra row.
+
+```sh
+.oxid/bin/streaming-training even.oxds 30 4 --shuffle 42 --interleave odd.oxds --checkpoint run
+.oxid/bin/streaming-training --evaluate run even.oxds 4 --interleave odd.oxds
+```
+
+Two background readers each read a regular file. The trainer takes one row
+from each in turn, beginning with the first file. The start row, batch size
+and shuffle apply to the combined sequence. The two readers use 64 KiB of
+data buffers in total, plus their stacks and control data. Use either
+`--interleave FILE` or `--prefetch`. To resume from a single file, store the
+same rows in the same combined order and omit `--interleave`.
+
 ## Stop at a target loss
 
 Use `--target-loss` to stop when the mean squared error on the training dataset
@@ -83,6 +116,10 @@ after at most the number of epochs you specify. Put this option after
 `--shuffle` and before `--checkpoint` or `--resume` when using them.
 
 ## Resume training
+
+Version 0.2.0 uses the same checkpoint format as 0.1.0. Keep both files
+when switching versions. The network processes one row at a time and
+updates its weights once per batch. The batch still needs to fit in memory.
 
 Add `--checkpoint` with a new filename prefix to save the initial model and each completed epoch. Use `--resume` with the same prefix, dataset, batch size, starting row and shuffle settings. The epoch argument on resume specifies how many additional epochs to run.
 
@@ -142,6 +179,17 @@ A failed batch does not advance `position`. It closes the file and leaves the re
 
 Run the reader test with `oxid test`.
 
+## Check an upgrade and rollback
+
+On Linux, use the two output directories from successful single-compiler
+runs of `scripts/verify_streaming_training.py`. Only use trusted builds.
+The check runs both packaged trainers, switches versions between epochs
+and compares both checkpoint files with uninterrupted training.
+
+```sh
+python3 -B scripts/verify_streaming_upgrade.py previous-build current-build --output upgrade.json
+```
+
 ## Compare training performance
 
 From the repository root on Linux or macOS, build and time the Oxid and Rust
@@ -153,4 +201,9 @@ python3 scripts/benchmark_streaming_training.py --oxid "$(command -v oxid)" \
 ```
 
 The report includes epochs to target, final loss, elapsed time and peak memory.
+Pass `--prefetch` to benchmark the background reader. Use a different output
+filename for each run. Add `--check-budget` to measure both time and memory
+for at least 30 rounds. The command saves all samples and exits with a failure
+if the geometric mean of the time ratios exceeds 1.25, an individual median
+time ratio exceeds 2, or a peak memory ratio exceeds 1.5.
 Use `--time-bin` if the system's `time` utility is outside `/usr/bin/time`.

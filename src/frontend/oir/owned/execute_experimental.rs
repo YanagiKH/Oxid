@@ -14,6 +14,7 @@ pub(super) use delivery::argument_control_bytes as argument_delivery_control_byt
 pub(super) use delivery::control_bytes as binary_delivery_control_bytes;
 pub(super) use file_delivery::control_bytes as file_delivery_control_bytes;
 pub(super) use file_delivery::seek_control_bytes as file_seek_control_bytes;
+pub(super) use file_delivery::wait_control_bytes as file_wait_control_bytes;
 pub(super) use process_delivery::control_bytes as process_delivery_control_bytes;
 
 pub(super) enum ByteRegion {
@@ -200,12 +201,13 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                 self.vector_byte_region(frame, base, access, span)
             }
             Some(AggregateTy::ByteBuf) => {
-                if let AccessBase::Parameter(reference) = base {
-                    if self.function(self.frames[frame].function).references[reference.0].referent()
-                        == BorrowedTy::ScalarSlice(hir::Ty::U8)
-                    {
-                        return self.buffer_slice(self.frames[frame].references[reference.0], span);
-                    }
+                if self.authority_referent(frame, base, span)?
+                    == BorrowedTy::ScalarSlice(hir::Ty::U8)
+                {
+                    let handle = self
+                        .authority_handle(frame, base, span)?
+                        .ok_or_else(|| bad("buffer slice handle", span))?;
+                    return self.buffer_slice(handle, span);
                 }
                 let (_, value) = self.buffer_at_access(frame, base, root, view.offset, span)?;
                 let end = self
@@ -607,7 +609,8 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             && declaration.referent() == BorrowedTy::ScalarSlice(hir::Ty::U8)
         {
             let (base_start, base_length) = if declaration.projection.is_empty()
-                && matches!(declaration.authority, AccessBase::Parameter(reference) if self.function(self.frames[frame].function).references[reference.0].referent() == BorrowedTy::ScalarSlice(hir::Ty::U8))
+                && self.authority_referent(frame, declaration.authority, span)?
+                    == BorrowedTy::ScalarSlice(hir::Ty::U8)
             {
                 ((view.offset >> 32) as i32, view.offset as u32 as i32)
             } else {
@@ -656,7 +659,12 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
         Ok(view)
     }
     pub(super) fn dynamic_byte_view(&self, frame: usize, base: AccessBase) -> bool {
-        matches!(base, AccessBase::Parameter(reference) if self.frames[frame].references[reference.0].view.aggregate.map(AggregateSlot::aggregate) == Some(AggregateTy::ByteBuf))
+        let view = match base {
+            AccessBase::Parameter(reference) => self.frames[frame].references[reference.0].view,
+            AccessBase::Loan(loan) => self.frames[frame].loans[loan.0].view,
+            AccessBase::Owner(_) => return false,
+        };
+        view.aggregate.map(AggregateSlot::aggregate) == Some(AggregateTy::ByteBuf)
     }
     pub(super) fn dynamic_index_read(
         &mut self,

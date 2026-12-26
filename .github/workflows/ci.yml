@@ -914,11 +914,14 @@ jobs:
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify Mach-O execution and deployment
         run: |
           python3 -B scripts/verify_macos_native.py target/debug/oxid target/release/oxid \
             --llvm-bin "$OXID_LLVM_BIN" --output "$RUNNER_TEMP/current-macos-native"
+          python3 -B scripts/verify_language_conformance.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-macos-native/conformance"
           python3 -B scripts/verify_typed_vectors.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/current-macos-native/typed-vectors" --llvm-bin "$OXID_LLVM_BIN"
           python3 -B scripts/verify_copy_records.py target/debug/oxid target/release/oxid \
@@ -933,6 +936,10 @@ jobs:
         run: |
           python3 -B scripts/verify_file_worker.py target/release/oxid \
             --output "$RUNNER_TEMP/current-macos-native/file-worker" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify concurrent HTTP requests, shutdown and recovery
+        run: |
+          python3 -B scripts/verify_counter_service.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-macos-native/counter-service" --llvm-bin "$OXID_LLVM_BIN"
       - name: Rebuild and run the Oxid compiler on macOS
         shell: bash
         run: |
@@ -1205,6 +1212,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows native clocks and timers
         working-directory: ${{ steps.windows_paths.outputs.source }}
         run: |
@@ -1222,6 +1231,9 @@ jobs:
         run: |
           python -B scripts/verify_windows_native.py target/debug/oxid.exe target/release/oxid.exe `
             --llvm-bin "$env:OXID_LLVM_BIN" --output "$env:TEMP/current-windows-native"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/verify_language_conformance.py target/release/oxid.exe `
+            --output "$env:TEMP/current-windows-native/conformance"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain PE programs and raw transcripts
         if: always()
@@ -1363,7 +1375,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git gcc g++ libc6-dev python3 binutils strace gdb \
+            ca-certificates curl git gcc g++ openssl libssl-dev libsqlite3-dev libc6-dev python3 binutils strace gdb \
             clang-19=1:19.1.7-3+b1 llvm-19=1:19.1.7-3+b1 lld-19=1:19.1.7-3+b1 \
             libllvm19=1:19.1.7-3+b1 libclang-cpp19=1:19.1.7-3+b1 \
             libclang-common-19-dev=1:19.1.7-3+b1
@@ -1507,11 +1519,24 @@ jobs:
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify background file jobs and cancellation
         run: |
           python3 -B scripts/verify_file_worker.py target/release/oxid \
             --output "$RUNNER_TEMP/current-file-worker" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify child processes, timeouts and retries
+        run: |
+          python3 -B scripts/verify_retry.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-retry" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify concurrent HTTP requests, shutdown and recovery
+        run: |
+          python3 -B scripts/verify_counter_endurance.py target/release/oxid --sample \
+            --output "$RUNNER_TEMP/current-counter-service" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Check TLS clients against trusted and invalid servers
+        run: |
+          python3 -B scripts/verify_tls_client.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-tls-client" --llvm-bin "$OXID_LLVM_BIN"
       - name: Verify native CPU training, gradients and checkpoint recovery
         run: |
           python3 -B scripts/verify_cpu_training.py target/debug/oxid target/release/oxid \
@@ -1573,6 +1598,8 @@ jobs:
         run: |
           python3 -B scripts/verify_current_native.py --repo . \
             --output "$RUNNER_TEMP/current-native" --llvm-bin "$OXID_LLVM_BIN"
+          python3 -B scripts/verify_language_conformance.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-native/conformance"
       - name: Verify the Oxid-authored scalar compiler
         shell: bash
         run: |
@@ -1618,6 +1645,9 @@ jobs:
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-utf8-text-application
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-native-files
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker
+            ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-retry
+            ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-counter-service
+            ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-tls-client
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-cpu-training
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-math
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-checkpoints
@@ -1752,7 +1782,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git gcc g++ libc6-dev python3 binutils strace gdb \
+            ca-certificates curl git gcc g++ openssl libssl-dev libsqlite3-dev libc6-dev python3 binutils strace gdb \
             clang-19=1:19.1.7-3+b1 llvm-19=1:19.1.7-3+b1 lld-19=1:19.1.7-3+b1 \
             libllvm19=1:19.1.7-3+b1 libclang-cpp19=1:19.1.7-3+b1 \
             libclang-common-19-dev=1:19.1.7-3+b1
@@ -1777,6 +1807,7 @@ jobs:
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify native ARM64 builds and source-free execution
         env:
@@ -1789,6 +1820,8 @@ jobs:
           python3 -B scripts/verify_linux_arm64_native.py \
             --repo . --expected-head "$EXPECTED_HEAD" \
             --llvm-bin "$OXID_LLVM_BIN" --output "$RUNNER_TEMP/linux-arm64-native"
+          python3 -B scripts/verify_language_conformance.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/conformance"
           python3 -B scripts/verify_typed_vectors.py target/debug/oxid target/release/oxid \
             --output "$RUNNER_TEMP/linux-arm64-native/typed-vectors" --llvm-bin "$OXID_LLVM_BIN"
           python3 -B scripts/verify_copy_records.py target/debug/oxid target/release/oxid \
@@ -1812,6 +1845,18 @@ jobs:
         run: |
           python3 -B scripts/verify_file_worker.py target/release/oxid \
             --output "$RUNNER_TEMP/linux-arm64-native/file-worker" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify child processes, timeouts and retries
+        run: |
+          python3 -B scripts/verify_retry.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/retry" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify concurrent HTTP requests, shutdown and recovery
+        run: |
+          python3 -B scripts/verify_counter_endurance.py target/release/oxid --sample \
+            --output "$RUNNER_TEMP/linux-arm64-native/counter-service" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Check TLS clients against trusted and invalid servers
+        run: |
+          python3 -B scripts/verify_tls_client.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/tls-client" --llvm-bin "$OXID_LLVM_BIN"
       - name: Run the Oxid-authored compiler and its Linux ARM64 programs
         shell: bash
         run: |

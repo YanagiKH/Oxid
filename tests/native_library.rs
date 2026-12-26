@@ -347,6 +347,45 @@ fn verify_callback_clients(
         assert!(header.contains("int32_t oxid_library_batch_v1("));
         assert!(!header.contains("oxid_library_call"));
     }
+    for (directory, export, kind, fuel, profile) in [
+        ("owned", "crate::ratio", "shared", "1000000", "release"),
+        ("owned_archive", "crate::ratio", "static", "1000000", "dev"),
+        ("owned_flags", "crate::positive", "shared", "1000000", "dev"),
+        (
+            "owned_constant",
+            "crate::answer",
+            "shared",
+            "1000000",
+            "release",
+        ),
+        ("owned_limited", "crate::ratio", "shared", "0", "dev"),
+    ] {
+        successful(
+            fixture
+                .command(export, directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args([
+                    "--owned-batch",
+                    "--rust",
+                    "--kind",
+                    kind,
+                    "--fuel",
+                    fuel,
+                    "--profile",
+                    profile,
+                ]),
+        );
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["symbol"], "oxid_library_owned_batch_v1");
+        assert_eq!(metadata["release"], "oxid_library_release_v1");
+        assert_eq!(metadata["statuses"]["allocation_failed"], 5);
+        let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
+        assert!(header.contains("int32_t oxid_library_owned_batch_v1("));
+        assert!(header.contains("int32_t oxid_library_release_v1("));
+        assert!(!header.contains("int32_t oxid_library_batch_v1("));
+    }
     for (directory, export, kind) in [
         ("direct", "crate::ratio", "static"),
         ("direct_bool", "crate::positive", "shared"),
@@ -365,6 +404,38 @@ fn verify_callback_clients(
         "-Wl,-rpath,$ORIGIN"
     };
     for (directory, checks) in [
+        (
+            "owned",
+            r#"
+            assert!(lib.owned_batch(&[]).unwrap().is_empty());
+            assert_eq!(lib.owned_batch(&[[4,2],[1,0]]).unwrap_err(), 2);
+            assert_eq!(lib.owned_batch(&[[i32::MIN,-1]]).unwrap_err(), 1);
+            let workers: Vec<_> = (1..=4).map(|n| std::thread::spawn(move || {
+                let rows = vec![[6*n,2]; 100];
+                lib.owned_batch(&rows).unwrap()
+            })).collect();
+            for (index, worker) in workers.into_iter().enumerate() {
+                let result = worker.join().unwrap();
+                assert_eq!(&*result, &[3*(index as i32+1);100]);
+            }
+            "#,
+        ),
+        (
+            "owned_archive",
+            "assert_eq!(&*lib.owned_batch(&[[10,2],[-7,3]]).unwrap(), &[5,-2]);",
+        ),
+        (
+            "owned_flags",
+            "assert_eq!(&*lib.owned_batch(&[[8,2],[8,-2]]).unwrap(), &[1,0]);",
+        ),
+        (
+            "owned_constant",
+            "assert_eq!(&*lib.owned_batch(&[[],[]]).unwrap(), &[42,42]);",
+        ),
+        (
+            "owned_limited",
+            "assert_eq!(lib.owned_batch(&[[4,2]]).unwrap_err(), 3);",
+        ),
         (
             "direct",
             r#"
@@ -478,6 +549,11 @@ fn verify_callback_clients(
         successful(Command::new(exe).current_dir(&output));
     }
     fs::write(
+        fixture.0.join("owned.c"),
+        include_str!("fixtures/native_library/owned.c"),
+    )
+    .unwrap();
+    fs::write(
         fixture.0.join("batch.c"),
         include_str!("fixtures/native_library/batch.c"),
     )
@@ -522,6 +598,8 @@ int main(void) {
         ("archive", "visit.c", true),
         ("batch", "batch.c", false),
         ("batch_archive", "batch.c", true),
+        ("owned", "owned.c", false),
+        ("owned_archive", "owned.c", true),
     ] {
         let dest = fixture.0.join(directory);
         let exe = dest.join(if cfg!(windows) {
@@ -633,6 +711,13 @@ for name in ('shared','predicate','exhausted'):
         "-B",
         "-c",
         include_str!("fixtures/native_library/batch.py"),
+        shared,
+    ]));
+    successful(Command::new(python).current_dir(&fixture.0).args([
+        "-I",
+        "-B",
+        "-c",
+        include_str!("fixtures/native_library/owned.py"),
         shared,
     ]));
 }

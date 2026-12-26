@@ -165,6 +165,26 @@ def checkpoint_cases(check, label, command, directory, native):
         return tuple((directory/f'{prefix}.{slot}').read_bytes() for slot in ('a', 'b'))
 
     expected = slots('whole')
+    even = directory/'even.oxds'
+    odd = directory/'odd.oxds'
+    even.write_bytes(oracle.encode(oracle.SHUFFLE_ROWS[::2]))
+    odd.write_bytes(oracle.encode(oracle.SHUFFLE_ROWS[1::2]))
+    striped = check.command(label+'-interleave', [
+        *command, even, '3', str(batch_size), *flags, '--interleave', odd, '--checkpoint', directory/'striped',
+    ], directory, native=native)
+    require(striped.stdout == whole.stdout and slots('striped') == expected,
+            label+': interleaving changed the model, row order or checksum')
+    parallel = check.command(label+'-prefetch', [
+        *command, source, '3', str(batch_size), *flags, '--prefetch', '--target-loss', '0',
+        '--checkpoint', directory/'prefetched',
+    ], directory, native=native)
+    require(parallel.stdout == whole.stdout and slots('prefetched') == expected,
+            label+': prefetch changed the model, row order or checksum')
+    check.command(label+'-prefetch-first', [
+        *command, source, '1', str(batch_size), *flags, '--prefetch', '--checkpoint', directory/'mixed',
+    ], directory, native=native)
+    run('resume-after-prefetch', 2, '--resume', 'mixed')
+    require(slots('mixed') == expected, label+': ordinary resume failed after prefetch')
     require(slots('split') == expected, label+': resumed model or shuffle state differ')
     contenders = competing_runs([*command, source, '3', str(batch_size), *flags, '--checkpoint',
                                   directory/'contested'], directory, check.environment(native), native)
@@ -235,13 +255,14 @@ def checkpoint_cases(check, label, command, directory, native):
     check.save()
 
 
-def interrupted_checkpoint(check, label, command, directory, native):
+def interrupted_checkpoint(check, label, command, directory, native, prefetch=False):
     directory.mkdir(parents=True)
     source = directory / "input.oxds"
     source.write_bytes(oracle.encode(oracle.SHUFFLE_ROWS))
     prefix = directory / "interrupted"
     flags = ["2", "--shuffle", "42"]
-    args = [*command, str(source), "1000000", *flags, "--checkpoint", str(prefix)]
+    read_flags = ["--prefetch"] if prefetch else []
+    args = [*command, str(source), "1000000", *flags, *read_flags, "--checkpoint", str(prefix)]
     folder = check.output / "commands" / label
     folder.mkdir(parents=True)
 
@@ -293,10 +314,124 @@ def interrupted_checkpoint(check, label, command, directory, native):
             label + ": resumed checkpoint differs from uninterrupted training")
     check.report["cases"].append({
         "name": label, "native": native, "exit_status": 130, "signal": "SIGTERM",
-        "saved_epochs": completed, "resumed_epochs": completed + 1,
+        "prefetch": prefetch, "saved_epochs": completed, "resumed_epochs": completed + 1,
         "checkpoint_sha256": hashlib.sha256(latest(prefix)[1]).hexdigest(),
     })
     check.save()
+
+
+def prefetched_rows(check, label, binary, directory):
+    directory.mkdir(parents=True)
+    # Three 16 KiB blocks contain exactly 2047 complete rows after the header.
+    # Include starts on both sides of that boundary and NaN in a skipped row.
+    rows = (oracle.SHUFFLE_ROWS * 40)[:2063]
+    payload = bytearray(oracle.encode(rows))
+    struct.pack_into('<d', payload, 24, float('nan'))
+    path = directory / 'rows.oxds'
+    path.write_bytes(payload)
+    for start in (2046, 2047, 2048):
+        options = [binary, path, '2', '7', str(start), '--shuffle', '14']
+        reference = check.command(f'{label}-seek-{start}', options, directory, native=True)
+        actual = check.command(f'{label}-skip-{start}', [*options, '--prefetch'], directory, native=True)
+        require(reference.stdout == actual.stdout, label + ': changed suffix at ' + str(start))
+        oracle.check_summary(actual.stdout, rows[start:], 2, 7, 14)
+    for name, data, start in [
+        ('nonfinite', payload, 0), ('past-end', payload, len(rows)), ('short-header', payload[:15], 2),
+        ('short-prefix', payload[:16385], 2047), ('short-suffix', payload[:-1], 2047),
+        ('extra-byte', payload+b'x', 2047),
+    ]:
+        path.write_bytes(data)
+        result = check.command(label+'-'+name, [binary, path, '1', '4', str(start), '--prefetch'],
+                               directory, 1, native=True)
+        require(b'Training failed.' in result.stdout and b'Final MSE:' not in result.stdout,
+                label+': prefetch accepted invalid input')
+    # No writer should be needed to reject a FIFO as a background input.
+    fifo = directory / 'input.pipe'
+    os.mkfifo(fifo)
+    check.command(label+'-pipe', [binary, fifo, '1', '4', '--prefetch'], directory,
+                  1, native=True, timeout=10)
+    fifo.unlink()
+
+
+def interleaved(check, label, binary, directory):
+    directory.mkdir(parents=True)
+    rows = oracle.SHUFFLE_ROWS
+    path = directory / 'all.oxds'
+    first, second = directory / 'even.oxds', directory / 'odd.oxds'
+
+    def write(data):
+        path.write_bytes(oracle.encode(data))
+        first.write_bytes(oracle.encode(data[::2]))
+        second.write_bytes(oracle.encode(data[1::2]))
+
+    def slots(prefix):
+        return tuple((directory / f'{prefix}.{slot}').read_bytes() for slot in ('a', 'b'))
+
+    def run(name, args, status=0):
+        return check.command(label+'-'+name, [binary, *args], directory, status, native=True, timeout=60).stdout
+
+    write(rows)
+    flags = ['3', '1', '--shuffle', '42']
+    pair = ['--interleave', second]
+    whole = run('whole', [path, '3', *flags, '--checkpoint', 'whole'])
+    striped = run('striped', [first, '3', *flags, *pair, '--checkpoint', 'striped'])
+    oracle.check_summary(striped, rows[1:], 3, 3, 42)
+    require(whole == striped and slots('whole') == slots('striped'),
+            label + ': changed model, checksum, shuffle sequence or optimizer progress')
+    run('single-first', [path, '1', *flags, '--checkpoint', 'single'])
+    run('pair-resume', [first, '2', *flags, *pair, '--resume', 'single'])
+    run('pair-first', [first, '1', *flags, *pair, '--checkpoint', 'pair'])
+    run('single-resume', [path, '2', *flags, '--resume', 'pair'])
+    require(slots('single') == slots('pair') == slots('whole'), label + ': mixed resume differs')
+    evaluation = ['--evaluate', 'whole']
+    require(run('evaluate', [*evaluation, path, '5', '2']) ==
+            run('evaluate-shards', [*evaluation, first, '5', '2', *pair]),
+            label + ': evaluation results changed')
+    saved = slots('whole')
+    swapped = oracle.SHUFFLE_ROWS[1::2].copy()
+    swapped[5], swapped[6] = swapped[6], swapped[5]
+    second.write_bytes(oracle.encode(swapped))
+    run('changed-shard', [first, '1', *flags, *pair, '--resume', 'whole'], 1)
+    require(slots('whole') == saved, label + ': changed shard replaced a checkpoint')
+
+    # The last selected row can be in either shard, including after a
+    # 16 KiB block boundary and when the other reader is already at EOF.
+    for count in (4095, 4096):
+        data = (rows * 80)[:count]
+        write(data)
+        for start in (4080, 4081, count-1):
+            suffix = f'{count}-{start}'
+            single = run('seek-'+suffix, [path, '1', '7', str(start)])
+            both = run('skip-'+suffix, [first, '1', '7', str(start), *pair])
+            require(single == both, label + ': interleaved suffix changed')
+            oracle.check_summary(both, data[start:], 1, 7)
+
+    write(rows)
+    even, odd = first.read_bytes(), second.read_bytes()
+    bad_value = bytearray(odd)
+    struct.pack_into('<d', bad_value, 24, float('nan'))
+    for name, left, right in [
+            ('short-even', even[:-1], odd), ('short-odd', even, odd[:-1]),
+            ('trailing-even', even+b'x', odd), ('trailing-odd', even, odd+b'x'),
+            ('mismatched-columns', even, oracle.grid(len(rows)//2, 1, 2)),
+            ('mismatched-rows', even, oracle.encode(rows[1:-4:2])),
+            ('wrong-order', odd, even), ('nonfinite-odd', even, bad_value)]:
+        first.write_bytes(left)
+        second.write_bytes(right)
+        message = run(name, [first, '1', '3', *pair], 1)
+        require(b'Training failed.' in message and b'Final MSE:' not in message, label + ': ' + name)
+    write(rows)
+    run('past-end', [first, '1', '3', str(len(rows)), *pair], 1)
+    second.unlink()
+    run('missing', [first, '1', '3', *pair], 1)
+    os.mkfifo(second)
+    run('pipe', [first, '1', '3', *pair], 1)
+    second.unlink()
+    check.report['cases'].append({
+        'name': label, 'rows': len(rows), 'start': 1, 'batch': 3, 'epochs': 3,
+        'equal_checkpoints': True, 'mixed_resume': True, 'equal_evaluation': True,
+        'checkpoint_sha256': [hashlib.sha256(body).hexdigest() for body in saved],
+    })
 
 
 def create_package(check, label, compiler, project):
@@ -499,13 +634,23 @@ def verify(args):
                 require(repeated == shuffled[5, 2, 2, 42], 'identical seeds changed shuffled training')
                 checkpoint_cases(check, label+'-checkpoint', [binary], directory/'checkpoint-test', True)
                 interrupted_checkpoint(check, label+'-interrupt', [binary], directory/'interrupt-test', True)
+                interleaved(check, label+'-interleaved', binary, directory/'interleaved')
+                prefetched_rows(check, label+'-prefetch', binary, directory/'prefetch')
+                interrupted_checkpoint(check, label+'-prefetch-interrupt', [binary],
+                                       directory/'prefetch-interrupt', True, prefetch=True)
                 for number, arguments in enumerate([[], ['--help'], ['-h']]):
                     result = check.command(f'{label}-help-{number}', [binary, *arguments], directory, native=True)
-                    require(b'streaming-training <dataset> <epochs> <batch-size>' in result.stdout, 'missing usage')
+                    require(b'streaming-training <dataset> <epochs> <batch-size>' in result.stdout
+                            and b'--prefetch' in result.stdout and b'--interleave' in result.stdout, 'missing usage')
                 for number, arguments in enumerate([['input.oxds'], ['input.oxds', '0', '4'],
                         ['input.oxds', '1000001', '4'], ['input.oxds', '1', '0'],
                         ['input.oxds', '1', '2147483648'], ['input.oxds', '-1', '4'],
                         ['input.oxds', '1', 'x'], ['input.oxds', '1', '4', 'extra'],
+                        ['input.oxds', '1', '4', '--interleave'],
+                        ['input.oxds', '1', '4', '--interleave', ''],
+                        ['input.oxds', '1', '4', '--prefetch', '--interleave', 'other.oxds'],
+                        ['input.oxds', '1', '4', '--prefetch', '--prefetch'],
+                        ['input.oxds', '1', '4', '--prefetch', '--shuffle', '42'],
                         ['input.oxds', '1', '4', '--shuffle'],
                         ['input.oxds', '1', '4', '--shuffle', '-1'],
                         ['input.oxds', '1', '4', '--shuffle', '4294967296'],
@@ -534,10 +679,24 @@ def verify(args):
                 label = f'{prefix}-{profile}-shuffle-larger-than-heap'
                 result = check.command(label, [binary, dataset.name, '1', '8', '--shuffle', '2026'],
                                        directory, native=True)
+                prefetched = check.command(label+'-prefetch',
+                                           [binary, dataset.name, '1', '8', '--shuffle', '2026', '--prefetch'],
+                                           directory, native=True)
+                require(prefetched.stdout == result.stdout, label+': prefetch changed large dataset result')
                 losses = oracle.check_summary(result.stdout, rows, 1, 8, 2026)
                 check.report['cases'].append({
-                    'name': label, 'dataset_bytes': len(payload), 'heap_limit': heap_limit,
+                    'name': label, 'prefetch_equal': True, 'dataset_bytes': len(payload), 'heap_limit': heap_limit,
                     'data_sha256': sha(dataset), 'rows': count, 'batches': (count-1)//8+1,
+                    'independent_initial_loss': losses[0], 'independent_final_loss': losses[1],
+                })
+                # Holding a 2048 x 8 f64 hidden layer would use the entire heap.
+                large_label = f'{prefix}-{profile}-single-row-scratch'
+                large = check.command(large_label, [binary, dataset.name, '1', '2048', '--prefetch'],
+                                      directory, native=True)
+                losses = oracle.check_summary(large.stdout, rows, 1, 2048)
+                check.report['cases'].append({
+                    'name': large_label, 'dataset_bytes': len(payload), 'heap_limit': heap_limit,
+                    'data_sha256': sha(dataset), 'rows': count, 'batch_size': 2048,
                     'independent_initial_loss': losses[0], 'independent_final_loss': losses[1],
                 })
                 check.deployed(binary, prefix+'-limited', profile)

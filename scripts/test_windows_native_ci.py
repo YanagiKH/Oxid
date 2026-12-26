@@ -44,6 +44,8 @@ VERIFIER_COMMAND = ('python -B scripts/verify_windows_native.py '
                     'target/debug/oxid.exe target/release/oxid.exe '
                     '--llvm-bin "$env:OXID_LLVM_BIN" '
                     '--output "$env:TEMP/current-windows-native"')
+CONFORMANCE_COMMAND = ('python -B scripts/verify_language_conformance.py target/release/oxid.exe '
+                       '--output "$env:TEMP/current-windows-native/conformance"')
 DOCTOR_TESTS = (
     'byte_pipe_capture_remains_nonblocking_in_a_multithreaded_process',
     'capture_keeps_the_inclusive_per_stream_limit',
@@ -311,7 +313,7 @@ def validate_windows_native_job(workflow):
         TEST_STEP: [DOCTOR_COMMAND, EXIT_CHECK, SCOPE_COMMAND, EXIT_CHECK],
         TIMING_STEP: ['$env:OXID_TEST_LLVM_BIN = $env:OXID_LLVM_BIN', TIMING_COMMAND, EXIT_CHECK],
         ENVIRONMENT_STEP: ['$env:OXID_TEST_LLVM_BIN = $env:OXID_LLVM_BIN', ENVIRONMENT_COMMAND, EXIT_CHECK],
-        VERIFY_STEP: [VERIFIER_COMMAND, EXIT_CHECK],
+        VERIFY_STEP: [VERIFIER_COMMAND, EXIT_CHECK, CONFORMANCE_COMMAND, EXIT_CHECK],
     }
     for name, commands in expected_commands.items():
         scalar(named(name), 'working-directory', NTFS_SOURCE)
@@ -498,6 +500,10 @@ class WindowsNativeCiTests(unittest.TestCase):
             ('missing-debug-compiler', both, 'target/release/oxid.exe'),
             ('missing-release-compiler', both, 'target/debug/oxid.exe'),
             ('repeated-debug-compiler', both, 'target/debug/oxid.exe target/debug/oxid.exe'),
+            ('missing-conformance', 'scripts/verify_language_conformance.py', 'scripts/verify_repo.py'),
+            ('wrong-conformance-build', 'scripts/verify_language_conformance.py target/release/oxid.exe',
+             'scripts/verify_language_conformance.py target/debug/oxid.exe'),
+            ('wrong-conformance-output', 'current-windows-native/conformance', 'elsewhere'),
             ('wrong-verifier', 'scripts/verify_windows_native.py', 'scripts/verify_repo.py'),
             ('comment-verifier', 'python -B scripts/verify_windows_native.py', '# python -B scripts/verify_windows_native.py'),
             ('wrong-toolchain-argument', '--llvm-bin "$env:OXID_LLVM_BIN"', '--llvm-bin "missing-tools"'),
@@ -517,7 +523,8 @@ class WindowsNativeCiTests(unittest.TestCase):
         ])
         for command in ('cargo build --locked', 'cargo build --release --locked',
                         DOCTOR_COMMAND, SCOPE_COMMAND, TIMING_COMMAND,
-                        '--output "$env:TEMP/current-windows-native"'):
+                        '--output "$env:TEMP/current-windows-native"',
+                        '--output "$env:TEMP/current-windows-native/conformance"'):
             with self.subTest(unchecked_command=command):
                 self.reject_mutations([
                     ('missing-native-exit-check', command + '\n          ' + EXIT_CHECK, command),

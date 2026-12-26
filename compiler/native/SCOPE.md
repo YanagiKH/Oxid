@@ -84,6 +84,13 @@ In a process entry, import `enable_termination_notifications`,
 let your program return from `main` and release its owned resources. Waits
 take milliseconds. A zero wait checks immediately. Standard input readiness
 includes end of input.
+
+On Linux with glibc 2.34 or newer, use `std::process::spawn` with an absolute
+executable path and zero-separated arguments. Match `OpenResult` to get
+the child handle. Call `try_wait` to check its exit status or `terminate` to
+request a stop. Dropping the handle kills and reaps a running child.
+See [child processes](../../docs/TYPED_PROJECTS.md#start-and-stop-a-child-process).
+
 Use `alloc::bytes::new()` to create an empty `ByteBuf`. Use `try_resize`,
 `try_push` or `try_extend` to add bytes, and match `GrowStatus` to check
 whether the operation succeeded. Borrow the buffer as `&[u8]` or
@@ -154,6 +161,26 @@ array with `&mut numbers` or pass a range with `&mut numbers[start..end]`.
 Inside the function, assign through the slice with `values[index] = value`.
 Pass `&mut *values` to let another function write to it. During a mutable
 borrow, the owning binding is reserved until the call returns.
+
+Use a local slice to work with a range across several statements. Give a
+whole array, vector, byte buffer or array field a slice type, as in
+`let view: &[i32] = &numbers;`. A range such as `&numbers[1..3]` infers the
+element type and checks both bounds when the slice is created. To narrow a
+slice, use `&*view[start..end]`. Use `&mut` to write through a slice.
+The borrow ends at the closing brace of its block. Until then, a shared
+borrow prevents changes to the owner and an exclusive borrow also prevents
+reads through the owner.
+
+```rust
+fn main() -> i32 {
+    let mut numbers = [0, 20, 22, 0];
+    if numbers[0] == 0 {
+        let middle = &mut numbers[1..3];
+        middle[0] = middle[0] + middle[1];
+    }
+    return numbers[1];
+}
+```
 
 Declare `#[derive(Copy)] struct Point { x: i32, y: i32 }` to group scalar
 fields. Construct it with `Point { y: 2, x: 40 }` and read a field with

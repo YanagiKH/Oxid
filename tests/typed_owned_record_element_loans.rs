@@ -88,6 +88,62 @@ impl Drop for Project {
 #[path = "../src/frontend/oir/owned/source/owned_record_element_cases.rs"]
 mod local_element_cases;
 
+const GENERIC_VECTOR_FIELDS: &str = r#"
+use alloc::vec::GrowStatus;
+struct Packet<T> { value: T }
+enum Event<T> { Empty, Data(T) }
+struct Inbox<T> { pending: Vec<Event<T>>, history: Vec<Packet<T>> }
+
+fn inbox<T>() -> Inbox<T> {
+    return Inbox::<T> { pending: new::<Event<T>>(), history: new::<Packet<T>>() };
+}
+fn submit<T>(queue: &mut Inbox<T>, item: T) -> bool {
+    let status = try_reserve(&mut *queue.pending, 1);
+    match status {
+        GrowStatus::Ok => {
+            push_reserved(&mut *queue.pending, Event::<T>::Data(item));
+            return true;
+        },
+        GrowStatus::CapacityOverflow => { return false; },
+        GrowStatus::MemoryLimit => { return false; },
+        GrowStatus::AllocationFailed => { return false; },
+    }
+}
+fn record<T>(queue: &mut Inbox<T>) -> bool {
+    let status = try_reserve(&mut *queue.history, 1);
+    match status {
+        GrowStatus::Ok => {},
+        GrowStatus::CapacityOverflow => { return false; },
+        GrowStatus::MemoryLimit => { return false; },
+        GrowStatus::AllocationFailed => { return false; },
+    }
+    let event = pop_last(&mut *queue.pending);
+    match event {
+        Event::Empty => { return false; },
+        Event::Data(value) => {
+            push_reserved(&mut *queue.history, Packet::<T> { value: value });
+            return true;
+        },
+    }
+}
+fn latest<T>(queue: &mut Inbox<T>) -> T {
+    let packet = pop_last(&mut *queue.history);
+    let Packet { value } = packet;
+    return value;
+}
+fn main() -> i32 {
+    let mut numbers = inbox::<i32>();
+    if !submit(&mut numbers, 42) || !record(&mut numbers) { return -1; }
+    let mut buffers = inbox::<ByteBuf>();
+    let mut message = bytes_new();
+    bytes_push(&mut message, 7u8);
+    if !submit(&mut buffers, message) || !record(&mut buffers) { return -2; }
+    let recovered = latest(&mut buffers);
+    if bytes_len(&recovered) != 1 { return -3; }
+    return latest(&mut numbers);
+}
+"#;
+
 const VECTOR_FIELDS: &str = r#"
 use alloc::vec::GrowStatus;
 struct Packet { n: i32, payload: ByteBuf }
@@ -150,6 +206,7 @@ fn local_owning_record_elements_support_lexical_reborrows_and_real_child_mutatio
         local_element_cases::EMPTY_RECORD,
         local_element_cases::EMPTY_END_SLICES,
         VECTOR_FIELDS,
+        GENERIC_VECTOR_FIELDS,
     ] {
         for policy in ["bounded", "hosted"] {
             let project = Project::new(&format!("{}{body}", local_element_cases::IMPORTS), policy);
@@ -190,6 +247,18 @@ fn owning_vector_field_loans_reject_conflicting_access() {
 #[test]
 fn vector_field_storage_requires_finite_move_only_elements() {
     for (source, diagnostic) in [
+        (
+            "struct Cycle<T>{children:Vec<Cycle<T>>,value:T}fn main()->i32{let children=new::<Cycle<i32>>();return 0;}",
+            "recursive record layout has no finite size",
+        ),
+        (
+            "enum Chain<T>{End,More(Vec<Chain<T>>)}fn main()->i32{let children=new::<Chain<i32>>();return 0;}",
+            "recursive enum layout has no finite size",
+        ),
+        (
+            "struct Slot<T>{value:T}struct Store<T>{items:Vec<Slot<T>>}fn main()->i32{let stores=new::<Store<i32>>();return 0;}",
+            "owned vector elements cannot contain owned vectors",
+        ),
         (
             "struct Value{number:i32}struct Bucket{items:Vec<Value>}fn main()->i32{let buckets=new::<Bucket>();return 0;}",
             "owned vector elements cannot contain owned vectors",
@@ -284,6 +353,7 @@ fn native_local_owning_record_element_binaries_preserve_children_without_sources
         local_element_cases::EMPTY_END_SLICES,
         local_element_cases::FILE,
         VECTOR_FIELDS,
+        GENERIC_VECTOR_FIELDS,
     ] {
         for policy in ["bounded", "hosted"] {
             for profile in ["dev", "release"] {

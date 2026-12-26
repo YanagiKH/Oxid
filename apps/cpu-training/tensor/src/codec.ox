@@ -1,10 +1,28 @@
+/// Read the first eight bytes of a little-endian word, including at unaligned offsets.
+pub fn first_word(bytes: &[u8]) -> u64 {
+    // Checking the last byte first proves all the smaller constant indices are valid.
+    let byte7 = bytes[7];
+    let byte6 = bytes[6];
+    let byte5 = bytes[5];
+    let byte4 = bytes[4];
+    let byte3 = bytes[3];
+    let byte2 = bytes[2];
+    let byte1 = bytes[1];
+    let byte0 = bytes[0];
+    return byte0.to_u64_checked()
+        | (byte1.to_u64_checked() << 8)
+        | (byte2.to_u64_checked() << 16)
+        | (byte3.to_u64_checked() << 24)
+        | (byte4.to_u64_checked() << 32)
+        | (byte5.to_u64_checked() << 40)
+        | (byte6.to_u64_checked() << 48)
+        | (byte7.to_u64_checked() << 56);
+}
+
 pub fn load(bytes: &[u8], element: i32) -> f64 {
     let start = element * 8;
-    let mut bits = 0u64;
-    for offset in 0..8 {
-        let byte = bytes[start + offset];
-        bits = bits | (byte.to_u64_checked() << (offset * 8));
-    }
+    let end = bytes.len();
+    let bits = first_word(&*bytes[start..end]);
     return f64::from_bits(bits);
 }
 
@@ -35,9 +53,8 @@ pub fn put64(bytes: &mut [u8], start: i32, number: u64) -> () {
 }
 
 pub fn get64(bytes: &[u8], start: i32) -> u64 {
-    let mut number = 0u64;
-    for offset in 0..8 { let part = bytes[start + offset]; number = number | (part.to_u64_checked() << (offset * 8)); }
-    return number;
+    let end = bytes.len();
+    return first_word(&*bytes[start..end]);
 }
 
 pub fn checksum(bytes: &[u8], length: i32) -> u32 {

@@ -24,7 +24,7 @@ use std::collections::HashMap;
 /// imports introduce no enum (for example only `new` and `len`).
 pub(in crate::frontend::oir) fn requires_paid_source(index: &DeclarationIndex<'_>) -> bool {
     index.enum_count() != 0
-        || !index.builtin_set().experimental().is_empty()
+        || index.builtin_set().has_extensions()
         || index.has_range_for()
         || index.has_element_ranges()
 }
@@ -2722,6 +2722,7 @@ impl<'a> Resolver<'_, 'a> {
                         name: target,
                         forwarded,
                         index,
+                        range_end,
                     } = &self.ast.expressions[init.0].kind
                     {
                         if *mutable {
@@ -2733,6 +2734,7 @@ impl<'a> Resolver<'_, 'a> {
                         }
                         let root = self.lookup(*target)?;
                         let index = self.expression(*index)?;
+                        let range_end = range_end.map(|last| self.expression(last)).transpose()?;
                         let annotation = annotation
                             .map(|ty| {
                                 self.index.instantiated_parameter(
@@ -2762,6 +2764,7 @@ impl<'a> Resolver<'_, 'a> {
                                 BorrowPlace::Owner(root)
                             },
                             index,
+                            range_end,
                             borrow_span: self.ast.expressions[init.0].span,
                             annotation,
                         }
@@ -3048,7 +3051,7 @@ impl<'a> Resolver<'_, 'a> {
                     body,
                 } => {
                     // Bounds resolve in the outer scope before the index exists.
-                    let start = self.expression(*start)?;
+                    let start = start.map(|first| self.expression(first)).transpose()?;
                     let end = self.expression(*end)?;
                     if let Some(scope) = &mut self.storage.scope {
                         scope.enter(function.blocks[body.0].span)?;

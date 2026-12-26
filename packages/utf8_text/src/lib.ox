@@ -105,6 +105,14 @@ pub fn validate_prefix(input: &[u8]) -> PrefixValidation {
         let lead = input[offset];
         if lead < 128u8 {
             offset = offset + 1;
+            // A clear high bit in every byte proves the run is ASCII.
+            // Check a mixed group one byte at a time from its first byte.
+            while length - offset >= 8 {
+                let left = input[offset] | input[offset + 1] | input[offset + 2] | input[offset + 3];
+                let right = input[offset + 4] | input[offset + 5] | input[offset + 6] | input[offset + 7];
+                if (left | right) >= 128u8 { break; }
+                offset = offset + 8;
+            }
             continue;
         }
         if length - offset < 4 {
