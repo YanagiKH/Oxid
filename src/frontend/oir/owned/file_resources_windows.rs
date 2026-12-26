@@ -124,7 +124,7 @@ pub(super) fn open(path: &[u8], mode: FileOpenMode) -> Result<i32, i32> {
             .write(0);
     }
     let access = match mode {
-        FileOpenMode::Read | FileOpenMode::ReadRegular => 0,
+        FileOpenMode::Read | FileOpenMode::ReadRegular | FileOpenMode::Async => 0,
         FileOpenMode::Locked => 0x0002 | 0x0100,
         FileOpenMode::Create => 0x0001 | 0x0100 | 0x0200,
         FileOpenMode::CreateNew => 0x0001 | 0x0100 | 0x0400,
@@ -136,7 +136,10 @@ pub(super) fn open(path: &[u8], mode: FileOpenMode) -> Result<i32, i32> {
     if fd < 0 {
         return Err(errno());
     }
-    if matches!(mode, FileOpenMode::ReadRegular | FileOpenMode::Locked) {
+    if matches!(
+        mode,
+        FileOpenMode::ReadRegular | FileOpenMode::Async | FileOpenMode::Locked
+    ) {
         if let Err(error) = require_regular(fd).and_then(|()| lock_if_requested(fd, mode)) {
             let _ = close(fd);
             return Err(error);

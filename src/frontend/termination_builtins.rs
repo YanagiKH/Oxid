@@ -206,8 +206,8 @@ mod tests {
     }
     #[test]
     fn process_items_are_a_separate_authority() {
-        assert_eq!(experimental::Item::ALL.len(), 35);
-        assert_eq!(experimental::Function::ALL.len(), 27);
+        assert_eq!(experimental::Item::ALL.len(), 37);
+        assert_eq!(experimental::Function::ALL.len(), 29);
         let empty = BuiltinSet::None;
         for item in Function::ALL {
             let selected = empty.admit(BuiltinItem::Process(item));

@@ -369,6 +369,18 @@ It returns `OpenResult::Opened(file)` or an error. On Linux and macOS it
 rejects named pipes immediately, even when the path is a symbolic link.
 Use `open_read(&path)` when you want to read from a pipe.
 
+Use `std::fs::open_async(&path)` to read a regular file while your program
+does other work. The file opens synchronously. A worker then reads up to
+16 KiB at a time. Call `try_read_some(&mut file, &mut bytes)` to check for
+data. If it returns `ReadSomeStatus::Error(11)`, the buffer is unchanged.
+Do other work or call `read_some` to wait for the next bytes.
+
+Read only the first `n` bytes after `ReadSomeStatus::Data(n)`. Keep reading
+until `ReadSomeStatus::Eof`. Closing the file stops further reads and waits
+for any read in progress. Each program can keep up to eight such files open.
+See the [file operations](../spec/typed-preview.md#native-files) for limits
+and errors.
+
 Use `open_append(&path)` from `std::fs` to add bytes at the end of a file.
 It creates the file when needed and preserves existing contents.
 
