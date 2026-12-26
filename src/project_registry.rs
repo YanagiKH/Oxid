@@ -226,10 +226,10 @@ impl Dependency {
         let requirement = fields[2].ok_or_else(bad)?;
         if source.starts_with("https://") {
             fetch::validate_base(source)?;
-            version(requirement)?;
+            version(requirement.strip_prefix('^').unwrap_or(requirement))?;
             if !fields[3].is_some_and(valid_hash) {
                 return Err(
-                    "HTTPS registry dependencies require a lowercase SHA-256 for the exact version"
+                    "HTTPS registry dependencies require a lowercase SHA-256 for the selected release"
                         .into(),
                 );
             }
@@ -1125,11 +1125,33 @@ fn newest_release(
     remaining: &mut usize,
     budget: &mut Budget,
 ) -> Result<Option<String>, String> {
+    let mut best = None;
+    visit_releases(package, accepts, remaining, budget, |candidate, name| {
+        if best
+            .as_ref()
+            .is_none_or(|(previous, _)| candidate > *previous)
+        {
+            best = Some((candidate, name));
+        }
+    })?;
+    best.map(|(_, name)| {
+        name.into_string()
+            .map_err(|_| "registry version is not UTF-8".into())
+    })
+    .transpose()
+}
+
+fn visit_releases(
+    package: &Path,
+    accepts: impl Fn([u32; 3]) -> bool,
+    remaining: &mut usize,
+    budget: &mut Budget,
+    mut visit: impl FnMut([u32; 3], std::ffi::OsString),
+) -> Result<(), String> {
     ordinary(package, false)?;
     let yanked = yank_directory(package, budget)?;
     let entries = fs::read_dir(package)
         .map_err(|error| format!("cannot inspect registry versions: {error}"))?;
-    let mut best = None;
     for entry in entries {
         *remaining = remaining
             .checked_sub(1)
@@ -1160,18 +1182,9 @@ fn newest_release(
         )? {
             continue;
         }
-        if best
-            .as_ref()
-            .is_none_or(|(previous, _)| candidate > *previous)
-        {
-            best = Some((candidate, name));
-        }
+        visit(candidate, name);
     }
-    best.map(|(_, name)| {
-        name.into_string()
-            .map_err(|_| "registry version is not UTF-8".into())
-    })
-    .transpose()
+    Ok(())
 }
 
 pub(crate) struct Session {
@@ -1271,6 +1284,10 @@ impl Session {
             return Err(format!(
                 "compatible registry dependency `{alias}` requires a matching locked release"
             ));
+        }
+        if source.starts_with("https://") {
+            return fetch::cached_version(&self.owner, source, dependency, requirement, budget)
+                .map(Cow::Owned);
         }
         let package = registry_package_path(source, &dependency.name, budget)?;
         newest_compatible(&package, requirement, budget).map(Cow::Owned)
@@ -2044,6 +2061,12 @@ fn command(args: &[String]) -> Result<String, String> {
                 let results = search_file(source, "", &mut budget)?;
                 return render_search(results, true, &mut budget);
             }
+            Some("versions") => {
+                let [_, _, source, library] = args else {
+                    return Err("use oxid registry versions FILE_URI PACKAGE".into());
+                };
+                return fetch::versions(source, library, &mut Budget::new()?);
+            }
             Some("fetch") => return fetch::command(args),
             Some("import") => return publish::import(args),
             Some("mirror") => return mirror::command(args),
@@ -2053,7 +2076,7 @@ fn command(args: &[String]) -> Result<String, String> {
             _ => {}
         }
         if args.len() != 3 || args[1] != "init" || args[2].starts_with('-') {
-            return Err("use oxid registry init NEW_DIRECTORY, search SOURCE [PREFIX], catalog FILE_URI, fetch HTTPS_BASE PACKAGE VERSION --sha256 HEX, mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX, repair-cache FILE_URI PACKAGE VERSION, or yank/unyank FILE_URI PACKAGE VERSION".into());
+            return Err("use oxid registry init NEW_DIRECTORY, search SOURCE [PREFIX], catalog FILE_URI, versions FILE_URI PACKAGE, fetch HTTPS_BASE PACKAGE VERSION --sha256 HEX, mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX, repair-cache FILE_URI PACKAGE VERSION, or yank/unyank FILE_URI PACKAGE VERSION".into());
         }
         let mut budget = Budget::new()?;
         if args[2].len() > 8192 {

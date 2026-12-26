@@ -3274,6 +3274,7 @@ fn help() {
     println!("  oxid registry repair-cache FILE_URI PACKAGE VERSION [--from HTTPS_BASE [--token-env NAME]]");
     println!("  oxid registry repair-cache FILE_URI --all [--from HTTPS_BASE [--token-env NAME]]");
     println!("  oxid registry catalog FILE_URI            Export a catalog for HTTPS search");
+    println!("  oxid registry versions FILE_URI PACKAGE  List available versions for HTTPS downloads");
     println!("  oxid registry yank FILE_URI NAME VERSION Stop selecting a version for new ranges");
     println!("  oxid registry unyank FILE_URI NAME VERSION Restore a version for new ranges");
     println!("  oxid publish --registry file:///DIRECTORY [--package MEMBER]");

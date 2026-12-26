@@ -44,6 +44,23 @@ class PrivateRegistryTests(unittest.TestCase):
         self.assertEqual(self.request(HTTP_AUTHORIZATION="")[0], 401)
         self.assertEqual(self.request(HTTP_AUTHORIZATION="Bearer " + self.reader)[0], 403)
 
+    def test_only_authenticated_readers_can_list_versions_of_a_valid_package(self):
+        with patch.object(self.app, "oxid") as command:
+            route = "/versions/math.txt"
+            self.assertEqual(self.request(REQUEST_METHOD="GET", PATH_INFO=route, HTTP_AUTHORIZATION="")[0], 401)
+            self.assertEqual(self.request(PATH_INFO=route)[0], 404)
+            for path in ("/versions/../math.txt", "/versions/Math.txt", "/versions/math.json"):
+                self.assertEqual(self.request(REQUEST_METHOD="GET", PATH_INFO=path)[0], 404)
+            command.assert_not_called()
+            command.return_value.returncode = 0
+            command.return_value.stdout = b"Oxid registry versions 1\n1.2.0\n"
+            self.assertEqual(self.request(REQUEST_METHOD="GET", PATH_INFO=route,
+                                          HTTP_AUTHORIZATION="Bearer " + self.reader),
+                             (200, command.return_value.stdout))
+            command.assert_called_once_with("versions", self.root.as_uri(), "math")
+            command.return_value.returncode = 1
+            self.assertEqual(self.request(REQUEST_METHOD="GET", PATH_INFO=route), (404, b""))
+
     def test_invalid_uploads_do_not_invoke_import(self):
         with patch.object(self.app, "oxid") as command:
             for changes, status in [
