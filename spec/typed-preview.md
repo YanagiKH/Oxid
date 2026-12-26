@@ -680,6 +680,20 @@ evaluation. Errors never invoke the callback. No pointers are retained.
 Every invocation owns its bounded execution allowance, including reentrant
 calls from a callback. The allowance covers Oxid code only.
 
+`--batch` and `--owned-batch` are alternatives to `--callback`. Each input
+row contains one `i32` per parameter, in declaration order. A batch shares
+one execution allowance. Rows run in order until completion or the first
+error. A Boolean result is represented as an `i32` containing 0 or 1.
+
+With `--batch`, the caller supplies the output array. A non-null completion
+function receives the final status and the number of initialized rows.
+With `--owned-batch`, the caller supplies an empty owner and paired allocation
+and deallocation callbacks. Only complete results are published. If any
+row fails, the library releases the allocated storage and leaves the owner
+empty. On success the caller can read the array until calling
+`oxid_library_release_v1`. Release empties the owner before returning storage
+to its allocator. Empty owners can be released repeatedly.
+
 Helpers support `bool`, `i32`, unit, conditions, loops and direct calls; all loaded
 declarations are checked, including unused functions. Owned values, references,
 I/O, generics and recursion are excluded. Dev and release profiles retain the
