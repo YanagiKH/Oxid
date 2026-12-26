@@ -647,6 +647,33 @@ impl DeclarationIndex<'_> {
                 self.note_owned_vector_source(at)?;
                 Ok(Element::OwnedParameter(position))
             }
+            // A completed nominal can mention a surrounding type parameter.
+            // Preserve its application identity while checking the template.
+            // Layout and operation selection still require concrete roots.
+            Value::Record(id)
+                if self.owned_vector_builder().is_some()
+                    && nominals
+                        .records
+                        .get(id)
+                        .is_some_and(|record| record.complete && !record.is_copy)
+                    && !nominals.concrete(value) =>
+            {
+                work.debit(1, at, "deferred record vector element")?;
+                self.note_owned_vector_source(at)?;
+                Ok(Element::OwnedRecordApplication(id))
+            }
+            Value::Enumeration(id)
+                if self.owned_vector_builder().is_some()
+                    && nominals
+                        .enumerations
+                        .get(id)
+                        .is_some_and(|item| item.complete)
+                    && !nominals.concrete(value) =>
+            {
+                work.debit(1, at, "deferred enum vector element")?;
+                self.note_owned_vector_source(at)?;
+                Ok(Element::OwnedEnumApplication(id))
+            }
             _ => self.candidate_element(value, nominals, at),
         }
     }

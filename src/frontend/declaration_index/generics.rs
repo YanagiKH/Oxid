@@ -20,6 +20,9 @@ const MAX_STORAGE: usize = 8 * 1024 * 1024;
 fn error(message: &'static str, at: Span) -> Box<Diagnostic> {
     diagnostic("E0300", "generics", message, at)
 }
+fn private_field(message: &'static str, at: Span) -> Box<Diagnostic> {
+    diagnostic("E0207", "resolve", message, at)
+}
 fn exhausted(at: Span) -> Box<Diagnostic> {
     diagnostic(
         "E0400",
@@ -2161,7 +2164,10 @@ impl<'a, 's> Walker<'a, 's> {
                             )?,
                             Access::Allowed
                         ) {
-                            return Err(error("record pattern uses a private field", field.field));
+                            return Err(private_field(
+                                "record pattern uses a private field",
+                                field.field,
+                            ));
                         }
                         let ty = Type::Value(self.nominals.records[application].fields[position]);
                         self.bind(field.binding, ty, false)?;
@@ -2763,7 +2769,7 @@ impl<'a, 's> Walker<'a, 's> {
                     )?,
                     Access::Allowed
                 ) {
-                    return Err(error(
+                    return Err(private_field(
                         "record construction uses a private field",
                         expression.span,
                     ));
@@ -3122,7 +3128,7 @@ impl<'a, 's> Walker<'a, 's> {
                 )?,
                 Access::Allowed
             ) {
-                return Err(error("field access uses a private field", fields));
+                return Err(private_field("field access uses a private field", fields));
             }
             ty = match application {
                 Some(id) => Type::Value(self.nominals.records[id].fields[position]),
