@@ -54,6 +54,14 @@ pub(super) struct FileStandardInfo {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn LockFile(
+        handle: *mut std::ffi::c_void,
+        offset_lo: u32,
+        offset_hi: u32,
+        length_lo: u32,
+        length_hi: u32,
+    ) -> i32;
+    fn GetLastError() -> u32;
     fn GetFileType(handle: *mut std::ffi::c_void) -> u32;
     fn GetFileInformationByHandleEx(
         handle: *mut std::ffi::c_void,
@@ -117,6 +125,7 @@ pub(super) fn open(path: &[u8], mode: FileOpenMode) -> Result<i32, i32> {
     }
     let access = match mode {
         FileOpenMode::Read | FileOpenMode::ReadRegular => 0,
+        FileOpenMode::Locked => 0x0002 | 0x0100,
         FileOpenMode::Create => 0x0001 | 0x0100 | 0x0200,
         FileOpenMode::CreateNew => 0x0001 | 0x0100 | 0x0400,
         FileOpenMode::Append => 0x0001 | 0x0100 | 0x0008,
@@ -127,13 +136,30 @@ pub(super) fn open(path: &[u8], mode: FileOpenMode) -> Result<i32, i32> {
     if fd < 0 {
         return Err(errno());
     }
-    if matches!(mode, FileOpenMode::ReadRegular) {
-        if let Err(error) = require_regular(fd) {
+    if matches!(mode, FileOpenMode::ReadRegular | FileOpenMode::Locked) {
+        if let Err(error) = require_regular(fd).and_then(|()| lock_if_requested(fd, mode)) {
             let _ = close(fd);
             return Err(error);
         }
     }
     Ok(fd)
+}
+
+#[inline(never)]
+fn lock_if_requested(fd: i32, mode: FileOpenMode) -> Result<(), i32> {
+    if matches!(mode, FileOpenMode::Locked) {
+        // SAFETY: The CRT owns this synchronous disk handle until close. LockFile
+        // immediately rejects a conflicting lock and may cover bytes beyond EOF.
+        let handle = unsafe { _get_osfhandle(fd) } as *mut std::ffi::c_void;
+        if unsafe { LockFile(handle, 0, 0, u32::MAX, u32::MAX) } == 0 {
+            return Err(match unsafe { GetLastError() } {
+                33 => 11, // ERROR_LOCK_VIOLATION
+                5 => 13,
+                _ => 5,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[inline(never)]

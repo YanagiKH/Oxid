@@ -399,6 +399,10 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
         self.witness
             .experimental_function(Function::OpenRegularRead)
             .is_some()
+            || self
+                .witness
+                .experimental_function(Function::TryOpenLocked)
+                .is_some()
     }
     pub(super) fn has_file_seek(&self) -> bool {
         self.witness

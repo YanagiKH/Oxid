@@ -376,6 +376,18 @@ Use `create_new(&path)` to acquire a new file without overwriting an existing
 one. The existence check and creation happen together. An existing file returns
 `OpenResult::Error(17)` on Linux, macOS and Windows.
 
+Use `std::fs::try_open_locked(&path)` when several processes update the same
+local file. It opens a regular file for reading and writing, creating it if
+needed and keeping existing bytes. If a competing process holds the lock,
+the call returns `OpenResult::Error(11)` without waiting for the lock.
+Retry later or report that the file is busy.
+
+Keep the returned `File` open while working. Call `sync_all` if you need to
+flush writes, then `close` to release the lock. Leaving scope also releases
+it. All writers should use the same locking protocol. Keep the file in place
+while it is locked. Replacing the path can let another process lock a
+different file.
+
 Add the [file I/O library](../packages/file_io/oxid.toml) as a local dependency
 and import `read_exact` and `write_all` through its dependency name. `read_exact`
 fills a mutable byte slice or reports how many bytes it read before EOF.
