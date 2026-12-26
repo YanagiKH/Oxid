@@ -3,6 +3,7 @@ pub mod graph;
 pub mod model;
 pub mod optimizer;
 pub mod data;
+pub mod view;
 
 use alloc::vec::Vec;
 use alloc::bytes::GrowStatus;

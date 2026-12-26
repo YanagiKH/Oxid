@@ -33,6 +33,38 @@ to load complete rows into two matrices with the same height. Each row stores
 its input values followed by its targets as little-endian f64 values. If the
 range, length or a value is invalid, both matrices stay unchanged.
 
+## Read a tensor without copying it
+
+Use `tensor::view` to change how you read a tensor. A `Layout` owns just the
+dimensions, strides, starting position and storage length. Pass the layout
+and the tensor to each operation. Later changes to the tensor are visible
+through the layout. You can reuse it with another tensor of the same
+storage length, even if that tensor has different row and column counts.
+
+For example, start with the values `[1, 2, 3, 4, 5, 6]`. A shape of
+`[2, 3]`, strides of `[3, -1]` and an offset of `2` read the rows
+`[3, 2, 1]` and `[6, 5, 4]`. The first value stays at position 0 in the
+original tensor. A zero stride repeats one element along that axis.
+
+| Operation in `tensor::view` | Result |
+| --- | --- |
+| `contiguous(&tensor, &shape)` | Read the entire tensor in row-major order with the given dimensions. |
+| `strided(&tensor, &shape, &strides, offset)` | Read a region using signed strides measured in elements. |
+| `rank(&layout)` and `count(&layout)` | Number of axes and number of logical elements. |
+| `extent(&layout, axis)` and `stride(&layout, axis)` | Length and step of one axis. Axes start at zero. |
+| `swap_axes(&mut layout, a, b)` and `reverse(&mut layout, axis)` | Change the traversal order in place. |
+| `narrow(&mut layout, axis, start, end)` | Keep positions from `start` up to but excluding `end`. |
+| `broadcast(&layout, &shape)` | Create a new layout. Trailing dimensions must match or have input length one. |
+| `read(&layout, &tensor, &indices)` and `read_flat(&layout, &tensor, index)` | Read a checked coordinate or a flat row-major position. |
+| `sum(&layout, &tensor)` | Add the logical elements in row-major order, counting repetitions. |
+| `matmul(&a, &x, &b, &y)` | Multiply two rank-two views, allocating only the output matrix. |
+| `materialize(&layout, &tensor, rows, columns)` | Copy the logical elements into an independent matrix. |
+
+A shape with no axes selects one scalar. A zero-length axis gives an empty
+view whose sum is positive zero. Nonempty views must fit the backing
+storage at every coordinate. Logical counts and indices must fit in
+`i32`. A rejected axis change leaves the layout unchanged.
+
 ## Automatic differentiation
 
 Create a graph with `graph::create`, copy tensors into it with `graph::input`, and connect variables using `matmul`, `add`, `add_rows`, `multiply`, `relu`, `sum_axis`, `mean` or `mse`. Variables belong to the graph that created them. Using a variable with a different graph returns `InvalidNode`.
