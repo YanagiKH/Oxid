@@ -132,8 +132,9 @@ class Runner:
                     save(self.output / "session.json", log)
                     require(rows[-1] == {"schema_version": 1, "edition": "typed-preview",
                             "kind": "build-session", "success": cache is not None,
-                            "parsed_modules": parsed, "reused_modules": reused},
-                            "unexpected parsed module counts or session status")
+                            "parsed_modules": parsed, "reused_modules": reused,
+                            "reused_graphs": int(parsed == 0 and cache == "hit")},
+                            "unexpected module or verified graph reuse or session status")
                     events = [row["status"] for row in rows if row.get("kind") == "build-cache"]
                     require(events == ([] if cache is None else [cache]), "unexpected native object reuse")
                     if cache is None:

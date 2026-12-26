@@ -20,7 +20,7 @@ unsafe extern "C" {
         state: *mut i32,
         tls: *mut *mut std::ffi::c_void,
     ) -> i32;
-    fn oxid_connect_poll(socket: usize, tls: *mut std::ffi::c_void, state: *mut i32) -> i32;
+    fn oxid_connect_poll(socket: usize, tls: *mut *mut std::ffi::c_void, state: *mut i32) -> i32;
     fn oxid_connect_close(socket: usize);
 }
 
@@ -128,7 +128,7 @@ impl Heap {
         &mut self,
         address: &[u8],
         secure: bool,
-        resolve_host: bool,
+        resolve_host: i32,
     ) -> Result<OpenValue> {
         if !supported_host() {
             return Ok(OpenValue::Error(38));
@@ -143,7 +143,7 @@ impl Heap {
                 oxid_connect_open(
                     address.as_ptr(),
                     address.len() as i32,
-                    i32::from(resolve_host),
+                    resolve_host,
                     &mut socket,
                     &mut state,
                     if secure {
@@ -159,7 +159,7 @@ impl Heap {
             #[cfg(target_os = "linux")]
             if secure {
                 // SAFETY: Successful secure open transfers one live descriptor
-                // and an SSL session borrowing that descriptor.
+                // and a TLS slot that may still be resolving the peer.
                 let stream = unsafe { tls::Session::client(session, socket, state) };
                 return Ok(Endpoint::Encrypted(std::rc::Rc::new(stream)));
             }

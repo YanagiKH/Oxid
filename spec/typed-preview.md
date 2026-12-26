@@ -594,6 +594,19 @@ The system resolver runs synchronously and Oxid selects the first IPv4
 address. A name with no IPv4 result returns error 2. A temporary resolver
 failure returns error 11 from open and leaves no file to poll.
 
+`std::net::connect_tls_host_async(address: &[u8])` validates the same input
+and sets up trust on the calling thread. A background worker resolves a
+copy of the name. Only a call to `poll_connect` can start TCP after lookup.
+The caller may discard the address immediately. Before completion,
+`poll_connect` returns 11. A missing IPv4 result gives 2 and temporary name
+resolution failure gives 113. Polling again returns the same final result.
+Closing or dropping the file releases its socket and cancels the connection
+without waiting for the system resolver. No connection can start after close.
+
+Each runtime allows eight outstanding lookups. Opening a ninth returns 11
+without a file. A lookup releases its slot when the resolver has returned
+and the result is consumed or the handle is closed, whichever happens last.
+
 The client requires TLS 1.2 or later. It verifies the peer's certificate
 chain against the OpenSSL default trust paths. Numeric connections require a
 matching IP subject alternative name and send no server name indication (SNI).

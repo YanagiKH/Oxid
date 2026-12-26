@@ -194,6 +194,12 @@ def verify(compiler, llvm, output):
     env = dict(os.environ, OXID_LLVM_BIN=str(llvm), OXID_CACHE_DIR=str(output / "cache"))
     env.pop("OXID_PATH", None)
     report = {"compiler_sha256": digest(compiler), "cases": {}}
+    control = Path(__file__).resolve().parents[1] / "tests/async_dns_runtime.c"
+    probe = output / "lookup-test"
+    run([llvm / "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+         control, "-o", probe], output, env)
+    run([probe], output, env)
+    report["lookup_controls"] = ["pending", "saturation", "close", "missing", "temporary", "success"]
     with socket.socket() as listener, tempfile.TemporaryDirectory() as source, \
             test_identity() as (good, trusted, _), \
             test_identity(address="127.0.0.2") as (wrong, mismatch, _):
@@ -206,11 +212,11 @@ def verify(compiler, llvm, output):
             '[build]\nentry-mode="result"\n')
         port = str(listener.getsockname()[1])
 
-        def check_client(program, hostname, cases):
+        def check_client(program, hostname, cases, suffix=""):
             (root / "main.ox").write_text(program.replace("PORT", port))
             run([compiler, "check"], root, env)
             for profile in ("interpreter", "dev", "release"):
-                label = profile if not hostname else profile + "-dns"
+                label = profile + suffix
                 if profile == "interpreter":
                     command, cwd, environment = [compiler, "run"], root, env
                 else:
@@ -232,11 +238,14 @@ def verify(compiler, llvm, output):
         ])
         with test_identity(dns="localhost") as (named, authority, _), \
                 test_identity(dns="wrong.invalid") as (other, other_ca, _):
-            check_client(named_program(), "localhost", [
+            named_cases = [
                 ("trusted", authority, named), ("untrusted", mismatch, named),
                 ("wrong-name", other_ca, other), ("ip-only", trusted, good),
                 ("plaintext", authority, named),
-            ])
+            ]
+            check_client(named_program(), "localhost", named_cases, "-dns")
+            asynchronous = named_program().replace("connect_tls_host", "connect_tls_host_async")
+            check_client(asynchronous, "localhost", named_cases, "-dns-async")
     require(report["compiler_sha256"] == digest(compiler), "compiler changed during TLS checks")
     (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
 

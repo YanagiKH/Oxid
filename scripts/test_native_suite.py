@@ -167,8 +167,25 @@ class NativeSuiteTests(unittest.TestCase):
         self.assertNotIn(b'"unstarted"', (self.root / "events").read_bytes())
 
     def test_timeout_stops_process_group(self):
-        self.assertEqual(self.run_jobs([self.job("first", "wait")], timeout=.3), 124)
-        self.assert_stopped(self.root / "first.pids")
+        # Start the real timeout after the child has installed its signal
+        # handler. Slow Python startup must not turn this into a test of a
+        # worker that was killed before it spawned its child.
+        pids = self.root / "first.pids"
+        launch = subprocess.Popen
+
+        def start_ready(*args, **kwargs):
+            process = launch(*args, **kwargs)
+            deadline = time.monotonic() + 5
+            while process.poll() is None and time.monotonic() < deadline:
+                if pids.exists() and pids.stat().st_size:
+                    break
+                time.sleep(.01)
+            return process
+
+        with mock.patch.object(verify_native_suite.subprocess, "Popen", start_ready):
+            self.assertEqual(self.run_jobs([self.job("first", "wait")], timeout=.3), 124)
+        self.assertEqual(len(pids.read_text().split()), 2)
+        self.assert_stopped(pids)
         self.assertIn(b"TIMEOUT", self.output.getvalue())
 
     def test_missing_tool_and_missing_worker_fail(self):

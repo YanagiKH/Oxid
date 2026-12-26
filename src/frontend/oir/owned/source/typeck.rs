@@ -248,97 +248,170 @@ impl TypedOwnedProgram<'_> {
                 }
             })
     }
-    /// Read the declaration for a field token from the ordinary typed
-    /// projection, including intermediate fields in a dotted path.
+    /// Visit the original tokens of checked fields. A generic body can occur
+    /// more than once, so callers compare declarations and deduplicate spans.
+    fn visit_fields(
+        &self,
+        selected: Option<Span>,
+        mut visit: impl FnMut(Span, Span) -> Result<(), Box<Diagnostic>>,
+    ) -> Result<(), Box<Diagnostic>> {
+        for function in self.functions() {
+            let hir = function.hir();
+            let at = function.signature().span;
+            self.work().debit(1, at, "editor field function")?;
+            if selected.is_some_and(|path| {
+                path.file != hir.end.file || path.start < at.start || path.end > hir.end.end
+            }) {
+                continue;
+            }
+            let module = self.program.requester(hir.id)?;
+            let syntax = self.index().sources().ast(module)?;
+            let mut fields = |path: Span, includes_root: bool, fields: &[FieldId]| {
+                // Literal and pattern spans include the value or binding.
+                // Only the first identifier is the field in these cases.
+                if fields.is_empty() || selected.is_some_and(|name| name.start != path.start) {
+                    return Ok(());
+                }
+                self.work()
+                    .debit(u64::from(usize::BITS), path, "editor field token lookup")?;
+                let first = syntax.tokens.partition_point(projection_start(path.start));
+                let mut tokens =
+                    projection_identifiers(projection_window(&syntax.tokens[first..], path.end));
+                if includes_root {
+                    tokens.next();
+                }
+                for (token, field) in tokens.zip(fields) {
+                    self.work().debit(1, path, "editor projection segment")?;
+                    visit(
+                        token.span,
+                        self.records()[field.record.0].fields[field.index].name_span,
+                    )?;
+                }
+                Ok::<_, Box<Diagnostic>>(())
+            };
+            for (ordinal, expression) in hir.expressions.iter().enumerate() {
+                self.work().debit(1, at, "editor projection expression")?;
+                match &expression.kind {
+                    ExprKind::FieldRead { field_span, .. } => {
+                        if let Some(projection) = function.expression_projection(ExprId(ordinal)) {
+                            fields(*field_span, false, &projection.path)?;
+                        }
+                    }
+                    ExprKind::StructLiteral {
+                        fields: members, ..
+                    } => {
+                        for member in members {
+                            self.work().debit(1, at, "editor field initializer")?;
+                            fields(member.span, false, std::slice::from_ref(&member.field))?;
+                        }
+                    }
+                    ExprKind::Call { args, .. } => {
+                        for (argument, arg) in args.iter().enumerate() {
+                            self.work().debit(1, at, "editor projection argument")?;
+                            let (Argument::Borrow { name_span, .. }
+                            | Argument::BorrowRange { name_span, .. }) = arg
+                            else {
+                                continue;
+                            };
+                            if selected.is_some_and(|path| path != *name_span) {
+                                continue;
+                            }
+                            self.work().debit(
+                                u64::from(usize::BITS),
+                                *name_span,
+                                "editor borrow projection lookup",
+                            )?;
+                            if let Some(projection) =
+                                function.borrow_projection(ExprId(ordinal), argument)
+                            {
+                                fields(*name_span, true, &projection.path)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (block_id, block) in hir.blocks.iter().enumerate() {
+                self.work().debit(1, at, "editor projection block")?;
+                for (ordinal, statement) in block.body.iter().enumerate() {
+                    self.work().debit(1, at, "editor projection statement")?;
+                    let (path, includes_root) = match &statement.kind {
+                        StmtKind::DestructureRecord {
+                            fields: members, ..
+                        } => {
+                            for member in members {
+                                self.work().debit(1, at, "editor field pattern")?;
+                                fields(member.span, false, std::slice::from_ref(&member.field))?;
+                            }
+                            continue;
+                        }
+                        StmtKind::FieldAssign { field_span, .. } => (*field_span, false),
+                        StmtKind::BorrowLet { borrow_span, .. } => (*borrow_span, true),
+                        _ => continue,
+                    };
+                    if let Some(projection) =
+                        function.statement_projection(BodyBlockId(block_id), ordinal)
+                    {
+                        fields(path, includes_root, &projection.path)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::frontend::oir) fn projection_definition(
         &self,
         path: Span,
         offset: usize,
     ) -> Result<Option<Span>, Box<Diagnostic>> {
         let mut target = None;
-        for function in self.functions() {
-            self.work().debit(1, path, "editor projection function")?;
-            let hir = function.hir();
-            if hir.end.file != path.file
-                || path.start < function.signature().span.start
-                || path.end > hir.end.end
-            {
-                continue;
+        let mut ambiguous = false;
+        self.visit_fields(Some(path), |name, declaration| {
+            if name.start <= offset && offset < name.end {
+                ambiguous |= target.is_some_and(|prior| prior != declaration);
+                target = Some(declaration);
             }
-            let mut projection = None;
-            let mut includes_root = false;
-            'expressions: for (ordinal, expression) in hir.expressions.iter().enumerate() {
-                self.work().debit(1, path, "editor projection expression")?;
-                if matches!(expression.kind, ExprKind::FieldRead { field_span, .. } if field_span == path)
-                {
-                    projection = function.expression_projection(ExprId(ordinal));
-                    break;
-                }
-                if let ExprKind::Call { args, .. } = &expression.kind {
-                    if expression.span.start > path.start || expression.span.end < path.end {
-                        continue;
-                    }
-                    for (argument, arg) in args.iter().enumerate() {
-                        self.work().debit(1, path, "editor projection argument")?;
-                        if matches!(arg, Argument::Borrow { name_span, .. } | Argument::BorrowRange { name_span, .. } if *name_span == path)
-                        {
-                            self.work().debit(
-                                u64::from(usize::BITS),
-                                path,
-                                "editor borrow projection lookup",
-                            )?;
-                            projection = function.borrow_projection(ExprId(ordinal), argument);
-                            includes_root = true;
-                            break 'expressions;
-                        }
-                    }
-                }
+            Ok(())
+        })?;
+        Ok(if ambiguous { None } else { target })
+    }
+
+    pub(in crate::frontend::oir) fn field_references(
+        &self,
+        selection: crate::frontend::editor::FieldSelection,
+        include_declaration: bool,
+    ) -> Result<Vec<Span>, Box<Diagnostic>> {
+        use crate::frontend::editor::{FieldSelection, MAX_REFERENCES};
+        let target = match selection {
+            FieldSelection::Declaration(name) => name,
+            FieldSelection::Use { path, offset } => {
+                let Some(name) = self.projection_definition(path, offset)? else {
+                    return Ok(Vec::new());
+                };
+                name
             }
-            if projection.is_none() {
-                'blocks: for (block_id, block) in hir.blocks.iter().enumerate() {
-                    self.work().debit(1, path, "editor projection block")?;
-                    for (ordinal, statement) in block.body.iter().enumerate() {
-                        self.work().debit(1, path, "editor projection statement")?;
-                        let selected = match statement.kind {
-                            StmtKind::FieldAssign { field_span, .. } if field_span == path => true,
-                            StmtKind::BorrowLet { borrow_span, .. } if borrow_span == path => {
-                                includes_root = true;
-                                true
-                            }
-                            _ => false,
-                        };
-                        if selected {
-                            projection =
-                                function.statement_projection(BodyBlockId(block_id), ordinal);
-                            break 'blocks;
-                        }
-                    }
-                }
-            }
-            let Some(projection) = projection else {
-                continue;
-            };
-            let module = self.program.requester(hir.id)?;
-            let syntax = self.index().sources().ast(module)?;
-            let first = syntax.tokens.partition_point(projection_start(path.start));
-            let mut tokens =
-                projection_identifiers(projection_window(&syntax.tokens[first..], path.end));
-            if includes_root {
-                tokens.next();
-            }
-            for (token, field) in tokens.zip(&projection.path) {
-                self.work().debit(1, path, "editor projection segment")?;
-                if token.span.start <= offset && offset < token.span.end {
-                    let declaration = self.records()[field.record.0].fields[field.index].name_span;
-                    if target.is_some_and(|prior| prior != declaration) {
-                        return Ok(None);
-                    }
-                    target = Some(declaration);
-                    break;
-                }
-            }
+        };
+        let mut locations = std::collections::BTreeMap::new();
+        let key = |name: Span| (name.file.0, name.start, name.end);
+        if include_declaration {
+            locations.insert(key(target), target);
         }
-        Ok(target)
+        self.visit_fields(None, |name, declaration| {
+            if declaration == target {
+                locations.insert(key(name), name);
+                if locations.len() > MAX_REFERENCES {
+                    return Err(diagnostic(
+                        "E0400",
+                        "editor",
+                        "field references exceed the result limit",
+                        Some(target),
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(locations.into_values().collect())
     }
 
     pub(super) fn validate_function_signatures(&self) -> Result<(), Box<Diagnostic>> {

@@ -377,6 +377,7 @@ mod compact_inventory_tests {
             experimental::Item::PollConnect,
             experimental::Item::ConnectTlsIpv4,
             experimental::Item::ConnectTlsHost,
+            experimental::Item::ConnectTlsHostAsync,
         ];
         for mask in 0..=u8::MAX {
             let mut process = BuiltinSet::None;
@@ -452,7 +453,7 @@ mod compact_inventory_tests {
                 assert!(accumulated.experimental().contains(item));
             }
             assert_eq!(accumulated.experimental().enums(), 6);
-            assert_eq!(accumulated.experimental().functions(), 47);
+            assert_eq!(accumulated.experimental().functions(), 48);
         }
     }
 }

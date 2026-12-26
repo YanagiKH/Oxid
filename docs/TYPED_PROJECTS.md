@@ -255,8 +255,11 @@ reference resolve to another variable.
 
 Use Find References on a function or one of its calls to see calls and imports
 that resolve to the same declaration, including calls through import aliases.
-Use it on a parameter, local variable or pattern binding to see where that
-binding is used in its function.
+Select an enum variant to find its constructors and `match` arms, including
+uses through aliases and different type arguments. Select a record field to
+find initializers, patterns, reads, assignments and borrows. Field searches
+require the project to pass type checking. Select a parameter, local variable
+or pattern binding to see where that binding is used in its function.
 
 ## Inspect a Rust project before porting it
 
@@ -645,6 +648,13 @@ Pass the name and port together, for example `b"api.example.com:443"`.
 Oxid looks up the name with the system resolver, connects to the first IPv4
 address and verifies the certificate against the original name. The lookup
 can block. Use the numeric API for certificates issued to an IP address.
+
+To keep working while the system looks up a name, call
+`std::net::connect_tls_host_async` with the same address. Call
+`std::net::poll_connect` on the returned file until it succeeds. Error 11
+means the lookup, connection or TLS handshake is still pending. Other errors
+end the attempt. Close the file to cancel. If all eight lookup slots are
+busy, opening the file returns error 11. Try opening it again later.
 
 Install the OpenSSL 3 development headers before building the client.
 OpenSSL checks the system trust store. For a private server, set
@@ -1174,13 +1184,20 @@ works with `--workspace` or `--package NAME` and enables native object reuse.
 
 Each build reloads the manifests, dependency graph, lock and sources. Within
 each graph the compiler reuses a parsed module only when its path, position
-and bytes still match. It checks visibility, types and ownership again.
-Closing the session discards the parsed modules.
+and bytes still match. If all sources, dependency aliases and build settings
+for an executable are unchanged, Oxid can reuse its checked program. Editing
+a shared dependency rechecks each program that uses it, including visibility,
+types and ownership. Independent programs can still reuse their results.
+
+The session shares up to 64 MiB of generated code equally among the graphs.
+Larger programs still build and reuse parsed modules. Closing the session
+discards the in-memory results.
 
 For scripts, add `--message-format=json`. Wait for a `build-session` record
-with `success`, `parsed_modules` and `reused_modules` before sending a blank
-line (LF or CRLF). Counts include each copy of a shared dependency in the
-graphs checked for the workspace lock.
+with `success`, `parsed_modules`, `reused_modules` and `reused_graphs` before
+sending a blank line (LF or CRLF). Module counts include each copy of a shared
+dependency in the graphs checked for the workspace lock. `reused_graphs`
+counts complete programs reused from the previous request.
 
 ## Share source packages
 

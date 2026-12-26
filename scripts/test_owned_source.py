@@ -281,8 +281,10 @@ with (root/'events').open('a') as f:
 print(name+' stdout',flush=True);print(name+' stderr',file=sys.stderr,flush=True)
 if mode=='wait':
  signal.signal(signal.SIGTERM,signal.SIG_IGN)
- child=subprocess.Popen([sys.executable,'-c','import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(60)'])
- (root/(name+'.pids')).write_text(str(os.getpid())+' '+str(child.pid))
+ child=subprocess.Popen([sys.executable,'-c',
+     'import os,pathlib,signal,sys,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);'
+     'pathlib.Path(sys.argv[1]).write_text(str(os.getppid())+" "+str(os.getpid()));time.sleep(60)',
+     str(root/(name+'.pids'))])
  time.sleep(60)
 if mode=='fail': print(name+': PASS',flush=True);sys.exit(23)
 if mode=='empty': sys.exit(0)
@@ -332,9 +334,30 @@ print(name+': PASS',flush=True)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and Path("/proc").is_dir(), "descendant liveness proof requires Linux /proc")
     def test_timeout_kills_worker_and_descendant(self):
+        import subprocess
         import time
-        self.assertEqual(self.run_jobs([self.job('wait', 'wait')], timeout=.2), 124)
-        for pid in map(int, (self.root / 'wait.pids').read_text().split()):
+        from unittest import mock
+        import verify_owned_source as harness
+
+        # The child publishes both IDs after installing its signal handler.
+        # Exercise the actual timeout and process group cleanup after startup.
+        pids = self.root / 'wait.pids'
+        launch = subprocess.Popen
+
+        def start_ready(*args, **kwargs):
+            process = launch(*args, **kwargs)
+            deadline = time.monotonic() + 5
+            while process.poll() is None and time.monotonic() < deadline:
+                if pids.exists() and pids.stat().st_size:
+                    break
+                time.sleep(.01)
+            return process
+
+        with mock.patch.object(harness.subprocess, "Popen", start_ready):
+            self.assertEqual(self.run_jobs([self.job('wait', 'wait')], timeout=.2), 124)
+        processes = pids.read_text().split()
+        self.assertEqual(len(set(processes)), 2)
+        for pid in map(int, processes):
             for _ in range(100):
                 try: content = Path(f'/proc/{pid}/stat').read_text()
                 except (FileNotFoundError, ProcessLookupError): break
