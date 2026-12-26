@@ -148,7 +148,7 @@ Read fields with the [JSON library](packages/json/README.md) or look up values b
 
 Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file. On Linux, [retry a command](apps/retry/README.md) with a time limit for each attempt.
 
-Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. You can also [convert standalone Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`.
+Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including calls within the same file.
 
 Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array.
 

@@ -147,7 +147,7 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 用[檔案工作程序](apps/file-worker/README.md) 計算檔案大小、重試找不到的檔案或取消工作。加上 `--jobs 4 --timeout-ms 2000`，就能同時讀取最多四個檔案，每個檔案限時兩秒。在 Linux 上，也可以用 [retry](apps/retry/README.md) 重試命令，並為每次執行設定時限。
 
-從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也可將使用 `i32` 和 `bool` 的[獨立 Rust 函式轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)。
+從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也能將同一檔案中使用 `i32` 和 `bool` 的 [Rust 函式及其呼叫轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)。
 
 建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。
 
