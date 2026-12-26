@@ -769,7 +769,10 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
             Some(root.span),
         ));
     }
-    let plan = ExecutionPlan::build(witness).map_err(|e| reject(e.name, e.span))?;
+    let mut plan = ExecutionPlan::build(witness).map_err(|e| reject(e.name, e.span))?;
+    if policy.hosted() && !debug {
+        plan.share_resource_transfers();
+    }
     accounting.metrics.plan_bytes = plan.metadata_bytes();
     accounting.metrics.metadata_peak = accounting.metrics.metadata_peak.max(plan.metadata_bytes());
     let limits = limits.bounded_for(policy);
@@ -800,7 +803,7 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
         names,
     )?;
     let inherited_emitter_transient = add(
-        if plan.uses_enum_record_nesting() {
+        if composition::enabled(&plan) {
             composition::control_bytes()
         } else {
             0

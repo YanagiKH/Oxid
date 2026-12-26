@@ -61,8 +61,8 @@ FIXTURE_INPUTS = (('compiler/native/tests/fixtures/comments.ox',
   51,
   '1ec8b81b351357a5b5597aad6cfa9fd31e56d949d97bb3bf7d3548313107af11'))
 CASES_JSON = ('compiler/native/tests/cases.json',
- 83194,
- 'ebfeaa5a93ffb73a244f7ae78c0dae704ecfc7a2edf98f420381c24ddc6321aa')
+ 83341,
+ '41f3a995c32c48c20675e60a77d94a2b9518ab0d52bd406e89cdbc1bcc9eead6')
 CASE_NAMES = ('forward',
  'control',
  'scopes',
@@ -95,6 +95,7 @@ CASE_NAMES = ('forward',
  'last-live-frame',
  'call-frame-limit',
  'i32-array-inferred',
+ 'unused-read-stdin',
  'unsupported-import',
  'unterminated-comment',
  'overflow-add',
@@ -592,11 +593,11 @@ def parse_cases(inputs):
         cases = json.loads(inputs[CASES_JSON[0]].decode("utf-8"), object_pairs_hook=unique_object)
     except (ValueError, UnicodeError) as error:
         raise RuntimeError("invalid scalar compiler case manifest: " + str(error)) from error
-    require(isinstance(cases, list) and len(cases) == 453
+    require(isinstance(cases, list) and len(cases) == 454
             and all(isinstance(case, dict) for case in cases),
-            "scalar compiler acceptance requires all 453 cases")
+            "scalar compiler acceptance requires all 454 cases")
     require(tuple(case.get("name") for case in cases) == CASE_NAMES
-            and len(set(CASE_NAMES)) == 453,
+            and len(set(CASE_NAMES)) == 454,
             "scalar compiler acceptance case names or order changed")
     sources, referenced = {}, []
     for case in cases:
@@ -626,7 +627,7 @@ def parse_cases(inputs):
     require(len(referenced) == 11 and set(referenced) == set(FIXTURE_FILES),
             "scalar compiler file fixtures must each be exercised once")
     require({kind: sum(case["kind"] == kind for case in cases) for kind in ("value", "reject", "runtime")}
-            == {"value": 191, "reject": 166, "runtime": 96},
+            == {"value": 192, "reject": 166, "runtime": 96},
             "scalar compiler positive, negative or runtime case census changed")
     return cases, sources
 

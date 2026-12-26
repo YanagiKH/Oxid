@@ -53,6 +53,7 @@ pub struct FieldPath { pub code: i64, pub depth: i32, pub ty: i32, pub pointer: 
 pub struct RecordShape { pub width: i32, pub alignment: i32, pub dense: i32, pub leaves: i32 }
 
 pub struct Compiler {
+    pub package_edges: ByteBuf,
     pub source: ByteBuf, pub source_path: ByteBuf, pub literals: ByteBuf, pub sources: Vec<SourceModule>, pub imports: Vec<Import>,
     pub tokens: Vec<Token>, pub params: Vec<Parameter>, pub functions: Vec<Function>,
     pub records: Vec<Record>, pub fields: Vec<Field>,
@@ -63,7 +64,7 @@ pub struct Compiler {
     pub target: i32, pub process_entry: bool, pub uses_argument_count: bool,
     pub uses_argument_bytes: bool, pub argument_status: i32,
     pub uses_binary_io: bool, pub read_status: i32, pub write_status: i32, pub uses_time: bool, pub uses_random: bool,
-    pub uses_environment: bool,
+    pub uses_environment: bool, pub stdin_status: i32, pub stdout_status: i32,
     pub uses_termination: bool,
     pub byte_buffer: i32, pub growth_status: i32,
     pub file_owner: i32, pub file_open_result: i32, pub file_status: i32,
@@ -74,6 +75,7 @@ pub struct Compiler {
 
 pub fn new_compiler(source: ByteBuf, source_path: ByteBuf, target: i32, process_entry: bool) -> Compiler {
     return Compiler {
+        package_edges: bytes_new(),
         source: source, source_path: source_path, literals: bytes_new(), sources: new::<SourceModule>(), imports: new::<Import>(),
         tokens: new::<Token>(), params: new::<Parameter>(),
         records: new::<Record>(), fields: new::<Field>(),
@@ -84,7 +86,7 @@ pub fn new_compiler(source: ByteBuf, source_path: ByteBuf, target: i32, process_
         next_slot: 0, target: target, process_entry: process_entry, uses_argument_count: false,
         uses_argument_bytes: false, argument_status: -1,
         uses_binary_io: false, read_status: -1, write_status: -1, uses_time: false, uses_random: false,
-        uses_environment: false,
+        uses_environment: false, stdin_status: -1, stdout_status: -1,
         uses_termination: false,
         byte_buffer: -1, growth_status: -1,
         file_owner: -1, file_open_result: -1, file_status: -1,
@@ -319,6 +321,22 @@ fn standard_variant(c: &Compiler, variant_id: i32, name: i32) -> bool {
         let memory = b"MemoryLimit";
         return word(&*c.source, spelling.start, spelling.end, &memory);
     }
+    if variant_id == -14 {
+        let full = b"Full";
+        return word(&*c.source, spelling.start, spelling.end, &full);
+    }
+    if variant_id == -15 {
+        let io_error = b"IoError";
+        return word(&*c.source, spelling.start, spelling.end, &io_error);
+    }
+    if variant_id == -16 {
+        let complete = b"Complete";
+        return word(&*c.source, spelling.start, spelling.end, &complete);
+    }
+    if variant_id == -17 {
+        let invalid = b"InvalidInput";
+        return word(&*c.source, spelling.start, spelling.end, &invalid);
+    }
     let opened = b"Opened";
     return variant_id == -13 && word(&*c.source, spelling.start, spelling.end, &opened);
 }
@@ -532,8 +550,15 @@ pub fn needs_drop(c: &Compiler, ty: i32) -> bool {
     return row.needs_drop;
 }
 
-pub fn is_binary_io_binding(binding: i32) -> bool { return binding >= -5 && binding <= -3; }
+pub fn read_stdin_binding() -> i32 { return -59; }
+pub fn write_stdout_binding() -> i32 { return -60; }
+pub fn stdin_status_binding() -> i32 { return -61; }
+pub fn stdout_status_binding() -> i32 { return -62; }
+pub fn is_binary_io_binding(binding: i32) -> bool {
+    return (binding >= -5 && binding <= -3) || binding == read_stdin_binding() || binding == write_stdout_binding();
+}
 
+pub fn package_mode(c: &Compiler) -> bool { return bytes_len(&*c.package_edges) != 0; }
 pub fn child_module(c: &Compiler, parent: i32, name: i32, fold_case: bool) -> i32 {
     let mut index = 1;
     while index < len(&*c.sources) {
@@ -549,9 +574,18 @@ pub fn child_module(c: &Compiler, parent: i32, name: i32, fold_case: bool) -> i3
 pub fn path_module(c: &Compiler, start: i32, function_name: i32, requester: i32) -> i32 {
     let mut parent = 0;
     let mut component = start;
+    let end = bytes_len(&*c.package_edges);
+    // In a project, each source has a separate crate root. A qualified
+    // name can cross that boundary only on an explicit dependency edge.
+    if end != 0 && component == function_name { return requester; }
     while component < function_name {
         let child = child_module(&*c, parent, component, false);
         if child < 0 { return -1; }
+        if end != 0 && requester > 0 {
+            let width = len(&*c.sources) - 1;
+            let at = end - width * width + (requester - 1) * width + child - 1;
+            if at < 0 || at >= end || code(&*c.package_edges, at) != 49 { return -1; }
+        }
         let row = c.sources[child];
         if !row.public && !within(&*c, requester, parent) { return -1; }
         parent = child;

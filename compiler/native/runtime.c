@@ -23,8 +23,48 @@
 #include "../../native/typed_termination.c"
 #endif
 
+/* Read into private storage so an I/O error leaves every i32 cell intact.
+ * The input may point into an unaligned field of a record. */
+static uint64_t scalar_read_stdin(uint8_t *cells, int32_t length) {
+    uint8_t staged[1024];
+    if (length < 0 || length > 1024 || (length && !cells)) return 2;
+    int32_t count = 0;
+    while (count < length) {
+        int32_t status = __oxid_read_stdin_byte(staged + count);
+        if (status == -1) continue;
+        if (status < 0) return 2;
+        if (status == 0) break;
+        ++count;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        const int32_t value = staged[i];
+        memcpy(cells + i * sizeof value, &value, sizeof value);
+    }
+    return count == length ? 0 : ((uint64_t)count << 32) | 1;
+}
+
+static uint64_t scalar_write_stdout(const uint8_t *cells, int32_t length) {
+    uint8_t staged[1024];
+    if (length < 0 || length > 1024 || (length && !cells)) return 1;
+    for (int32_t i = 0; i < length; ++i) {
+        int32_t value;
+        memcpy(&value, cells + i * sizeof value, sizeof value);
+        if (value < 0 || value > 255) return 1;
+        staged[i] = (uint8_t)value;
+    }
+    for (int32_t i = 0; i < length;) {
+        const int32_t status = __oxid_write_stdout_byte(staged + i);
+        if (status == -1) continue;
+        if (status != 1) return ((uint64_t)i << 32) | 2;
+        ++i;
+    }
+    return 0;
+}
+
 /* The low word selects the status variant. The high word holds its i32 value. */
 uint64_t __oxid_scalar_binary_io(int32_t operation, uint8_t *bytes, int32_t length) {
+    if (operation == 3) return scalar_read_stdin(bytes, length);
+    if (operation == 4) return scalar_write_stdout(bytes, length);
     const uint32_t error_tag = operation == 0 ? 2 : 1;
     if (operation < 0 || operation > 2 || length < 0 || (length && !bytes)) {
         return ((uint64_t)EINVAL << 32) | error_tag;

@@ -11,6 +11,21 @@ Build and use it from the repository root:
 python3 compiler/native/build.py input.ox output --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
 ```
 
+To build a local command-line project with Python 3.11 or later, pass its
+directory to `--project`. The manifest selects the default profile.
+
+```sh
+python3 compiler/native/build.py --project apps/frame-filter ./frame-filter --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
+```
+
+Use `src/main.ox`, `edition = "typed-preview"` and `entry-mode = "process"`.
+Declare up to 32 local libraries under `[dependencies]`, for example
+`codec = "packages/codec"`. Each library needs an `oxid.toml` and one
+`src/lib.ox` file. A library can import another listed library by declaring
+the same alias and a sibling path such as `codec = "../codec"`.
+Use the full Oxid toolchain for locked projects, registry dependencies,
+additional modules, custom execution settings or project tests.
+
 To rebuild the compiler, pass `compiler/native/src/main.ox` as the input
 and add `--profile release --entry-mode process`. Use the resulting executable
 as `--compiler` to build another program or repeat the rebuild.
@@ -70,6 +85,12 @@ In process mode, `std::io::read_some(&mut bytes)` reads from stdin.
 `write_some(&bytes)` writes to stdout, and `write_stderr(&bytes)` writes to
 stderr. Match `ReadSomeStatus` or `WriteSomeStatus` for the transferred byte
 count, end of input or an operating system error.
+For an `i32` buffer, `std::io::read_stdin(&mut frame)` fills the buffer or
+returns `ReadStatus::Eof(n)` with the number of bytes received. On
+`ReadStatus::IoError` the buffer stays unchanged. In process mode,
+`std::io::write_stdout(&frame)` checks that every value is in 0–255 before
+writing. Match `WriteStatus::Complete`, `InvalidInput` or `IoError(n)`,
+where `n` counts bytes already written.
 Use `std::time::monotonic_millis()` to measure elapsed time and
 `std::time::unix_millis()` for a Unix timestamp. Use `std::time::sleep_millis(ms)`
 to pause the current thread. These functions work in result and process mode.
@@ -131,6 +152,7 @@ as `4294967295u32` or `18446744073709551615u64`. Use `.to_u32_checked()`,
 A conversion stops the program if the value is outside the target range.
 
 Use `[i32; 3]` for a fixed array type and `[10, 20, 30]` for a value.
+For an empty array, specify its type as in `let empty: [i32; 0] = [];`.
 An array holds up to 1024 values of the same type. Use `i32`, `i64`, `u8`,
 `u32`, `u64`, `bool` or `char`. Passing or assigning a whole array moves it. Use a new value to reinitialize
 a mutable binding after a move. A loop can move arrays and owned structs declared inside its body.
@@ -224,7 +246,8 @@ Separate nested fields can be borrowed mutably together. A borrow of an
 entire struct overlaps any borrow of its fields.
 
 Declare `enum Value { Empty, Count(i64) }` and construct `Value::Count(42i64)`.
-A variant can carry one scalar, fixed array or struct.
+A variant can carry one scalar, fixed array, struct or another enum.
+Match the outer variant first, then match the value it contains.
 Match a binding and give one arm for each variant.
 
 ```rust
@@ -243,8 +266,8 @@ variants through an imported type name or a path such as
 Calls can be recursive. Compiled programs allow up to 128 active Oxid function
 calls including `main`. The next call exits with status 1 and reports
 `call depth limit exceeded` on standard error. Non-unit functions must return on
-all paths. Loop conditions are checked conservatively. External package imports,
-nested enums, other reference forms, user-defined generics, text strings, nested arrays
+all paths. Loop conditions are checked conservatively. Registry imports,
+other reference forms, user-defined generics, text strings, nested arrays
 and other integer types are unsupported.
 
 Declare `mod math;` in the entry file to load `math.ox`. Inside `math.ox`,

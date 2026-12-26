@@ -43,7 +43,7 @@ fn target_code(flag: &[u8]) -> i32 {
 
 pub fn load() -> Input {
     let argc = arg_count();
-    if argc < 2 || argc > 4 { return Input::Failed(64); }
+    if argc < 2 || argc > 5 { return Input::Failed(64); }
     let mut path = new();
     if !grown(try_resize(&mut path, 4096, 0u8)) { return Input::Failed(68); }
     let mut platform = 0;
@@ -59,7 +59,7 @@ pub fn load() -> Input {
             ArgStatus::TooLong => { return Input::Failed(64); },
         }
     }
-    let process_entry = argc == 4;
+    let process_entry = argc >= 4;
     if process_entry {
         let process = b"--entry-mode=process";
         let mode = arg_bytes(3, &mut path);
@@ -84,6 +84,51 @@ pub fn load() -> Input {
         FileInput::Loaded(bytes) => { return Input::Loaded(new_compiler(bytes, path, platform, process_entry)); },
         FileInput::Failed(status_code) => { return Input::Failed(status_code); },
     }
+}
+
+// Alias names are lexed separately, after the entry file's EOF. No tokens
+// are inserted into a package's source and its line numbers stay intact.
+pub fn load_packages(c: &mut Compiler) -> () {
+    if arg_count() != 5 { return; }
+    let prefix = b"--packages=";
+    if !grown(try_resize(&mut *c.package_edges, 4096, 0u8)) { c.error = 68; return; }
+    let input = arg_bytes(4, &mut *c.package_edges);
+    match input {
+        ArgStatus::Copied(size) => { truncate(&mut *c.package_edges, size); },
+        ArgStatus::TooSmall(required) => { c.error = 64; return; },
+        ArgStatus::Missing => { c.error = 64; return; },
+        ArgStatus::TooLong => { c.error = 64; return; },
+    }
+    let end = len(&*c.package_edges);
+    let first = 11;
+    if end <= first || !word(&*c.package_edges, 0, first, &prefix) { c.error = 64; return; }
+    let mut split = first;
+    while split < end && byte_code(&*c.package_edges, split) != 58 { split = split + 1; }
+    if split == end || split == first { c.error = 64; return; }
+    let start = len(&*c.source);
+    if !grown(try_extend(&mut *c.source, &*c.package_edges[first..split])) { c.error = 68; return; }
+    let mut name = vector_len(&*c.tokens);
+    let stop = len(&*c.source);
+    crate::lexer::scan_range(&mut *c, start, stop);
+    while c.error == 0 {
+        let alias = token(&*c, name);
+        if alias.kind != 1 || alias.end - alias.start > 64 || vector_len(&*c.sources) > 32
+            || crate::model::child_module(&*c, 0, name, true) >= 0 { c.error = 64; return; }
+        load_module(&mut *c, 0, name, false);
+        if c.error != 0 { return; }
+        let separator = token(&*c, name + 1);
+        if separator.kind == 0 { break; }
+        if separator.kind != 26 { c.error = 64; return; }
+        name = name + 2;
+    }
+    if c.error != 0 { return; }
+    let width = vector_len(&*c.sources) - 1;
+    if end - split - 1 != width * width { c.error = 64; return; }
+    for edge in split + 1..end {
+        let flag = byte_code(&*c.package_edges, edge);
+        if flag != 48 && flag != 49 { c.error = 64; return; }
+    }
+    return;
 }
 
 fn load_file(path: &[u8], remaining: i32) -> FileInput {
