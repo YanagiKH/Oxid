@@ -69,6 +69,6 @@ GPU／分散式訓練、完整 Rust crate／procedural macro 相容、完整 Pyt
 
 目前 CI 將 `9ff8ef90a26f003f4616838dfc186fa3bfb6845c` 的歷史認證重播與當前 compiler／專案／native 回歸分開。歷史結果維持原有來源範圍；current 結果依其實際 commit 與平台判定，不能重新發出未執行的歷史私有認證。完整說明及重現命令見 [project workflow validation](architecture/project-workflow-validation.md)。
 
-`scripts/check_release_gates.py` 檢查技術缺口清冊及 tag／`Cargo.toml` 版本一致性；完整 G1–G10 技術驗收尚未實作並取得通過結果前，stable v1 發布保持阻擋。修改清冊狀態、列出證據檔名或單獨取得 CI 綠燈，均不代替上述驗收。release workflow 仍須通過驗證後才打包並發布。
+`scripts/check_release_gates.py` 檢查技術缺口清冊及 tag／`Cargo.toml` 版本一致性；完整 G1–G10 技術驗收尚未實作並取得通過結果前，stable v1 發布保持阻擋。修改清冊狀態、列出證據檔名或單獨取得 CI 綠燈，均不代替上述驗收。打包前，GitHub Actions 會核對同一次執行的提交版本、平台、必要工作與測試結果，並保留 `release-jobs.json`。如需重試，請重新執行整個工作流程，避免沿用上次的部分結果。
 
 原始路線圖保留為 35,028 bytes，SHA-256 `09c787fd6ffe72db1d5aa1df9c49214b3e77e760d2689fe8e5d04405fa429b09`；本頁更新不改動其內容。
