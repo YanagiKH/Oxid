@@ -145,7 +145,7 @@ Use one matching Oxid library per executable. Libraries share symbol names
 even when argument types differ. Before calling `Library::linked()`, ensure
 that the linker and, for shared libraries, the loader select the trusted
 library built with this module. Keep it loaded for the lifetime of all handle
-copies. The file hashes in `metadata.json` help check the pair.
+copies and returned results. The file hashes in `metadata.json` help check the pair.
 
 The module fixes the argument count at compile time. Pass `[]` for a function
 with no arguments. The build flags select the method:
@@ -155,8 +155,9 @@ with no arguments. The build flags select the method:
 | `--rust` | `pricing.call([1250, 3, 2])` | An integer or Boolean, or the error status |
 | `--rust --callback` | `pricing.visit([1250, 3, 2], \|total\| println!("{total}"))` | Calls the closure once on success. A Rust panic that unwinds resumes after the native call returns. |
 | `--rust --batch` | `pricing.batch(&[[1250, 3, 2]], &mut totals)` | Writes one `i32` per row. On failure, `BatchError` gives the status and completed row count. |
+| `--rust --owned-batch` | `pricing.owned_batch(&[[1250, 3, 2]])` | Returns a read-only array or an error status. |
 
-Batch inputs and outputs stay owned by Rust. Pass an output slice with one
+With `--batch`, inputs and outputs stay owned by Rust. Pass an output slice with one
 slot per input row. A length mismatch leaves the output untouched. Boolean
 rows produce `0` or `1`.
 
@@ -288,6 +289,73 @@ completed rows. It can release both arrays and the context. Keep the function
 and library loaded until return and handle any exceptions inside the callback.
 Use separate buffers and contexts for concurrent calls.
 
+## Keep a batch after the call
+
+Use `--owned-batch` when the results must outlive the inputs. The library
+asks the caller for storage, calculates every row and returns one read-only
+array. A failed calculation frees that storage and leaves the result empty.
+
+```sh
+oxid --edition typed-preview library --owned-batch --rust --export crate::line_total \
+  --profile release --output dist/pricing-owned pricing.ox
+```
+
+In Rust the generated module allocates the rows and releases them on drop.
+You can move the result to another thread.
+
+```rust
+#[path = "dist/pricing-owned/oxid_library.rs"]
+mod pricing;
+
+fn main() {
+    let library = unsafe { pricing::Library::linked() };
+    let totals = library.owned_batch(&[[1250, 3, 2], [450, 2, 1]]).unwrap();
+    std::thread::spawn(move || assert_eq!(&*totals, &[1875, 900])).join().unwrap();
+}
+```
+
+In C start with a zero-initialized owner. The allocator receives a row count.
+Return storage for that many `int32_t` values, aligned and separate from the
+input and owner. Return null if allocation fails.
+
+```c
+#include "oxid_library.h"
+#include <stdlib.h>
+
+static void *reserve(void *context, uint64_t rows) {
+    (void)context;
+    return malloc(rows * sizeof(int32_t));
+}
+static void discard(void *context, void *data, uint64_t rows) {
+    (void)context;
+    (void)rows;
+    free(data);
+}
+
+int main(void) {
+    int32_t args[] = {1250, 3, 2, 450, 2, 1};
+    oxid_results_v1 totals = {0};
+    int status = oxid_library_owned_batch_v1(args, 6, 2, &totals, reserve, discard, NULL);
+    if (status) return status;
+    int valid = totals.rows == 2 && totals.data[0] == 1875 && totals.data[1] == 900;
+    oxid_library_release_v1(&totals);
+    return !valid;
+}
+```
+
+Provide both callbacks, including for an empty batch. Zero rows need no
+allocation. The maximum is 1,000,000 rows and all rows share the fuel limit.
+A Boolean result occupies one `int32_t` per row, either `0` or `1`.
+
+Release each successful nonempty result before unloading the library.
+Keep the callbacks, allocator state and memory alive until release. A second
+release of the same empty owner is harmless. Do not copy the owner or use
+its data after release. Transfer it between threads only with exclusive
+access and a thread-safe allocator. Callbacks must return normally.
+
+The [Python example](../tests/fixtures/native_library/owned.py) shows how
+to keep the `ctypes` callbacks and buffers alive through release.
+
 ## Errors and limits
 
 Use the generated header for the selected function and delivery mode.
@@ -301,6 +369,7 @@ when loading a library with a different source signature.
 | `2` | Division or remainder by zero. |
 | `3` | Execution allowance exhausted. |
 | `4` | Invalid buffer, batch length or callback pointer. |
+| `5` | The allocator for `--owned-batch` returned null. |
 
 In the default interface, errors leave the output unchanged. Supply live, writable storage
 of the type and alignment specified in the generated header. Each invocation

@@ -5,6 +5,7 @@ use super::*;
 use crate::frontend::{
     native_library::{
         Delivery, Linkage, Options, ScalarResult, Signature, BATCH_SYMBOL, CALLBACK_SYMBOL,
+        OWNED_BATCH_SYMBOL, RELEASE_SYMBOL,
     },
     project::ProjectSources,
 };
@@ -32,6 +33,13 @@ const RUST: &str = "oxid_library.rs";
 const HEADER: &str = "oxid_library.h";
 const IMPORT_LIBRARY: &str = "oxid_library.lib";
 const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
+    if matches!(delivery, Delivery::OwnedBatch) {
+        return if cfg!(target_os = "macos") {
+            "_oxid_library_abi_version\n_oxid_library_owned_batch_v1\n_oxid_library_release_v1\n"
+        } else {
+            "{ global: oxid_library_abi_version; oxid_library_owned_batch_v1; oxid_library_release_v1; local: *; };\n"
+        };
+    }
     if matches!(delivery, Delivery::Batch) {
         return if cfg!(target_os = "macos") {
             "_oxid_library_abi_version\n_oxid_library_batch_v1\n"
@@ -58,10 +66,8 @@ const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
     }
 }
 
-const LINK_ARGUMENT_COUNT: usize = if cfg!(target_os = "macos") {
+const LINK_ARGUMENT_COUNT: usize = if cfg!(any(target_os = "macos", windows)) {
     16
-} else if cfg!(windows) {
-    15
 } else {
     14
 };
@@ -112,7 +118,7 @@ struct PublicationBank {
     source_files: [&'static crate::frontend::source::SourceFile; 2],
     source_paths: [&'static str; 2],
     status: Statuses,
-    status_values: [i32; 5],
+    status_values: [i32; 6],
     counts: [usize; 8],
 }
 pub(super) const CONTROL_BYTES: usize = size_of::<PublicationBank>();
@@ -230,15 +236,19 @@ impl Serialize for Parameters {
         sequence.end()
     }
 }
-struct Statuses;
+struct Statuses(Delivery);
 impl Serialize for Statuses {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut row = serializer.serialize_struct("Statuses", 5)?;
+        let owned = self.0 == Delivery::OwnedBatch;
+        let mut row = serializer.serialize_struct("Statuses", 5 + usize::from(owned))?;
         row.serialize_field("success", &0)?;
         row.serialize_field("overflow", &1)?;
         row.serialize_field("division_by_zero", &2)?;
         row.serialize_field("fuel", &3)?;
         row.serialize_field("invalid_output", &4)?;
+        if owned {
+            row.serialize_field("allocation_failed", &5)?;
+        }
         row.end()
     }
 }
@@ -301,7 +311,10 @@ impl Serialize for Metadata<'_> {
             row.serialize_field("linkage", "static")?;
         }
         row.serialize_field("export", &self.options.export)?;
-        if self.options.delivery == Delivery::Batch {
+        if self.options.delivery == Delivery::OwnedBatch {
+            row.serialize_field("symbol", OWNED_BATCH_SYMBOL)?;
+            row.serialize_field("release", RELEASE_SYMBOL)?;
+        } else if self.options.delivery == Delivery::Batch {
             row.serialize_field("symbol", BATCH_SYMBOL)?;
             row.serialize_field("finish", "void(void*,int32_t,uint64_t)")?;
         } else if self.options.delivery == Delivery::Callback {
@@ -312,7 +325,7 @@ impl Serialize for Metadata<'_> {
         }
         row.serialize_field("parameters", &Parameters(self.signature.parameters))?;
         row.serialize_field("result", self.signature.result.name())?;
-        row.serialize_field("statuses", &Statuses)?;
+        row.serialize_field("statuses", &Statuses(self.options.delivery))?;
         row.serialize_field("target", self.target)?;
         row.serialize_field(
             "profile",
@@ -599,7 +612,9 @@ pub(in crate::frontend) fn compile(
             "/DEFAULTLIB:libcmt",
             "/DEFAULTLIB:libvcruntime",
             "/EXPORT:oxid_library_abi_version",
-            if options.delivery == Delivery::Batch {
+            if options.delivery == Delivery::OwnedBatch {
+                "/EXPORT:oxid_library_owned_batch_v1"
+            } else if options.delivery == Delivery::Batch {
                 "/EXPORT:oxid_library_batch_v1"
             } else if options.delivery == Delivery::Callback {
                 "/EXPORT:oxid_library_visit_v1"
@@ -611,8 +626,15 @@ pub(in crate::frontend) fn compile(
             },
             "program.o",
             "/OUT:complete/oxid_library.dll",
+            "/EXPORT:oxid_library_release_v1",
         ];
-        run(&builder, &arguments.map(OsStr::new), &workspace.0, None)?;
+        let count = arguments.len() - usize::from(options.delivery != Delivery::OwnedBatch);
+        run(
+            &builder,
+            &arguments.map(OsStr::new)[..count],
+            &workspace.0,
+            None,
+        )?;
     } else if cfg!(target_os = "macos") {
         // The scalar object is self-contained. Pin the Mach-O deployment
         // version without adding a dependency on a local SDK or runtime.
