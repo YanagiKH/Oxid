@@ -28,6 +28,10 @@ use crate::model::termination_requested_binding;
 use crate::model::wait_for_termination_binding;
 use crate::model::wait_for_stdin_binding;
 use crate::model::is_termination_operation;
+use crate::model::read_stdin_binding;
+use crate::model::write_stdout_binding;
+use crate::model::stdin_status_binding;
+use crate::model::stdout_status_binding;
 use crate::model::read_some_binding;
 use crate::model::write_some_binding;
 use crate::model::write_stderr_binding;
@@ -292,13 +296,13 @@ fn layout_nominal(c: &mut Compiler, index: i32, depth: i32) -> () {
         if is_record(field_type) {
             let child = record_index(field_type);
             let declared = c.records[child];
-            allowed = !declared.tagged && (!row.copy || declared.copy)
+            allowed = (row.tagged || !declared.tagged) && (!row.copy || declared.copy)
                 && (!row.public || !field_public || declared.public);
             if allowed {
                 let component = field_dependency(&mut *c, child, depth + 1);
                 if c.error != 0 { return; }
                 row.needs_drop = row.needs_drop || component.needs_drop;
-                if !row.tagged && component.depth >= row.depth { row.depth = component.depth + 1; }
+                if component.depth >= row.depth { row.depth = component.depth + 1; }
             }
         }
         if !allowed { fail(&mut *c); return; }
@@ -308,6 +312,7 @@ fn layout_nominal(c: &mut Compiler, index: i32, depth: i32) -> () {
         row.field_count = row.field_count + 1;
         // Rounding individual fields to eight-byte cells includes padding.
         row.cells = row.cells + value_cells(&*c, field_type);
+        if row.cells > 4096 { c.error = 68; return; }
         if kind(&*c) != 23 { expect(&mut *c, 26); }
     }
     expect(&mut *c, 23);
@@ -489,6 +494,14 @@ fn process_import(c: &mut Compiler, item: Token) -> i32 {
 }
 
 fn stream_import(c: &mut Compiler, item: Token) -> i32 {
+    let stdin = b"read_stdin";
+    let stdout = b"write_stdout";
+    let stdin_type = b"ReadStatus";
+    let stdout_type = b"WriteStatus";
+    if word(&*c.source, item.start, item.end, &stdin) { return read_stdin_binding(); }
+    if word(&*c.source, item.start, item.end, &stdout) { return write_stdout_binding(); }
+    if word(&*c.source, item.start, item.end, &stdin_type) { return stdin_status_binding(); }
+    if word(&*c.source, item.start, item.end, &stdout_type) { return stdout_status_binding(); }
     let read_name = b"read_some";
     let write_name = b"write_some";
     let stderr_name = b"write_stderr";
@@ -592,6 +605,14 @@ fn register_standard_status(c: &mut Compiler, binding: i32) -> i32 {
         count = 4;
         if !status_field(&mut *c, -5, 1) || !status_field(&mut *c, -6, 1)
             || !status_field(&mut *c, -7, 3) || !status_field(&mut *c, -8, 3) { return -1; }
+    } else if binding == stdin_status_binding() {
+        count = 3;
+        if !status_field(&mut *c, -14, 3) || !status_field(&mut *c, -2, 1)
+            || !status_field(&mut *c, -15, 3) { return -1; }
+    } else if binding == stdout_status_binding() {
+        count = 3;
+        if !status_field(&mut *c, -16, 3) || !status_field(&mut *c, -17, 3)
+            || !status_field(&mut *c, -15, 1) { return -1; }
     } else if binding == read_status_binding() {
         count = 3;
         if !status_field(&mut *c, -1, 1) || !status_field(&mut *c, -2, 3)
@@ -655,6 +676,8 @@ fn register_vector_types(c: &mut Compiler) -> () {
 }
 
 fn register_standard_types(c: &mut Compiler) -> () {
+    let mut input = false;
+    let mut output = false;
     let mut read = false;
     let mut write = false;
     let mut arguments = false;
@@ -664,6 +687,8 @@ fn register_standard_types(c: &mut Compiler) -> () {
     for index in 0..len(&*c.imports) {
         let row = c.imports[index];
         let binding = row.path_start;
+        input = input || binding == read_stdin_binding() || binding == stdin_status_binding();
+        output = output || binding == write_stdout_binding() || binding == stdout_status_binding();
         read = read || binding == read_some_binding() || binding == read_status_binding()
             || binding == file_read_binding() || binding == try_wait_binding() || binding == environment_binding();
         write = write || binding == write_some_binding() || binding == write_stderr_binding()
@@ -675,7 +700,9 @@ fn register_standard_types(c: &mut Compiler) -> () {
             || (binding >= vector_operation_binding(6) && binding <= vector_operation_binding(3));
         vectors = vectors || binding == vector_type_binding() || is_vector_operation(binding);
     }
-    if read { c.read_status = register_standard_status(&mut *c, read_status_binding()); }
+    if input { c.stdin_status = register_standard_status(&mut *c, stdin_status_binding()); }
+    if c.error == 0 && output { c.stdout_status = register_standard_status(&mut *c, stdout_status_binding()); }
+    if c.error == 0 && read { c.read_status = register_standard_status(&mut *c, read_status_binding()); }
     if c.error == 0 && write { c.write_status = register_standard_status(&mut *c, write_status_binding()); }
     if c.error == 0 && arguments { c.argument_status = register_standard_status(&mut *c, argument_status_binding()); }
     if c.error == 0 && buffers { c.byte_buffer = register_resource(&mut *c, byte_buffer_binding(), 0); }
@@ -705,7 +732,9 @@ fn resolve_record_imports(c: &mut Compiler) -> () {
             continue;
         }
         let mut target = -1;
-        if row.path_start == read_status_binding() { target = c.read_status; }
+        if row.path_start == stdin_status_binding() { target = c.stdin_status; }
+        else if row.path_start == stdout_status_binding() { target = c.stdout_status; }
+        else if row.path_start == read_status_binding() { target = c.read_status; }
         else if row.path_start == write_status_binding() { target = c.write_status; }
         else if row.path_start == argument_status_binding() { target = c.argument_status; }
         else if row.path_start == byte_buffer_binding() { target = c.byte_buffer; }
@@ -783,7 +812,7 @@ fn resolve_imports(c: &mut Compiler) -> () {
             c.uses_environment = true;
         }
         if is_binary_io_binding(target) {
-            if !c.process_entry { fail(&mut *c); return; }
+            if target != read_stdin_binding() && !c.process_entry { fail(&mut *c); return; }
             c.uses_binary_io = true;
         }
         index = index + 1;

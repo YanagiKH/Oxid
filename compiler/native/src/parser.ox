@@ -37,6 +37,8 @@ use crate::model::is_vector_operation;
 use crate::model::vector_element;
 use crate::model::record_reference;
 use crate::model::is_binary_io_binding;
+use crate::model::read_stdin_binding;
+use crate::model::write_stdout_binding;
 use crate::model::read_some_binding;
 use crate::model::function_visible;
 use crate::model::path_module;
@@ -494,15 +496,19 @@ fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
         return crate::emit::environment_bytes(&mut *c, name, output);
     }
     if is_binary_io_binding(target) {
-        let reading = target == read_some_binding();
+        let reading = target == read_some_binding() || target == read_stdin_binding();
+        let mut element = 4;
+        if target == read_stdin_binding() || target == write_stdout_binding() { element = 1; }
         let outer_loans = len(&*c.loans);
         expect(&mut *c, 20);
-        let view = slice_argument(&mut *c, slice_type(4, reading), depth);
+        let view = slice_argument(&mut *c, slice_type(element, reading), depth);
         expect(&mut *c, 21);
         truncate(&mut *c.loans, outer_loans);
         if c.error != 0 { return invalid(); }
         let mut status = c.write_status;
         if reading { status = c.read_status; }
+        if target == read_stdin_binding() { status = c.stdin_status; }
+        if target == write_stdout_binding() { status = c.stdout_status; }
         return crate::emit::binary_io(&mut *c, target, view, status);
     }
     if target < 0 { fail(&mut *c); return invalid(); }
@@ -1081,7 +1087,11 @@ fn declared(c: &mut Compiler) -> () {
     expect(&mut *c, 28);
     let initializer = c.cursor;
     let mut value = invalid();
-    if kind(&*c) == 65 {
+    let after = token(&*c, initializer + 1);
+    if is_array(expected) && array_count(expected) == 0 && kind(&*c) == 51 && after.kind == 52 {
+        c.cursor = c.cursor + 2;
+        value = Value { ty: expected, id: -1 };
+    } else if kind(&*c) == 65 {
         if writable { fail(&mut *c); return; }
         value = borrow_slice(&mut *c, expected, 0, true);
         if c.error != 0 { return; }

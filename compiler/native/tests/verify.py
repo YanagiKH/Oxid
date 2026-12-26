@@ -713,6 +713,74 @@ def verify_modules(compiler: Path, clang: Path, runtime: Path, reference: Path,
                        "fn read(batch:Batch)->i32{let Batch{row:item}=batch;return item.number;}"
                        "fn main()->i32{let item=Batch{row:Row{number:21}};return read(item)+read(item);}",
         }),
+        ("nested-enum-sibling-modules", 0, True, {
+            "main.ox": "mod messages;mod handle;"
+                       "use crate::messages::Event;use crate::messages::Payload;"
+                       "fn main()->i32{return crate::handle::read(Event::Data(Payload::Pair([20,22])))"
+                       "+crate::handle::read(Event::End);}",
+            "messages.ox": "pub enum Event{Data(Payload),End}pub enum Payload{Empty,Pair([i32;2])}",
+            "handle.ox": "use crate::messages::Event;use crate::messages::Payload;"
+                         "pub fn read(value:Event)->i32{match value{Event::Data(inner)=>{match inner{"
+                         "Payload::Pair(pair)=>{return pair[0]+pair[1];},Payload::Empty=>{return 1;},"
+                         "}},Event::End=>{return 0;},}}",
+        }),
+        ("nested-enum-owns-buffer", 0, True, {
+            "main.ox": """
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new;
+use alloc::bytes::try_resize;
+use alloc::bytes::len;
+enum Body{Bytes(ByteBuf),Empty}
+enum Packet{Data(Body),End}
+fn packet()->Packet{
+    let mut storage=new();
+    try_resize(&mut storage,42,1u8);
+    return Packet::Data(Body::Bytes(storage));
+}
+fn main()->i32{
+    for i in 0..80{
+        let mut p=packet();
+        p=Packet::Data(Body::Empty);
+        p=packet();
+        packet();
+    }
+    let output=packet();
+    match output{
+        Packet::Data(body)=>{match body{
+            Body::Bytes(bytes)=>{return len(&bytes);},
+            Body::Empty=>{return 2;},
+        }},
+        Packet::End=>{return 3;},
+    }
+}
+""",
+        }),
+        ("nested-enum-no-reuse", 65, True, {
+            "main.ox": "enum Inner{Number(i32)}enum Outer{Item(Inner)}"
+                       "fn main()->i32{let data=Inner::Number(42);let first=Outer::Item(data);"
+                       "let second=Outer::Item(data);return 0;}",
+        }),
+        ("nested-enum-inaccessible-payload", 65, True, {
+            "main.ox": "mod rows;fn main()->i32{return 0;}",
+            "rows.ox": "enum Detail{Value(i32)}pub enum Item{Data(Detail)}",
+        }),
+        ("nested-enum-cycle", 65, True, {
+            "main.ox": "enum A{Next(B)}enum B{Next(A)}fn main()->i32{return 0;}",
+        }),
+        ("nested-enum-depth-limit", 68, False, {
+            "main.ox": "enum E0{End}" + "".join(f"enum E{i}{{Next(E{i-1})}}" for i in range(1,9))
+                       + "fn main()->i32{return 0;}",
+        }),
+        ("nested-enum-size-limit", 68, False, {
+            "main.ox": "enum Inner{Buffer([i64;1024])}enum Outer{A(Inner),B(Inner),C(Inner),D(Inner)}"
+                       "fn main()->i32{return 0;}",
+        }),
+        ("empty-array-nonempty-type", 65, True, {
+            "main.ox": "fn main()->i32{let data:[i32;1]=[];return 0;}",
+        }),
+        ("empty-array-needs-element-type", 65, True, {
+            "main.ox": "fn main()->i32{let data=[];return 0;}",
+        }),
         ("composed-struct-enum-payload", 0, True, {
             "main.ox": "struct Inner{number:i32}struct Outer{inner:Inner}"
                        "enum Message{Empty,Data(Outer)}fn main()->i32{"
@@ -1540,6 +1608,151 @@ fn main()->i32{
         (evidence / name).rename(moved)
         observe(name, [str(moved)], mode, True)
     return results
+
+
+def verify_fixed_io(compiler: Path, clang: Path, runtime: Path, reference: Path,
+                    output: Path, timeout: int) -> list[dict]:
+    evidence = output / "fixed-io"
+    evidence.mkdir()
+    source = evidence / "main.ox"
+    source.write_text("""
+use std::io::read_stdin as receive;
+use std::io::ReadStatus as Read;
+use std::io::write_stdout as send;
+use std::io::WriteStatus as Write;
+fn read_count(status:Read,capacity:i32)->i32{
+    match status{Read::Full=>{return capacity;},Read::IoError=>{return -1;},Read::Eof(n)=>{return n;},}
+}
+fn main()->i32{
+    let mut empty:[i32;0]=[];
+    if read_count(receive(&mut empty),0)!=0{return 70;}
+    let zero=send(&empty);
+    match zero{
+        Write::Complete=>{},
+        Write::InvalidInput=>{return 71;},
+        Write::IoError(n)=>{return 72;},
+    }
+    let negative=[10,-1];
+    let rejected=send(&negative);
+    match rejected{
+        Write::InvalidInput=>{},
+        Write::Complete=>{return 77;},
+        Write::IoError(n)=>{return 78;},
+    }
+    let bad=[42,255,256];
+    let invalid=send(&bad);
+    match invalid{
+        Write::InvalidInput=>{},
+        Write::Complete=>{return 79;},
+        Write::IoError(n)=>{return 80;},
+    }
+    let mut data=[97,98,99,100];
+    let n=read_count(receive(&mut data),4);
+    let sent=send(&data);
+    match sent{
+        Write::Complete=>{},
+        Write::InvalidInput=>{return 81;},
+        Write::IoError(count)=>{return 75+count;},
+    }
+    if n<0{return 74;}
+    if n==4{
+        let mut last=[0];
+        let extra=read_count(receive(&mut last),1);
+        if extra==1{return last[0];}
+    }
+    return n;
+}
+""", encoding="ascii")
+    rows = []
+
+    def observe(name, command, environment):
+        for case, payload, expected, status in (
+            ("empty", b"", b"abcd", 0),
+            ("prefix", b"\xff\x00\r", b"\xff\x00\rd", 3),
+            ("full", b"\x00\r\n\xff", b"\x00\r\n\xff", 4),
+            ("next", b"test*", b"test", 42),
+        ):
+            result = subprocess.run(command, cwd=evidence, input=payload, capture_output=True,
+                                    timeout=timeout, env=environment)
+            require((result.returncode, result.stdout, result.stderr) == (status, expected, b""),
+                    name + "-" + case + ": fixed buffer result mismatch: " + repr(result))
+            rows.append(record(evidence, name + "-" + case, command, result))
+
+        # A nonblocking descriptor returns EAGAIN after two bytes. Neither
+        # successful byte may be visible to the caller after the error.
+        reader, writer = os.pipe()
+        try:
+            os.set_blocking(reader, False)
+            require(os.write(writer, b"12") == 2, "short fixture write")
+            partial = subprocess.run(command, cwd=evidence, stdin=reader, capture_output=True,
+                                     timeout=timeout, env=environment)
+        finally:
+            os.close(reader)
+            os.close(writer)
+        require((partial.returncode, partial.stdout, partial.stderr) == (74, b"abcd", b""),
+                name + ": partial read changed the buffer: " + repr(partial))
+        rows.append(record(evidence, name + "-rollback", command, partial))
+
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            closed = subprocess.run(command, cwd=evidence, input=b"abcd", stdout=writer,
+                                    stderr=subprocess.PIPE, timeout=timeout, env=environment)
+        finally:
+            os.close(writer)
+        require((closed.returncode, closed.stderr) == (75, b""),
+                name + ": closed stdout did not report zero progress: " + repr(closed))
+        closed.stdout = b""
+        rows.append(record(evidence, name + "-closed", command, closed))
+
+    observe("reference", [str(reference), "run", str(source), "--edition=typed-preview",
+                          "--entry-mode=process"], None)
+    command = driver.compiler_command(compiler, source, driver.host_target())
+    check_source_rejection("write_stdout requires process mode", run(command, evidence, timeout), source)
+    for profile in ("dev", "release"):
+        driver.build(compiler, source, clang, runtime, evidence / profile, profile, timeout,
+                     evidence / (profile + "-build"), entry_mode="process")
+    source.rename(evidence / "retained.ox")
+    for profile in ("dev", "release"):
+        moved = evidence / ("moved-" + profile)
+        (evidence / profile).rename(moved)
+        observe(profile, [str(moved)], {})
+    source.write_text("""
+use std::io::read_stdin;
+use std::io::ReadStatus;
+fn main()->i32{
+    let mut empty:[i32;0]=[];
+    let status=read_stdin(&mut empty);
+    match status{
+        ReadStatus::Full=>{return 39;},
+        ReadStatus::Eof(n)=>{return n;},
+        ReadStatus::IoError=>{return -2;},
+    }
+}
+""", encoding="ascii")
+    for profile in ("dev", "release"):
+        driver.build(compiler, source, clang, runtime, evidence / profile, profile, timeout,
+                     evidence / (profile + "-read-build"))
+    reference_cmd = [str(reference), "run", str(source), "--edition=typed-preview"]
+    for name, command in (("reference", reference_cmd), ("dev", [str(evidence / "dev")]),
+                          ("release", [str(evidence / "release")])):
+        result = run(command, evidence, timeout, clear_environment=name != "reference")
+        require((result.returncode, result.stdout, result.stderr) == (0, b"39\n", b""),
+                name + ": empty result-mode stdin failed: " + repr(result))
+        rows.append(record(evidence, name + "-empty-result", command, result))
+    for name, imports, expression in (
+        ("shared-input", "read_stdin", "let a=[1];let s=read_stdin(&a);"),
+        ("byte-input", "read_stdin", "let mut a=[1u8];let s=read_stdin(&mut a);"),
+        ("byte-output", "write_stdout", "let a=[1u8];let s=write_stdout(&a);"),
+        ("wrong-status", "write_stdout;use std::io::ReadStatus", "let a=[1];let s:ReadStatus=write_stdout(&a);"),
+    ):
+        source.write_text(f"use std::io::{imports};fn main()->i32{{{expression}return 0;}}",
+                          encoding="ascii")
+        command = driver.compiler_command(compiler, source, driver.host_target(), "process")
+        result = run(command, evidence, timeout)
+        check_source_rejection(name, result, source)
+        rows.append(record(evidence, name, command, result))
+    return rows
 
 
 def verify_binary_io(compiler: Path, clang: Path, runtime: Path, reference: Path,
@@ -2381,6 +2594,8 @@ def verify(args) -> dict:
             report["binary_io"] = verify_binary_io(compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             rebuilt = output / "native-rebuild/deployed/c3" if args.verify_rebuild else compiler
+            report["fixed_io"] = verify_fixed_io(rebuilt, clang, runtime,
+                args.reference.resolve(strict=True), output, args.timeout)
             report["environment"] = verify_environment(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             report["file_reads"] = verify_file_reads(rebuilt, clang, runtime,
