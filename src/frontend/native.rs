@@ -537,7 +537,7 @@ fn compile_inner(
                         .any(|code| module.contains(&format!("call i32 @{helper}(i32 {code},")))
                 })
         };
-        let sqlite = if uses_file_op(&[16, 17, 18]) {
+        let sqlite = if uses_file_op(&[16, 17, 18, 19, 20, 21, 22]) {
             fs::write(workspace.0.join("experimental_sqlite.c"), SQLITE_CORE).map_err(io)?;
             "#define OXID_SQLITE_RUNTIME 1\n"
         } else {
