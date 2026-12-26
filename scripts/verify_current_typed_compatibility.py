@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = '819c91ea4709be2c79c3b060249ca9ba15d84e01'
-REVIEWED_PARENTS = ('ca6e364e9634f91dac505b841839f58a2ce95d30',)
-REVIEWED_TREE = '04edf9cd6625eccc3e880211ce1dfcea94a79a67'
+REVIEWED_SOURCE = '660eca83b3a1d1b77675c615841453ddbbf205e6'
+REVIEWED_PARENTS = ('819c91ea4709be2c79c3b060249ca9ba15d84e01',)
+REVIEWED_TREE = '646bee0d31e0a94ca0cb03bdb8986d54c3956346'
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
@@ -28,7 +28,7 @@ PUBLIC_TESTS = {
     "tests/windows_file_io.rs", "tests/windows_file_runtime.c",
 }
 PUBLIC_TEST_UPDATES = {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
-                       "tests/typed_documentation.rs"}
+                       "tests/typed_documentation.rs", "tests/local_references.rs"}
 PUBLIC_VECTOR_UPDATES = {
     "examples/owned-vector-results/src/main.ox",
     "packages/owned_vec/src/lib.ox",
@@ -80,11 +80,11 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 443, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 445, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 60 and len(modified) == 161 and not added & modified,
+    require(len(added) == 60 and len(modified) == 162 and not added & modified,
             "wrong reviewed compiler delta membership")
     updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
     require(PUBLIC_TESTS <= added and updates <= modified
