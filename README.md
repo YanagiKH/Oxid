@@ -77,7 +77,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 ### Project tools
 
 - **Starter projects:** `new` / `init`, plus HTTP and Discord scaffolds
-- **Everyday checks:** syntax checking, syntax-based `lint`, source formatting, and execution of project tests and examples
+- **Everyday checks:** syntax checking, syntax-based `lint`, source formatting, [editor diagnostics and field completion](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics), and running project tests and examples
 - **Manifest scripts:** reusable commands with quoted arguments, launched without a command shell
 - **Project inspection:** `doctor`, generated API documentation, and benchmark reports for startup, parsing, packaging, and runtime operations
 

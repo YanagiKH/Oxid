@@ -77,7 +77,7 @@ oxid test
 ### 專案工具
 
 - **起始專案：** `new` / `init`，以及 HTTP、Discord 專案範本
-- **日常檢查：** 語法檢查、以語法檢查為基礎的 `lint`、原始碼格式化，以及執行專案測試與範例
+- **日常檢查：** 語法檢查、以語法檢查為基礎的 `lint`、原始碼格式化、[編輯器即時診斷與欄位補全](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics)，以及執行專案測試與範例
 - **Manifest 腳本：** 可重複使用的指令，支援引號參數，直接啟動程序而不經 shell
 - **專案檢視：** `doctor`、API 文件產生，以及啟動、解析、打包與執行環境操作的 benchmark 報告
 
