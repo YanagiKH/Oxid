@@ -233,6 +233,12 @@ TYPED_MANIFEST_PROJECTS = {
         "apps/sequence-training/src/checkpoint.ox",
         "apps/sequence-training/src/network.ox",
     ),
+    "apps/counter-service": (
+        "apps/counter-service/src/main.ox",
+        "apps/counter-service/src/http.ox",
+        "apps/counter-service/src/storage.ox",
+        "apps/counter-service/src/requests_test.ox",
+    ),
     "apps/file-worker": (
         "apps/file-worker/src/main.ox",
         "apps/file-worker/src/jobs.ox",
@@ -314,6 +320,7 @@ TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
     "apps/streaming-training",
     "apps/sequence-training",
     # The dedicated verifier feeds jobs, exercises retries and sends signals.
+    "apps/counter-service",
     "apps/file-worker",
     "packages/owned_vec",
     "packages/file_io",

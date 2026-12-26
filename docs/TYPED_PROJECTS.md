@@ -470,6 +470,9 @@ free port between 1 and 65535. Only programs on the same machine can
 connect. Other local users can connect too, so authenticate clients before
 sharing private data.
 
+Try the [counter service](../apps/counter-service/README.md) to handle several
+HTTP requests at once and save updates between restarts.
+
 This program waits up to five seconds for a connection on port 7878.
 It returns 0 after accepting one client, 1 on timeout, or 2 on failure.
 

@@ -933,6 +933,10 @@ jobs:
         run: |
           python3 -B scripts/verify_file_worker.py target/release/oxid \
             --output "$RUNNER_TEMP/current-macos-native/file-worker" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify concurrent HTTP requests, shutdown and recovery
+        run: |
+          python3 -B scripts/verify_counter_service.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-macos-native/counter-service" --llvm-bin "$OXID_LLVM_BIN"
       - name: Rebuild and run the Oxid compiler on macOS
         shell: bash
         run: |
@@ -1512,6 +1516,10 @@ jobs:
         run: |
           python3 -B scripts/verify_file_worker.py target/release/oxid \
             --output "$RUNNER_TEMP/current-file-worker" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify concurrent HTTP requests, shutdown and recovery
+        run: |
+          python3 -B scripts/verify_counter_service.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-counter-service" --llvm-bin "$OXID_LLVM_BIN"
       - name: Verify native CPU training, gradients and checkpoint recovery
         run: |
           python3 -B scripts/verify_cpu_training.py target/debug/oxid target/release/oxid \
@@ -1618,6 +1626,7 @@ jobs:
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-utf8-text-application
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-native-files
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker
+            ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-counter-service
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-cpu-training
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-math
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-checkpoints
@@ -1812,6 +1821,10 @@ jobs:
         run: |
           python3 -B scripts/verify_file_worker.py target/release/oxid \
             --output "$RUNNER_TEMP/linux-arm64-native/file-worker" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Verify concurrent HTTP requests, shutdown and recovery
+        run: |
+          python3 -B scripts/verify_counter_service.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/counter-service" --llvm-bin "$OXID_LLVM_BIN"
       - name: Run the Oxid-authored compiler and its Linux ARM64 programs
         shell: bash
         run: |

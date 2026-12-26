@@ -181,7 +181,13 @@ class PrivacyCheckoutTests(unittest.TestCase):
             # sources independently; no new fixture or dynamic include shape.
             u8_boundary_source_reads = 2  # rich-source.txt and source-255.txt
             byte_buffer_runtime_reads = 3  # runtime adapter, implementation and header
-            native_file_runtime_reads = 1  # experimental_files.c
+            native_files = ("experimental_files.c", "experimental_tcp.c")
+            native_file_runtime_reads = len(native_files)
+            native_driver = (checkout / "src/frontend/native.rs").read_text()
+            for name in native_files:
+                self.assertEqual(native_driver.count(f'include_str!("../../native/{name}")'), 1)
+                self.assertEqual((checkout / "native" / name).read_bytes(),
+                                 (ROOT / "native" / name).read_bytes())
             program_argument_runtime_reads = 1  # experimental_arguments.c
             termination_runtime_reads = 1  # typed_termination.c
             self.assertEqual((checkout / 'native/typed_termination.c').read_bytes(),
