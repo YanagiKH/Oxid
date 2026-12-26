@@ -1427,10 +1427,7 @@ fn check_impl<const OWNED_VECTOR: bool>(
                             ) if matches!(
                                 loan.referent(),
                                 BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_)
-                            ) =>
-                            {
-                                ()
-                            }
+                            ) => {}
                             (
                                 Some((index, None)),
                                 crate::frontend::ast::ExprKind::BorrowElement {
