@@ -77,7 +77,7 @@ oxid test
 ### プロジェクト用ツール
 
 - **ひな形の作成：** `new` / `init` と HTTP・Discord プロジェクトの生成
-- **日常のチェック：** 構文チェック、構文検証ベースの `lint`、ソースの整形、[エディターでのリアルタイム診断とフィールド補完](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics)、プロジェクト内のテストとサンプルの実行
+- **日常のチェック：** 構文チェック、構文検証ベースの `lint`、ソースの整形、[エディターでのリアルタイム診断と入れ子のフィールド補完](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics)、プロジェクト内のテストとサンプルの実行
 - **マニフェストスクリプト：** 引用符付き引数に対応した再利用可能なコマンド。シェルを介さずプロセスを起動
 - **プロジェクトの確認：** `doctor`、API ドキュメント生成、起動・解析・パッケージ化・ランタイム操作のベンチマークレポート
 
@@ -147,7 +147,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [ファイル処理ワーカー](apps/file-worker/README.md)でバイト数を数え、ファイルが見つからない場合の再試行や処理のキャンセルを試せます。`--jobs 4 --timeout-ms 2000` を指定すると、最大4ファイルを同時に読み込み、1ファイルあたりの制限時間を2秒に設定できます。Linux では [retry](apps/retry/README.md) でコマンドを再試行し、実行ごとに制限時間を設定できます。
 
-C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。`i32` と `bool` を使う [Rust 関数と同じファイル内の関数呼び出しを Oxid に変換](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)することもできます。
+C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。`i32` と `bool` を使う [Rust 関数を Oxid に変換](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)できます。変更可能なローカル変数、ループ、同じファイル内の関数呼び出しに対応しています。
 
 [Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。さらに `result_view = true` を指定すると、結果を[読み取り専用の配列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)として受け取れます。
 

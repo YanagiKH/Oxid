@@ -77,7 +77,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 ### Project tools
 
 - **Starter projects:** `new` / `init`, plus HTTP and Discord scaffolds
-- **Everyday checks:** syntax checking, syntax-based `lint`, source formatting, [editor diagnostics and field completion](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics), and running project tests and examples
+- **Everyday checks:** syntax checking, syntax-based `lint`, source formatting, [editor diagnostics and nested field completion](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics), and running project tests and examples
 - **Manifest scripts:** reusable commands with quoted arguments, launched without a command shell
 - **Project inspection:** `doctor`, generated API documentation, and benchmark reports for startup, parsing, packaging, and runtime operations
 
@@ -148,7 +148,7 @@ Read fields with the [JSON library](packages/json/README.md) or look up values b
 
 Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file. On Linux, [retry a command](apps/retry/README.md) with a time limit for each attempt.
 
-Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including calls within the same file.
+Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including mutable locals, loops and calls within the same file.
 
 Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array. Add `result_view = true` to read the results as a [read-only array](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list).
 
