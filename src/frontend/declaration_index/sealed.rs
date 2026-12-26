@@ -207,7 +207,7 @@ fn current_builtin_endpoint(
             || (sources.text(segments[0])? == "std"
                 && matches!(
                     sources.text(segments[1])?,
-                    "fs" | "net" | "env" | "process" | "time" | "random"
+                    "fs" | "net" | "sqlite" | "env" | "process" | "time" | "random"
                 )))
     {
         return experimental_endpoint(sources, segments, work, at);

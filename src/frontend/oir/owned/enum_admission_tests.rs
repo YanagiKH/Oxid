@@ -38,10 +38,7 @@ fn vector_raw_header_growth_is_one_descriptor_header_and_catalog_padding() {
         size_of::<PreVectorRawHeader>(),
         3 * header + padded_catalog(5)
     );
-    assert_eq!(
-        size_of::<VectorRawHeader>(),
-        4 * header + padded_catalog(9)
-    );
+    assert_eq!(size_of::<VectorRawHeader>(), 4 * header + padded_catalog(9));
     assert_eq!(size_of::<BuiltinOrigins>(), 9);
     assert_eq!(std::mem::align_of::<BuiltinOrigins>(), 1);
     assert_eq!(size_of::<RawOwnedProgram>(), size_of::<VectorRawHeader>());

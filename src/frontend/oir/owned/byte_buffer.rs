@@ -506,12 +506,14 @@ impl Heap {
             let vector = header.capacity == vectors::VECTOR_NODE;
             let owned_vector = header.capacity == owned_vectors::OWNED_VECTOR_NODE;
             let capacity = match header.capacity {
-                files::FILE_NODE | files::ASYNC_NODE | files::TCP_NODE => {
+                files::FILE_NODE | files::ASYNC_NODE | files::TCP_NODE | files::DB_NODE => {
                     let _ = files::close_node(node);
                     if header.capacity == files::ASYNC_NODE {
                         files::ASYNC_CONTROL
                     } else if header.capacity == files::TCP_NODE {
                         files::TCP_CONTROL
+                    } else if header.capacity == files::DB_NODE {
+                        files::DB_CONTROL
                     } else {
                         0
                     }

@@ -55,9 +55,12 @@ pub(in crate::frontend) enum Item {
     ListenLoopback,
     TryAccept,
     EnableTls,
+    SqliteOpen,
+    SqliteExecute,
+    SqliteQueryI32,
 }
 impl Item {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 44] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -99,6 +102,9 @@ impl Item {
         Self::ListenLoopback,
         Self::TryAccept,
         Self::EnableTls,
+        Self::SqliteOpen,
+        Self::SqliteExecute,
+        Self::SqliteQueryI32,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -132,6 +138,9 @@ impl Item {
             Self::ListenLoopback => "listen_loopback",
             Self::TryAccept => "try_accept",
             Self::EnableTls => "enable_tls",
+            Self::SqliteOpen => "open",
+            Self::SqliteExecute => "execute",
+            Self::SqliteQueryI32 => "query_i32",
             Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -169,6 +178,9 @@ impl Item {
             | Self::ListenLoopback
             | Self::TryAccept
             | Self::EnableTls
+            | Self::SqliteOpen
+            | Self::SqliteExecute
+            | Self::SqliteQueryI32
             | Self::FileReadSome
             | Self::TryReadSome
             | Self::WaitReadable
@@ -196,6 +208,13 @@ impl Item {
             ) =>
             {
                 ["std", "net", self.name()]
+            }
+            3 if matches!(
+                self,
+                Self::SqliteOpen | Self::SqliteExecute | Self::SqliteQueryI32
+            ) =>
+            {
+                ["std", "sqlite", self.name()]
             }
             3 => ["std", "fs", self.name()],
             4 => ["std", "env", self.name()],
@@ -230,6 +249,9 @@ impl Item {
             Self::ListenLoopback => Function::ListenLoopback,
             Self::TryAccept => Function::TryAccept,
             Self::EnableTls => Function::EnableTls,
+            Self::SqliteOpen => Function::SqliteOpen,
+            Self::SqliteExecute => Function::SqliteExecute,
+            Self::SqliteQueryI32 => Function::SqliteQueryI32,
             Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -364,6 +386,9 @@ pub(in crate::frontend) enum Function {
     ListenLoopback,
     TryAccept,
     EnableTls,
+    SqliteOpen,
+    SqliteExecute,
+    SqliteQueryI32,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -407,7 +432,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 36] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -441,6 +466,9 @@ impl Function {
         Self::ListenLoopback,
         Self::TryAccept,
         Self::EnableTls,
+        Self::SqliteOpen,
+        Self::SqliteExecute,
+        Self::SqliteQueryI32,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -467,6 +495,9 @@ impl Function {
             Self::ListenLoopback => Item::ListenLoopback,
             Self::TryAccept => Item::TryAccept,
             Self::EnableTls => Item::EnableTls,
+            Self::SqliteOpen => Item::SqliteOpen,
+            Self::SqliteExecute => Item::SqliteExecute,
+            Self::SqliteQueryI32 => Item::SqliteQueryI32,
             Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -490,9 +521,11 @@ impl Function {
     pub fn result_enum(self) -> Option<Enumeration> {
         match self {
             Self::Reserve | Self::Push | Self::Extend | Self::Resize => Some(Enumeration::Grow),
-            Self::ReadSome | Self::FileReadSome | Self::TryReadSome | Self::ReadVariable => {
-                Some(Enumeration::Read)
-            }
+            Self::ReadSome
+            | Self::FileReadSome
+            | Self::TryReadSome
+            | Self::SqliteQueryI32
+            | Self::ReadVariable => Some(Enumeration::Read),
             Self::WriteSome | Self::WriteStderr | Self::FileWriteSome => Some(Enumeration::Write),
             Self::OpenRead
             | Self::OpenRegularRead
@@ -502,11 +535,13 @@ impl Function {
             | Self::OpenAsync
             | Self::ListenLoopback
             | Self::TryAccept
+            | Self::SqliteOpen
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll
             | Self::Close
             | Self::SeekAbsolute
             | Self::WaitReadable
+            | Self::SqliteExecute
             | Self::EnableTls => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
             _ => None,
@@ -547,7 +582,7 @@ impl Function {
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
-            | TryOpenLocked | OpenAsync | OpenAppend => {
+            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen => {
                 ([bytes(BorrowKind::Shared), unit, unit], 1)
             }
             ReadVariable => (
@@ -559,7 +594,9 @@ impl Function {
                 2,
             ),
             FileReadSome | TryReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
-            FileWriteSome | EnableTls => ([file, bytes(BorrowKind::Shared), unit], 2),
+            FileWriteSome | EnableTls | SqliteExecute | SqliteQueryI32 => {
+                ([file, bytes(BorrowKind::Shared), unit], 2)
+            }
             TryAccept | SyncAll | Close => ([file, unit, unit], 1),
             WaitReadable => ([file, scalar(Ty::I32), unit], 2),
             SeekAbsolute => ([file, scalar(Ty::I64), unit], 2),
@@ -639,6 +676,9 @@ const FILE_WAIT_ITEM_BIT: usize = 57;
 const NET_LISTEN_ITEM_BIT: usize = 58;
 const NET_ACCEPT_ITEM_BIT: usize = 59;
 const NET_TLS_ITEM_BIT: usize = 60;
+const SQLITE_OPEN_ITEM_BIT: usize = 61;
+const SQLITE_EXECUTE_ITEM_BIT: usize = 62;
+const SQLITE_QUERY_ITEM_BIT: usize = 63;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -654,6 +694,9 @@ impl Item {
             Self::ListenLoopback => NET_LISTEN_ITEM_BIT,
             Self::TryAccept => NET_ACCEPT_ITEM_BIT,
             Self::EnableTls => NET_TLS_ITEM_BIT,
+            Self::SqliteOpen => SQLITE_OPEN_ITEM_BIT,
+            Self::SqliteExecute => SQLITE_EXECUTE_ITEM_BIT,
+            Self::SqliteQueryI32 => SQLITE_QUERY_ITEM_BIT,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -760,7 +803,10 @@ impl Inventory {
             assert!(FILE_WAIT_ITEM_BIT < NET_LISTEN_ITEM_BIT);
             assert!(NET_LISTEN_ITEM_BIT < NET_ACCEPT_ITEM_BIT);
             assert!(NET_ACCEPT_ITEM_BIT < NET_TLS_ITEM_BIT);
-            assert!(NET_TLS_ITEM_BIT < u64::BITS as usize);
+            assert!(NET_TLS_ITEM_BIT < SQLITE_OPEN_ITEM_BIT);
+            assert!(SQLITE_OPEN_ITEM_BIT < SQLITE_EXECUTE_ITEM_BIT);
+            assert!(SQLITE_EXECUTE_ITEM_BIT < SQLITE_QUERY_ITEM_BIT);
+            assert!(SQLITE_QUERY_ITEM_BIT < u64::BITS as usize);
         }
         debug_assert!(legacy < 9);
         let mut packed = [0; 9];
@@ -1137,7 +1183,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 33));
+        assert_eq!((all.enums(), all.functions()), (6, 36));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }
