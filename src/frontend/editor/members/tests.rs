@@ -109,17 +109,22 @@ fn member_exact_scratch_and_one_less_refuse_before_the_corresponding_reserve() {
 
 #[test]
 fn member_every_real_reserve_failure_and_work_boundary_return_no_partial_result() {
-    verify_member_budget(TEXT);
+    verify_member_budget(TEXT, 8);
 }
 
 #[test]
 fn applied_record_queries_check_the_work_limit_and_every_failed_reservation() {
-    verify_member_budget("struct Pair<T:Copy,U>{z:T,a:U}fn main()->i32{let point:Pair<i32,bool> = crate::Pair::<i32, bool>{z:1,a:true};return point.;}");
+    verify_member_budget("struct Pair<T:Copy,U>{z:T,a:U}fn main()->i32{let point:Pair<i32,bool> = crate::Pair::<i32, bool>{z:1,a:true};return point.;}", 8);
 }
 
-fn verify_member_budget(source: &str) {
+#[test]
+fn nested_field_queries_meter_each_projection_and_every_reservation() {
+    verify_member_budget("struct Point{a:i32,z:bool}struct Data{point:Point}struct Row{data:Data}fn read(row:&Row)->i32{return row.data.point.;}", 10);
+}
+
+fn verify_member_budget(source: &str, reservations: usize) {
     with_source(source, |session, packages, path, offset| {
-        for ordinal in 1..=8 {
+        for ordinal in 1..=reservations {
             let mut allocator = Allocator {
                 fail_at: Some(ordinal),
                 ..Allocator::default()

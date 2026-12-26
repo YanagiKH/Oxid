@@ -40,6 +40,23 @@ fn returns(source: &str, expected: &[u8]) {
     assert!(result.stderr.is_empty(), "{result:?}");
 }
 
+#[test]
+fn integer_ranges_work_in_private_public_and_imported_functions() {
+    let sum = "fn sum(n:i32)->i32{let mut total=0;for i in 0..n{total=total+i;}return total;}";
+    for visibility in ["", "pub "] {
+        returns(
+            &format!("{visibility}{sum}fn main()->i32{{return sum(7);}}"),
+            b"21\n",
+        );
+    }
+    let project = Project::new("mod math;fn main()->i32{return crate::math::sum(7);}");
+    fs::write(project.0.join("math.ox"), format!("pub {sum}")).unwrap();
+    let result = project.invoke(&["run"]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"21\n");
+    assert!(result.stderr.is_empty(), "{result:?}");
+}
+
 const SUM: &str = "fn main()->i32{let mut sum=0;for index in 0..7{sum=sum+index;}return sum;}";
 const ORDER: &str = "struct State{value:i32}fn first(state:&mut State)->i32{state.value=state.value*10+1;return 1;}fn last(state:&mut State)->i32{state.value=state.value*10+2;return 4;}fn main()->i32{let mut state=State{value:0};let mut sum=0;for index in first(&mut state)..last(&mut state){sum=sum+index;}return state.value+sum;}";
 const TRANSFERS: &str = "fn main()->i32{let mut sum=0;for outer in 0..3{if outer==1{continue;}for inner in 0..5{if inner==1{continue;}if inner==4{break;}sum=sum+outer*10+inner;}}return sum;}";

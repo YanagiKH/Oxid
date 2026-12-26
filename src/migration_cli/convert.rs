@@ -1,11 +1,6 @@
 //! Translate only closed scalar functions. Unsupported syntax rejects the entire file.
 use proc_macro2::{TokenStream, TokenTree};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Read,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, io::Read, path::Path};
 use syn::{visit::Visit, BinOp, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnOp};
 
 const MAX_BYTES: u64 = 64 * 1024;
@@ -133,7 +128,7 @@ fn binding(pat: &Pat) -> Unsupported<String> {
 struct Scope<'a> {
     checked: bool,
     functions: &'a BTreeMap<String, usize>,
-    locals: BTreeSet<String>,
+    locals: BTreeMap<String, bool>,
 }
 
 fn emit_function(
@@ -145,7 +140,7 @@ fn emit_function(
     let mut scope = Scope {
         checked,
         functions,
-        locals: BTreeSet::new(),
+        locals: BTreeMap::new(),
     };
     let sig = &f.sig;
     if !matches!(sig.safety, syn::Safety::Default) || sig.abi.is_some() || sig.variadic.is_some() {
@@ -168,7 +163,7 @@ fn emit_function(
             return Err("methods require manual review");
         };
         let param = binding(&arg.pat)?;
-        if !scope.locals.insert(param.clone()) {
+        if scope.locals.insert(param.clone(), false).is_some() {
             return Err("duplicate parameter name");
         }
         params.push(format!("{param}: {}", scalar(&arg.ty)?));
@@ -197,30 +192,197 @@ fn emit_block(
         return Err("end the block with a value or return statement");
     };
     let mut block_scope = scope.clone();
-    for stmt in statements {
-        let Stmt::Local(local) = stmt else {
-            return Err("only immutable let bindings may precede the result");
-        };
-        let init = local.init.as_ref().ok_or("let requires an initializer")?;
-        if init.diverge.is_some() || local.modifiers.require_empty().is_err() {
-            return Err("let modifiers and let-else require manual review");
-        }
-        let (local_name, annotation) = match &local.pat {
-            Pat::Type(typed) => (binding(&typed.pat)?, format!(": {}", scalar(&typed.ty)?)),
-            pat => (binding(pat)?, String::new()),
-        };
-        // A binding starts after its initializer and ends at this block.
-        let value = expression(&init.expr, &block_scope)?;
-        let target = format!("{local_name}{annotation}");
-        block_scope.locals.insert(local_name);
-        out.push_str(&format!("{indent}let {target} = {value};\n"));
-    }
+    statements_into(statements, &mut block_scope, indent, out, false)?;
     let result = match tail {
         Expr::Return(ret) => ret.expr.as_deref().ok_or("return requires a value")?,
         _ if semi.is_none() => tail,
         _ => return Err("remove the final semicolon or use return"),
     };
     emit_result(result, &block_scope, indent, out)
+}
+
+fn statements_into(
+    statements: &[Stmt],
+    scope: &mut Scope<'_>,
+    indent: &str,
+    out: &mut String,
+    in_loop: bool,
+) -> Unsupported<()> {
+    for statement in statements {
+        match statement {
+            Stmt::Local(local) => {
+                let init = local.init.as_ref().ok_or("let requires an initializer")?;
+                if init.diverge.is_some() || local.modifiers.require_empty().is_err() {
+                    return Err("let modifiers and let-else require manual review");
+                }
+                let (pattern, annotation) = match &local.pat {
+                    Pat::Type(typed) => (&*typed.pat, format!(": {}", scalar(&typed.ty)?)),
+                    pat => (pat, String::new()),
+                };
+                let Pat::Ident(id) = pattern else {
+                    return Err("let requires a single name without a pattern");
+                };
+                if id.by_ref.is_some() || id.subpat.is_some() {
+                    return Err("let requires a single name without a pattern");
+                }
+                let local = name(&id.ident)?;
+                let value = expression(&init.expr, scope)?;
+                let mutable = id.mutability.is_some();
+                if scope.locals.insert(local.clone(), mutable).is_some() {
+                    return Err("rename the shadowed local before conversion");
+                }
+                let mode = if mutable { "mut " } else { "" };
+                out.push_str(&format!(
+                    "{indent}let {mode}{local}{annotation} = {value};\n"
+                ));
+            }
+            Stmt::Expr(expr, _) => statement_into(expr, scope, indent, out, in_loop)?,
+            _ => return Err("nested declarations and macros require manual review"),
+        }
+    }
+    Ok(())
+}
+
+fn statement_into(
+    expr: &Expr,
+    scope: &Scope<'_>,
+    indent: &str,
+    out: &mut String,
+    in_loop: bool,
+) -> Unsupported<()> {
+    let nested = format!("{indent}    ");
+    match expr {
+        Expr::While(repeat) if repeat.label.is_none() => {
+            let condition = expression(&repeat.cond, scope)?;
+            out.push_str(&format!("{indent}while {condition} {{\n"));
+            statements_into(&repeat.body.stmts, &mut scope.clone(), &nested, out, true)?;
+            out.push_str(&format!("{indent}}}\n"));
+        }
+        Expr::ForLoop(repeat) if repeat.label.is_none() => {
+            let Expr::Range(range) = repeat.expr.as_ref() else {
+                return Err("for requires a half-open integer range");
+            };
+            let (Some(start), Some(end), syn::RangeLimits::HalfOpen(_)) =
+                (&range.start, &range.end, &range.limits)
+            else {
+                return Err("for requires a half-open integer range");
+            };
+            let start = expression(start, scope)?;
+            let end = expression(end, scope)?;
+            let index = binding(&repeat.pat)?;
+            let mut body = scope.clone();
+            if body.locals.insert(index.clone(), false).is_some() {
+                return Err("rename the shadowed loop variable before conversion");
+            }
+            out.push_str(&format!("{indent}for {index} in {start}..{end} {{\n"));
+            statements_into(&repeat.body.stmts, &mut body, &nested, out, true)?;
+            out.push_str(&format!("{indent}}}\n"));
+        }
+        Expr::If(branch) => {
+            let condition = expression(&branch.cond, scope)?;
+            out.push_str(&format!("{indent}if {condition} {{\n"));
+            statements_into(
+                &branch.then_branch.stmts,
+                &mut scope.clone(),
+                &nested,
+                out,
+                in_loop,
+            )?;
+            if let Some((_, other)) = &branch.else_branch {
+                out.push_str(&format!("{indent}}} else {{\n"));
+                match other.as_ref() {
+                    Expr::Block(block) if block.label.is_none() => {
+                        statements_into(
+                            &block.block.stmts,
+                            &mut scope.clone(),
+                            &nested,
+                            out,
+                            in_loop,
+                        )?;
+                    }
+                    Expr::If(_) => statement_into(other, scope, &nested, out, in_loop)?,
+                    _ => return Err("unsupported else expression"),
+                }
+            }
+            out.push_str(&format!("{indent}}}\n"));
+        }
+        Expr::Break(exit) if in_loop && exit.label.is_none() && exit.expr.is_none() => {
+            out.push_str(&format!("{indent}break;\n"));
+        }
+        Expr::Continue(next) if in_loop && next.label.is_none() => {
+            out.push_str(&format!("{indent}continue;\n"));
+        }
+        Expr::Return(ret) => {
+            emit_result(
+                ret.expr.as_deref().ok_or("return requires a value")?,
+                scope,
+                indent,
+                out,
+            )?;
+        }
+        Expr::Assign(assignment) => {
+            assignment_into(
+                &assignment.left,
+                &assignment.right,
+                None,
+                scope,
+                indent,
+                out,
+            )?;
+        }
+        Expr::Binary(binary) => {
+            let operator = match binary.op {
+                BinOp::AddAssign(_) => "+",
+                BinOp::SubAssign(_) => "-",
+                BinOp::MulAssign(_) => "*",
+                BinOp::DivAssign(_) => "/",
+                BinOp::RemAssign(_) => "%",
+                _ => return Err("unsupported statement operator"),
+            };
+            if !scope.checked {
+                return Err(ARITHMETIC);
+            }
+            assignment_into(
+                &binary.left,
+                &binary.right,
+                Some(operator),
+                scope,
+                indent,
+                out,
+            )?;
+        }
+        _ => return Err("unsupported statement or labeled loop requires manual review"),
+    }
+    Ok(())
+}
+
+fn assignment_into(
+    left: &Expr,
+    right: &Expr,
+    operator: Option<&str>,
+    scope: &Scope<'_>,
+    indent: &str,
+    out: &mut String,
+) -> Unsupported<()> {
+    let Expr::Path(path) = left else {
+        return Err("assignment requires a mutable scalar local");
+    };
+    let id = name(
+        path.path
+            .get_ident()
+            .filter(|_| path.qself.is_none())
+            .ok_or("assignment requires a mutable scalar local")?,
+    )?;
+    if scope.locals.get(&id) != Some(&true) {
+        return Err("assignment requires a mutable scalar local");
+    }
+    let value = expression(right, scope)?;
+    if let Some(op) = operator {
+        out.push_str(&format!("{indent}{id} = ({id} {op} {value});\n"));
+    } else {
+        out.push_str(&format!("{indent}{id} = {value};\n"));
+    }
+    Ok(())
 }
 
 fn emit_result(expr: &Expr, scope: &Scope<'_>, indent: &str, out: &mut String) -> Unsupported<()> {
@@ -312,7 +474,7 @@ fn expression(expr: &Expr, scope: &Scope<'_>) -> Unsupported<String> {
                 .filter(|_| path.qself.is_none())
                 .ok_or("qualified calls, dependencies and synchronization require manual review")?;
             let callee = name(ident)?;
-            if scope.locals.contains(&callee) {
+            if scope.locals.contains_key(&callee) {
                 return Err("calls through local bindings require manual review");
             }
             let count = scope

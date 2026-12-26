@@ -162,6 +162,26 @@ Inside the function, assign through the slice with `values[index] = value`.
 Pass `&mut *values` to let another function write to it. During a mutable
 borrow, the owning binding is reserved until the call returns.
 
+Use a local slice to work with a range across several statements. Give a
+whole array, vector, byte buffer or array field a slice type, as in
+`let view: &[i32] = &numbers;`. A range such as `&numbers[1..3]` infers the
+element type and checks both bounds when the slice is created. To narrow a
+slice, use `&*view[start..end]`. Use `&mut` to write through a slice.
+The borrow ends at the closing brace of its block. Until then, a shared
+borrow prevents changes to the owner and an exclusive borrow also prevents
+reads through the owner.
+
+```rust
+fn main() -> i32 {
+    let mut numbers = [0, 20, 22, 0];
+    if numbers[0] == 0 {
+        let middle = &mut numbers[1..3];
+        middle[0] = middle[0] + middle[1];
+    }
+    return numbers[1];
+}
+```
+
 Declare `#[derive(Copy)] struct Point { x: i32, y: i32 }` to group scalar
 fields. Construct it with `Point { y: 2, x: 40 }` and read a field with
 `point.x`. Use a `mut` binding to replace a field. Copies and function

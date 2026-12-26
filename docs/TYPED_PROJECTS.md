@@ -219,6 +219,12 @@ Type `point.` to complete fields of a record parameter (`Point`, `&Point`, or
 follow unsaved declarations and module visibility. Partial names replace the
 whole identifier, including when the cursor is in its middle.
 
+For a record inside another record, type `row.place.point.` to list the
+fields of `point`. Each field must be visible where you type. Type aliases
+introduced by `use ... as ...` are resolved in the module that declares the
+field. Use concrete record types for the intermediate fields. The final
+record may have explicit scalar type arguments.
+
 For generic records, specify the scalar type arguments. For example, type
 `point.` after declaring a parameter `point: &Point<i32>` or a local such as
 `let point = Point::<i32> { x: 20, y: 22 };`. Local names, imports, aliases
@@ -291,20 +297,41 @@ The command prints a complete, type-checked Oxid module. Save it to a new
 without running Cargo or compiling the Rust code. Start with valid Rust and
 compare both versions with your own tests.
 
-Use `i32` and `bool` parameters and results, immutable bindings, comparisons,
-logical operators and a final expression or `return`. A conditional result
-needs both `if` and `else` branches. Public functions stay public.
-Functions can call each other directly by name within the same file,
-including recursive calls and calls to functions declared later.
-For addition,
-subtraction, multiplication, division, remainder or negating a variable, add
-`--checked-arithmetic`. Oxid reports integer overflow even in optimized builds.
-Check code that depends on Rust's wrapping or panic behavior before porting it.
+Use `i32` and `bool` parameters and results, comparisons, logical operators
+and a final expression or `return`. Public functions stay public. Functions can
+call each other directly by name within the same file, including recursive
+calls and calls to functions declared later.
+
+Use `let mut` for a local that changes. The converter supports assignments,
+`if`, `while`, integer ranges such as `for i in 0..n`, `break` and `continue`.
+A conditional result needs both `if` and `else` branches. For example, save
+this function in `total.rs`.
+
+```rust
+pub fn total(n: i32) -> i32 {
+    let mut sum = 0;
+    for i in 0..n {
+        if i % 2 == 0 { continue; }
+        sum += i;
+    }
+    sum
+}
+```
+
+```sh
+oxid migrate rust --emit-oxid total.rs --checked-arithmetic
+```
+
+The converted `total(6)` returns `9`. Use `--checked-arithmetic` to translate
+addition, subtraction, multiplication, division, remainder and negation of
+variables. This also covers `+=`, `-=`, `*=`, `/=` and `%=`. Oxid checks
+integer overflow in optimized builds. Review code that depends on Rust's
+wrapping or panic behavior before porting it.
 
 The command rejects the entire input if a function needs manual changes.
 Examples include methods, indirect calls, calls to external or qualified names,
-mutable parameters, borrowed values, lifetimes, trait bounds, unsafe blocks,
-attributes, documentation comments and macros. Ordinary
+mutable parameters, borrowed values, inclusive ranges, labeled loops, lifetimes,
+trait bounds, unsafe blocks, attributes, documentation comments and macros. Ordinary
 comments are omitted. Each file can contain up to 64 KiB of source, 256 Rust
 tokens and 24 nested groups.
 

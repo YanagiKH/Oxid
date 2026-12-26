@@ -53,7 +53,7 @@ def load_cases(path=CORPUS):
     document = json.loads(path.read_bytes())
     require(document.keys() == {"edition", "cases"} and document["edition"] == "typed-preview",
             "expected a typed-preview corpus")
-    sections = set(re.findall(r"^## (.+)$", SPEC.read_text(encoding="utf-8"), re.MULTILINE))
+    sections = set(re.findall(r"^#{2,3} (.+)$", SPEC.read_text(encoding="utf-8"), re.MULTILINE))
     names = set()
     counts = dict.fromkeys(OUTCOMES, 0)
     for row in document["cases"]:
