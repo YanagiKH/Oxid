@@ -1050,7 +1050,9 @@ impl fmt::Display for Instruction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use OwnedInstruction as I;
         match self.0 {
-            I::AcquireLocalElementBorrow { .. } | I::OwnedVector { .. } => Err(fmt::Error),
+            I::AcquireLocalElementBorrow { .. }
+            | I::AcquireLocalRange { .. }
+            | I::OwnedVector { .. } => Err(fmt::Error),
             I::AcquireLocalBorrow(id) => write!(f, "[\"acquire-local-borrow\",{}]", id.0),
             I::ReleaseLocalBorrow(id) => write!(f, "[\"release-local-borrow\",{}]", id.0),
             I::CopyInitialize { .. } | I::CopyIndexInitialize { .. } | I::CopyIndexWrite { .. } => {

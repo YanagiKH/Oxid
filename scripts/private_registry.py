@@ -62,6 +62,12 @@ class Registry:
                 if catalog.returncode:
                     return respond("503 Service Unavailable")
                 return respond("200 OK", catalog.stdout)
+            versions = re.fullmatch(r"/versions/([a-z][a-z0-9_-]{0,63})\.txt", path)
+            if method == "GET" and versions:
+                result = self.oxid("versions", self.root.as_uri(), versions[1])
+                if result.returncode:
+                    return respond("404 Not Found")
+                return respond("200 OK", result.stdout)
             match = PACKAGE.fullmatch(path)
             if not match or any(int(part) > 4294967295 for part in match[2].split(".")):
                 return respond("404 Not Found")

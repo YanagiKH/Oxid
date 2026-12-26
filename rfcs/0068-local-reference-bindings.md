@@ -43,8 +43,11 @@ of an `if`, loop or match arm when the owner must become available again.
 
 Reference values cannot yet be copied into another binding, stored in a record,
 returned from a function or reassigned. Local scalar and temporary
-borrows remain unavailable. A local slice borrows a whole view. Enum values cannot be borrowed.
-Range expressions remain limited to call arguments. General dereference expressions are unchanged.
+borrows remain unavailable. Enum values cannot be borrowed.
+A local slice can cover the entire collection or a half-open range on a
+named binding. A reborrow such as `let part = &*view[1..3];` uses offsets
+relative to the current view. Its lifetime and conflicts are the same as
+for the whole view. General dereference expressions are unchanged.
 
 The raw verifier checks acquisition, release, parent authority and control-flow
 joins independently of source lowering. Consumers retain the same loan identity

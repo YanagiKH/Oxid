@@ -1988,7 +1988,8 @@ fn diagnostic_occurrences<W: PlanWitness>(
                             plan::instruction_span(statement),
                         )?;
                     }
-                    OwnedInstruction::PrepareBorrowRange { .. } => {
+                    OwnedInstruction::PrepareBorrowRange { .. }
+                    | OwnedInstruction::AcquireLocalRange { .. } => {
                         visit(FailureKind::Bounds, plan::instruction_span(statement))?
                     }
                     OwnedInstruction::PrepareBorrow { loan, .. }
@@ -4333,7 +4334,8 @@ fn continuation<W: PlanWitness>(
             Continuation::Vector
         }
         OwnedInstruction::DestructureRecord { .. } => Continuation::Aggregate,
-        OwnedInstruction::PrepareBorrowRange { .. } => Continuation::Bounds,
+        OwnedInstruction::PrepareBorrowRange { .. }
+        | OwnedInstruction::AcquireLocalRange { .. } => Continuation::Bounds,
         OwnedInstruction::Experimental { .. } => Continuation::Unsplit,
         OwnedInstruction::ReadStdin { .. } => Continuation::Input,
         OwnedInstruction::WriteStdout { .. } => Continuation::Output,
@@ -5832,7 +5834,8 @@ fn emit_statement<W: PlanWitness>(
         }
         OwnedInstruction::PrepareBorrowRange {
             loan, start, end, ..
-        } => experimental::borrow(
+        }
+        | OwnedInstruction::AcquireLocalRange { loan, start, end } => experimental::borrow(
             storage,
             name,
             *loan,

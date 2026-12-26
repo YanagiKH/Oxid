@@ -3618,21 +3618,27 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 self.release(handle.permission, span)?;
             }
             OwnedInstruction::PrepareBorrowRange {
-                call,
-                argument,
-                loan,
-                start,
-                end,
-            } => {
-                self.prepared(frame, *call, *argument, span)?;
+                loan, start, end, ..
+            }
+            | OwnedInstruction::AcquireLocalRange { loan, start, end } => {
+                let call = if let OwnedInstruction::PrepareBorrowRange { call, argument, .. } =
+                    *instruction
+                {
+                    self.prepared(frame, call, argument, span)?;
+                    Some(call)
+                } else {
+                    None
+                };
                 let (Some(Scalar::I32(start)), Some(Scalar::I32(end))) = (
                     self.read(frame, *start)?.narrow(),
                     self.read(frame, *end)?.narrow(),
                 ) else {
-                    return Err(bad("byte range endpoint type", span));
+                    return Err(bad("slice endpoint type", span));
                 };
                 self.acquire_range(frame, *loan, Some((start, end)), span)?;
-                self.frames[frame].calls[call.0].next_argument += 1;
+                if let Some(call) = call {
+                    self.frames[frame].calls[call.0].next_argument += 1;
+                }
             }
             OwnedInstruction::PrepareBorrow {
                 call,

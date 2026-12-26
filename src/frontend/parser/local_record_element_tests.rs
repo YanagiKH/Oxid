@@ -1,4 +1,4 @@
-//! Local indexing syntax remains separate from call-only slice arguments.
+//! Local element references have one index, slice bindings have two bounds.
 use super::*;
 use crate::frontend::{
     lexer,
@@ -33,6 +33,7 @@ fn local_record_element_syntax_preserves_mutability_forwarding_and_one_index_chi
                 name,
                 forwarded,
                 index,
+                range_end: None,
             } => Some((mutable, name, forwarded, index, expression.span)),
             _ => None,
         })
@@ -86,6 +87,47 @@ fn local_record_element_syntax_rejects_forward_or_external_index_ids_and_false_r
                 &mut Default::default()
             ),
             "AST forgery {mutation}"
+        );
+    }
+}
+
+#[test]
+fn local_slice_range_authenticates_endpoints_in_source_order() {
+    for mutation in 0..4 {
+        let (sources, mut program) =
+            parsed("fn main()->i32{let outside=7;let pair=&values[1..3];return 0;}");
+        let file = sources.get(SourceFileId(0));
+        let (position, expression) = program
+            .expressions
+            .iter_mut()
+            .enumerate()
+            .find(|(_, expression)| matches!(expression.kind, ExprKind::BorrowElement { .. }))
+            .unwrap();
+        let ExprKind::BorrowElement {
+            index,
+            range_end: Some(last),
+            ..
+        } = &mut expression.kind
+        else {
+            panic!("missing range")
+        };
+        match mutation {
+            0 => (),
+            1 => *last = *index,
+            2 => last.0 = position,
+            3 => std::mem::swap(index, last),
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            program.validate_spans_and_ids_counted_with_features(
+                Some(file),
+                |at| at.is_none_or(|at| file.try_text(at).is_some()),
+                &mut None,
+                StdImportPolicy::Enabled,
+                &mut false,
+                &mut Default::default()
+            ),
+            mutation == 0
         );
     }
 }

@@ -206,12 +206,13 @@ pub enum ExprKind {
         name: Span,
         forwarded: bool,
     },
-    /// A lexical borrow of one initialized owned-record vector element.
+    /// A lexical borrow of an element or of a half-open slice of a binding.
     BorrowElement {
         mutable: bool,
         name: Span,
         forwarded: bool,
         index: ExprId,
+        range_end: Option<ExprId>,
     },
     BitNot {
         operand: ExprId,
@@ -1739,6 +1740,7 @@ impl Program {
                 ExprKind::BorrowElement {
                     name,
                     index: ordinal,
+                    range_end,
                     ..
                 } => {
                     valid(*name)
@@ -1750,6 +1752,15 @@ impl Program {
                             index.span.file == expression.span.file
                                 && name.end < index.span.start
                                 && index.span.end < expression.span.end
+                                && range_end.is_none_or(|last| {
+                                    earlier(last)
+                                        && ordinal.0 < last.0
+                                        && self.expressions.get(last.0).is_some_and(|end| {
+                                            end.span.file == expression.span.file
+                                                && index.span.end < end.span.start
+                                                && end.span.end < expression.span.end
+                                        })
+                                })
                         })
                 }
                 // Structural ID/span admission shares the established unary

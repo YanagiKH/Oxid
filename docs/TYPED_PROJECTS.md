@@ -964,6 +964,29 @@ oxid lock
 oxid run --frozen
 ```
 
+For a compatible release, use the same range in the project and the fetch
+command. For example, `^1.2.0` selects the newest available version from
+`1.2.0` up to but excluding `2.0.0`. Use the checksum of that release.
+
+```toml
+[dependencies]
+math = { registry = "https://packages.example.com/ox", package = "math", version = "^1.2.0", sha256 = "<sha256>" }
+```
+
+```sh
+oxid registry fetch https://packages.example.com/ox math '^1.2.0' --sha256 "$MATH_SHA256" --token-env OXID_REGISTRY_TOKEN
+oxid lock --update
+oxid run --frozen
+```
+
+If a newer compatible release appears, verify its checksum with the publisher
+before updating both the manifest and the fetch command. A mismatch stops
+the download. A withdrawn version stays available to existing locked builds.
+The [private registry](../scripts/private_registry.py) serves the version list
+at `/versions/math.txt`. For a static mirror, generate that file with
+`oxid registry versions file:///home/me/oxid-registry math` after publishing
+or withdrawing a release.
+
 Omit `--token-env` for public downloads. Fetch each dependency with its own
 checksum, including libraries used by other libraries. The lock command tells
 you which release is missing. Reading a manifest never starts an HTTPS download.
@@ -1233,8 +1256,20 @@ The result is `42`. The block releases the slice before the last line reads
 `scores`. You can also borrow a vector or a byte buffer this way. Finish using
 the slice in its block before resizing the original container.
 
+Select part of a collection with `start..end`. The end is excluded.
+
+```oxid
+fn main() -> i32 {
+    let scores = [7, 19, 23, 8];
+    let pair = &scores[1..3];
+    return pair[0] + pair[1];
+}
+```
+
+This also returns `42`. The first element of `pair` is `scores[1]`.
 Inside a function that receives a slice `items`, use `let view = &*items;`
-to borrow it again. Use `&mut *items` to edit a mutable slice.
+to borrow it again or `let first = &*items[0..1];` for just the first
+element of a nonempty slice. Use `&mut *items` to edit a mutable slice.
 [Slice rules](../spec/typed-preview.md#local-slice-bindings)
 
 ## Generic structs and enums
