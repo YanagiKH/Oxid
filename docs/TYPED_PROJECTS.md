@@ -226,11 +226,47 @@ With the project's Cargo toolchain installed, run `oxid migrate rust`. You can a
 pass a project directory or its `Cargo.toml`. The report lists workspace members,
 targets and direct dependencies. It flags build scripts, procedural macros and
 native library interfaces, and gives file and line locations for constructs
-such as unsafe blocks, traits and async functions. It reads target source files
-and their local modules. Review generated code alongside the report. Add
+such as unsafe blocks, trait bounds, mutable globals and async functions.
+It checks target files and local modules for paths to threads and synchronization
+in `std`, `core` and `tokio`, including grouped and renamed imports. The report
+shows the first location for each kind of finding in each file. Review aliases,
+macro expansions and generated code separately. Add
 `--message-format=json` to save the details for another tool. The command reads
 Cargo metadata offline. It leaves the project files unchanged and does not
 build Rust code.
+
+### Convert standalone Rust functions
+
+Save this Rust function in `range.rs`.
+
+```rust
+pub fn clamp(x: i32, low: i32, high: i32) -> i32 {
+    if x < low { low } else if x > high { high } else { x }
+}
+```
+
+```sh
+oxid migrate rust --emit-oxid range.rs
+```
+
+The command prints a complete, type-checked Oxid module. Save it to a new
+`range.ox` file alongside your entry file. Add `mod range;` and call
+`crate::range::clamp(9, 0, 5)` to get `5`. The converter reads a single file
+without running Cargo or compiling the Rust code. Start with valid Rust and
+compare both versions with your own tests.
+
+Use `i32` and `bool` parameters and results, immutable bindings, comparisons,
+logical operators and a final expression or `return`. A conditional result
+needs both `if` and `else` branches. Public functions stay public. For addition,
+subtraction, multiplication, division, remainder or negating a variable, add
+`--checked-arithmetic`. Oxid reports integer overflow even in optimized builds.
+Check code that depends on Rust's wrapping or panic behavior before porting it.
+
+The command rejects the entire input if a function needs manual changes.
+Examples include calls, mutable parameters, borrowed values, lifetimes, trait
+bounds, unsafe blocks, attributes, documentation comments and macros. Ordinary
+comments are omitted. Each file can contain up to 64 KiB of source, 256 Rust
+tokens and 24 nested groups.
 
 ## Generate API documentation
 
