@@ -133,12 +133,15 @@ def invoke(command: list[str], timeout: int, cwd: Path,
 def build(compiler: Path, source: Path, clang: Path, runtime: Path,
           destination: Path, profile: str, timeout: int = 120, evidence: Path | None = None,
           entry_mode: str = "result", linker_environment: dict[str, str] | None = None,
-          *, package_graph: str | None = None) -> dict:
+          *, package_graph: str | None = None, heap_limit: int | None = None) -> dict:
     target = host_target()
     compiler = compiler.resolve(strict=True)
     source = source.resolve(strict=True)
     clang = clang.resolve(strict=True)
     runtime = runtime.resolve(strict=True)
+    if heap_limit is not None:
+        require(runtime == DEFAULT_RUNTIME and type(heap_limit) is int and 0 <= heap_limit < 2**64,
+                "heap-limit requires an unsigned byte count and the bundled runtime")
     destination = destination.absolute()
     require(profile in ("dev", "release"), "unknown build profile")
     require(entry_mode in ("result", "process"), "unknown entry mode")
@@ -181,6 +184,8 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             command.append("-DOXID_SCALAR_TERMINATION")
         if runtime == DEFAULT_RUNTIME and b"\ndeclare void @__oxid_bytebuf_start()\n" in module:
             command.append("-DOXID_SCALAR_HEAP")
+            if heap_limit is not None:
+                command.append(f"-DOXID_BYTEBUF_LIMIT={heap_limit}ULL")
             if (b"call i32 @__oxid_scalar_file_open(i32 23," in module
                     or b"call i64 @__oxid_scalar_file_io(i32 24," in module
                     or b"call i64 @__oxid_scalar_file_io(i32 25," in module):
@@ -253,10 +258,57 @@ def project_file(root: Path, relative: Path, limit: int) -> bytes:
         os.close(parent)
 
 
+def module_files(root: Path):
+    """Copy candidates without interpreting mod declarations. The compiler resolves them."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    visited = 0
+
+    def walk(directory: int, path: Path, depth: int):
+        nonlocal visited
+        require(depth <= 32, "module directory nesting exceeds 32")
+        entries = []
+        with os.scandir(directory) as listing:
+            for entry in listing:
+                visited += 1
+                require(visited <= 4096, "too many entries under src")
+                if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*(?:\.ox)?", entry.name):
+                    entries.append(entry.name)
+        folded = set()
+        for name in sorted(entries):
+            relative = path / name
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            require(not stat.S_ISLNK(info.st_mode), f"unexpected source link: {relative}")
+            if name.endswith(".ox"):
+                require(stat.S_ISREG(info.st_mode), f"expected a regular file: {relative}")
+            elif not stat.S_ISDIR(info.st_mode):
+                continue
+            require(name.lower() not in folded, f"ambiguous module path: {relative}")
+            folded.add(name.lower())
+            if name.endswith(".ox"):
+                if relative != Path("src/main.ox"):
+                    yield relative
+            else:
+                child = os.open(name, flags, dir_fd=directory)
+                try:
+                    yield from walk(child, relative, depth + 1)
+                finally:
+                    os.close(child)
+
+    parent = os.open(root, flags)
+    try:
+        directory = os.open("src", flags, dir_fd=parent)
+        try:
+            yield from walk(directory, Path("src"), 0)
+        finally:
+            os.close(directory)
+    finally:
+        os.close(parent)
+
+
 def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destination: Path,
                   profile: str | None = None, timeout: int = 120, evidence: Path | None = None,
                   linker_environment: dict[str, str] | None = None) -> dict:
-    """Stage an offline process application and its direct, single-file libraries."""
+    """Stage a process application with local modules or single-source libraries."""
     inputs = {}
     sources = {}
     names = set()
@@ -278,7 +330,7 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
             raise BuildError(f"invalid manifest: {manifest}") from error
         supported = {"project", "dependencies"}
         if not alias:
-            supported.update(("build", "tests"))
+            supported.update(("build", "tests", "execution"))
         require(data.keys() <= supported, f"unsupported settings in {manifest}")
         info = data.get("project")
         require(isinstance(info, dict) and info.keys() <= {"name", "version", "edition", "kind", "entry"},
@@ -309,6 +361,11 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
     require(default_profile in ("bounded", "dev", "release"), "unsupported application profile")
     if profile is None:
         profile = "dev" if default_profile == "bounded" else default_profile
+    execution = app.get("execution", {})
+    require(isinstance(execution, dict) and execution.keys() <= {"policy", "heap-limit"}
+            and (not execution or execution.get("policy") == "hosted"),
+            "unsupported execution settings")
+    heap_limit = execution.get("heap-limit")
     deps = app.get("dependencies", {})
     require(len(deps) <= 32, "expected at most 32 direct local dependencies")
     aliases = sorted(deps)
@@ -336,22 +393,37 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
     graph = ",".join(aliases) + ":" + matrix
     require(len(graph) + len("--packages=") <= 4096, "package graph is too large")
     with tempfile.TemporaryDirectory(prefix="oxid-packages-") as directory:
-        staged = Path(directory)
-        paths = {staged / "app-entry.ox": Path("src/main.ox")}
+        staged = Path(directory).resolve(strict=True)
+        # A crate with no dependencies retains the original file layout.
+        # Stage only regular sources, never links or arbitrary project data.
+        entry = staged / ("app-entry.ox" if aliases else "main.ox")
+        paths = {entry: Path("src/main.ox")}
         for alias, source in sources.items():
-            path = staged / (alias + ".ox" if alias else "app-entry.ox")
+            path = staged / (alias + ".ox") if alias else entry
             if alias:
                 paths[path] = Path(deps[alias]) / "src/lib.ox"
             path.write_bytes(source)
+        if not aliases:
+            for relative in module_files(root):
+                require(len(paths) < 128, "expected at most 128 Oxid source files under src")
+                source = read(relative, remaining)
+                remaining -= len(source)
+                path = staged / relative.relative_to("src")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as output:
+                    output.write(source)
+                paths[path] = relative
         try:
-            result = build(compiler, staged / "app-entry.ox", clang, runtime, destination,
-                           profile, timeout, evidence, "process", linker_environment, package_graph=graph if aliases else None)
+            result = build(compiler, entry, clang, runtime, destination, profile, timeout, evidence,
+                           "process", linker_environment, package_graph=graph if aliases else None,
+                           heap_limit=heap_limit)
         except BuildError as error:
             detail = str(error)
             for staged_path, path in paths.items():
                 detail = detail.replace(str(staged_path), str(path))
             raise BuildError(detail) from error
     result["inputs"] = inputs
+    result["heap_limit"] = heap_limit
     result["dependencies"] = {alias: sorted(edges[alias]) for alias in aliases}
     return result
 

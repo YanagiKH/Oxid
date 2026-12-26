@@ -2378,6 +2378,95 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
     sample = run([result["single"]["output"]], evidence, timeout)
     require((sample.returncode, sample.stdout, sample.stderr) == (42, b"", b""),
             "single-source process application failed")
+    modules = evidence / "nested"
+    (modules / "src/math").mkdir(parents=True)
+    base = original.split("[dependencies]")[0]
+    (modules / "oxid.toml").write_text(base, encoding="ascii")
+    (modules / "src/main.ox").write_text("mod math;fn main()->i32{return crate::math::answer();}")
+    (modules / "src/math.ox").write_text(
+        "mod inner;pub fn answer()->i32{return crate::math::inner::value();}")
+    leaf = modules / "src/math/inner.ox"
+    leaf.write_text("pub fn value()->i32{return 42;}")
+    result["modules"] = {}
+    for profile in ("dev", "release"):
+        deployed = evidence / ("nested-" + profile)
+        receipt = installed_driver.build_project(
+            compiler, modules, clang, installed_driver.DEFAULT_RUNTIME, deployed, profile, timeout,
+            linker_environment=environment)
+        require(receipt["inputs"] == {
+            name: hashlib.sha256((modules / name).read_bytes()).hexdigest()
+            for name in ("oxid.toml", "src/main.ox", "src/math.ox", "src/math/inner.ox")
+        }, "incorrect project module hashes")
+        result["modules"][profile] = receipt
+    modules.rename(evidence / "nested-retained")
+    for receipt in result["modules"].values():
+        sample = run([receipt["output"]], evidence, timeout)
+        require((sample.returncode, sample.stdout, sample.stderr) == (42, b"", b""),
+                "standalone nested project failed")
+
+    def refuse(key, root, expected):
+        program = root / "rejected"
+        try:
+            installed_driver.build_project(compiler, root, clang, installed_driver.DEFAULT_RUNTIME,
+                                           program, timeout=timeout, linker_environment=environment)
+        except (OSError, installed_driver.BuildError) as error:
+            if expected is not None:
+                require(expected in str(error), key + ": wrong project diagnostic: " + str(error))
+        else:
+            raise RuntimeError(key + ": invalid project accepted")
+        require(not os.path.lexists(program), key + ": rejected project published a program")
+        result["rejections"].append(key)
+
+    for key, filename, content, expected in (
+        ("nested-private", "src/math/inner.ox", "fn value()->i32{return 42;}", "src/math.ox:"),
+        ("nested-source", "src/math/inner.ox", "pub fn value()->i32{return false;}", "src/math/inner.ox:"),
+        ("nested-link", "src/math/inner.ox", None, "unexpected source link"),
+        ("nested-directory-link", "src/math", None, "unexpected source link"),
+        ("heap-negative", "oxid.toml", base + '\n[execution]\npolicy="hosted"\nheap-limit=-1\n', "heap-limit"),
+        ("heap-bool", "oxid.toml", base + '\n[execution]\npolicy="hosted"\nheap-limit=true\n', "heap-limit"),
+        ("heap-overflow", "oxid.toml", base + '\n[execution]\npolicy="hosted"\nheap-limit=18446744073709551616\n', "heap-limit"),
+        ("heap-unbound", "oxid.toml", base + '\n[execution]\nheap-limit=4096\n', "execution settings"),
+    ):
+        project = evidence / ("invalid-" + key)
+        valid_modules = evidence / "nested-retained"
+        shutil.copytree(valid_modules, project)
+        target = project / filename
+        if content is None:
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+            target.symlink_to(valid_modules / filename)
+        else:
+            target.write_text(content, encoding="ascii")
+        refuse(key, project, expected)
+
+    heap = evidence / "heap"
+    (heap / "src").mkdir(parents=True)
+    (heap / "src/main.ox").write_text("""
+use alloc::bytes::new;
+use alloc::bytes::try_reserve;
+use alloc::bytes::GrowStatus;
+fn main()->i32{
+    let mut buffer=new();
+    let status=try_reserve(&mut buffer, 16);
+    match status{
+        GrowStatus::Ok=>{return 42;}, GrowStatus::MemoryLimit=>{return 41;},
+        GrowStatus::CapacityOverflow=>{return 2;}, GrowStatus::AllocationFailed=>{return 3;},
+    }
+}
+""", encoding="ascii")
+    result["heap_limits"] = []
+    for limit, expected in ((0, 41), (4096, 42)):
+        (heap / "oxid.toml").write_text(base + f'\n[execution]\npolicy="hosted"\nheap-limit={limit}\n')
+        receipt = installed_driver.build_project(compiler, heap, clang, installed_driver.DEFAULT_RUNTIME,
+                                                evidence / f"heap-{limit}", timeout=timeout,
+                                                linker_environment=environment)
+        sample = run([receipt["output"]], evidence, timeout)
+        require(receipt["heap_limit"] == limit and (sample.returncode, sample.stdout, sample.stderr)
+                == (expected, b"", b""), "project heap limit was not enforced")
+        result["heap_limits"].append(receipt)
+
     library = "packages/report/oxid.toml"
     report = "packages/report/src/lib.ox"
     totals = "packages/counts/src/lib.ox"
@@ -2400,7 +2489,7 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
         ("case-fold", "oxid.toml", original.replace("[dependencies]", '[dependencies]\nCounts = "packages/other"'),
          "aliases must be distinct"),
         ("lock", "oxid.lock", "", "locked projects"),
-        ("unsupported-setting", "oxid.toml", original + '\n[execution]\npolicy="hosted"\n', "unsupported settings"),
+        ("unsupported-setting", "oxid.toml", original + '\n[execution]\nthreads=2\n', "unsupported execution settings"),
         ("link", report, None, None),
         ("directory-link", "packages/report/src", None, None),
     ):
@@ -2415,19 +2504,7 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
             target.symlink_to(valid / path)
         else:
             target.write_text(content, encoding="ascii")
-        program = project / "output"
-        try:
-            installed_driver.build_project(compiler, project, clang, installed_driver.DEFAULT_RUNTIME,
-                                           program, timeout=timeout, linker_environment=environment)
-        except (OSError, installed_driver.BuildError) as error:
-            if expected is None:
-                require(isinstance(error, OSError), key + ": link rejection failed")
-            else:
-                require(expected in str(error), key + ": wrong project diagnostic: " + str(error))
-        else:
-            raise RuntimeError(key + ": invalid project accepted")
-        require(not os.path.lexists(program), key + ": rejected project published a program")
-        result["rejections"].append(key)
+        refuse(key, project, expected)
     return result
 
 
@@ -2512,9 +2589,11 @@ def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Pat
         installed_driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(installed_driver)
         installed_driver.host_target = driver.host_target
-        rebuilt = installed_driver.build(installed / manifest["compiler"], project / "src/main.ox",
+        rebuilt = installed_driver.build_project(installed / manifest["compiler"], project,
             clang, installed_driver.DEFAULT_RUNTIME, work / "rebuilt", "release", timeout,
-            evidence / "kit-rebuild", entry_mode="process", linker_environment=environment)
+            evidence / "kit-rebuild", linker_environment=environment)
+        require(rebuilt["inputs"] == expected["inputs"] and rebuilt["heap_limit"] == expected["heap_limit"],
+                "unpacked compiler used different project inputs")
         require(rebuilt["module_sha256"] == expected["module_sha256"]
                 and rebuilt["sha256"] == expected["sha256"], "unpacked compiler rebuilt different bytes")
 
@@ -2561,8 +2640,10 @@ def verify_native_rebuild(compiler: Path, clang: Path, runtime: Path,
                           output: Path, timeout: int) -> dict:
     evidence = output / "native-rebuild"
     evidence.mkdir()
-    source = evidence / "source"
+    project = evidence / "compiler-project"
+    source = project / "src"
     shutil.copytree(ROOT / "src", source)
+    shutil.copyfile(ROOT / "oxid.toml", project / "oxid.toml")
     files = {path.relative_to(source).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
              for path in sorted(source.rglob("*.ox"))}
     with tempfile.TemporaryDirectory(prefix="oxid-native-llvm-tools-") as directory:
@@ -2578,12 +2659,19 @@ def verify_native_rebuild(compiler: Path, clang: Path, runtime: Path,
 
         first = evidence / "c2"
         second = evidence / "c3"
-        c2 = driver.build(compiler, source / "main.ox", clang, runtime, first, "release",
-                          timeout, evidence / "c2-build", entry_mode="process",
-                          linker_environment=environment)
-        c3 = driver.build(first, source / "main.ox", clang, runtime, second, "release",
-                          timeout, evidence / "c3-build", entry_mode="process",
-                          linker_environment=environment)
+        def generation(seed, output, proof):
+            if runtime != driver.DEFAULT_RUNTIME:
+                return driver.build(seed, source / "main.ox", clang, runtime, output, "release",
+                                    timeout, proof, entry_mode="process", linker_environment=environment)
+            result = driver.build_project(seed, project, clang, runtime, output, "release", timeout,
+                                          proof, linker_environment=environment)
+            require(result["inputs"] == {"oxid.toml": hashlib.sha256((ROOT / "oxid.toml").read_bytes()).hexdigest(),
+                                         **{"src/" + path: digest for path, digest in files.items()}},
+                    "compiler rebuild changed project inputs")
+            return result
+
+        c2 = generation(compiler, first, evidence / "c2-build")
+        c3 = generation(first, second, evidence / "c3-build")
         require(c2["module_sha256"] == c3["module_sha256"] and c2["sha256"] == c3["sha256"],
                 "native compiler rebuild changed the LLVM or binary")
         for name, digest in files.items():

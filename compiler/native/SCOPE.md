@@ -19,16 +19,37 @@ python3 compiler/native/build.py --project apps/frame-filter ./frame-filter --co
 ```
 
 Use `src/main.ox`, `edition = "typed-preview"` and `entry-mode = "process"`.
-Declare up to 32 local libraries under `[dependencies]`, for example
-`codec = "packages/codec"`. Each library needs an `oxid.toml` and one
-`src/lib.ox` file. A library can import another listed library by declaring
-the same alias and a sibling path such as `codec = "../codec"`.
-Use the full Oxid toolchain for locked projects, registry dependencies,
-additional modules, custom execution settings or project tests.
+For a project without dependencies, place modules next to `src/main.ox`.
+For example, `mod math;` loads `src/math.ox`. Inside that module, `mod sums;`
+loads `src/math/sums.ox`. The driver stages up to 128 regular Oxid source
+files under `src`, including the entry file, with a total limit of 512 KiB.
+Use distinct names even on a case-insensitive file system. Links to files
+and directories are refused.
 
-To rebuild the compiler, pass `compiler/native/src/main.ox` as the input
-and add `--profile release --entry-mode process`. Use the resulting executable
-as `--compiler` to build another program or repeat the rebuild.
+For a project that uses packages, declare up to 32 local libraries under
+`[dependencies]`, such as `codec = "packages/codec"`. Use one source file
+per package. Each library needs an `oxid.toml` and a `src/lib.ox` file.
+A library can import another listed library by declaring the same alias
+and a sibling path such as `codec = "../codec"`.
+Use the full Oxid toolchain for locked projects, registry dependencies,
+packages with additional modules or project tests.
+
+To set the heap limit in bytes, add the following to the application manifest.
+
+```toml
+[execution]
+policy = "hosted"
+heap-limit = 67108864
+```
+
+To rebuild the compiler with its own settings, run the following command
+from the repository root.
+
+```sh
+python3 compiler/native/build.py --project compiler/native ./rebuilt-compiler --profile release --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
+```
+
+Use the resulting executable as `--compiler` to build another program.
 When using an unpacked compiler kit, use `compiler/native/bin/oxid-scalar-compiler`
 for `--compiler`. The kit includes the Oxid source and C runtime. Rebuilding
 requires Python, Clang 19.1.7 and LLD 19.1.7. On Linux, install the system

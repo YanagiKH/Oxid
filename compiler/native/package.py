@@ -57,7 +57,7 @@ def package(seed: Path, destination: Path, source: Path = ROOT / PROJECT / "src"
     destination = destination.absolute()
     binary = read_file(seed)
     contents = {BINARY.as_posix(): binary}
-    project_files = ("SCOPE.md", "build.py", "rebuild.py", "runtime.c")
+    project_files = ("SCOPE.md", "build.py", "rebuild.py", "runtime.c", "oxid.toml")
     for path in ("LICENSE", "LICENSE-APACHE", *((PROJECT / name).as_posix() for name in project_files),
                  *RUNTIME_FILES):
         contents[path] = read_file(ROOT / path)
