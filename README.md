@@ -102,7 +102,7 @@ Use `&T` to read a borrowed value and `&mut T` to change it. After moving a valu
 
 Set the entry file, dependencies and tests in `oxid.toml`. Split larger programs into modules and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
 
-Use a fixed array for a known number of values. If the collection grows, see the [vector examples](examples/typed-vectors/).
+Use a fixed array for a known number of values. If the collection grows, see the [vector examples](examples/typed-vectors/). Use a [box](packages/boxed/README.md) to keep one value on the heap and pass ownership to another function.
 
 Pass `&values[1..4]` to read three elements without copying the array. The upper bound is excluded.
 
