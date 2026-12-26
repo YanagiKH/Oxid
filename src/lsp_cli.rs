@@ -475,7 +475,7 @@ impl Server {
                 )
                 .map_err(|errors| {
                     errors.first().map_or_else(
-                        || "cannot read record fields".to_owned(),
+                        || "cannot read member names".to_owned(),
                         |error| bounded(&error.message, 8192).to_owned(),
                     )
                 })?;
@@ -492,7 +492,12 @@ impl Server {
                 incomplete = result.incomplete;
                 if let Some(replacement) = result.replacement {
                     for item in result.entries {
-                        items.push(json!({"label":item.label,"kind":item.kind,"detail":item.detail,"textEdit":{"range":range(replacement.start,replacement.end),"newText":item.label}}));
+                        let insert = if item.insert_call {
+                            format!("{}()", item.label)
+                        } else {
+                            item.label.clone()
+                        };
+                        items.push(json!({"label":item.label,"kind":item.kind,"detail":item.detail,"textEdit":{"range":range(replacement.start,replacement.end),"newText":insert}}));
                     }
                 }
             }

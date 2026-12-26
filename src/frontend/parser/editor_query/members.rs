@@ -2,7 +2,7 @@
 //! These handles describe names; they cannot become executable syntax or types.
 use super::{DeclarationKind, EditorFile};
 use crate::frontend::{
-    ast::IntegerTypeSyntax,
+    ast::{FloatTypeSyntax, IntegerTypeSyntax},
     declaration_index::WorkMeter,
     diagnostic::Diagnostic,
     lexer::{Kind, Token},
@@ -36,9 +36,16 @@ pub(in crate::frontend) enum TypeSite {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) enum Receiver {
+    Float(FloatTypeSyntax),
+    Record(TypePath),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(in crate::frontend) struct MemberQuery {
     arity: usize,
-    path: TypePath,
+    receiver: Receiver,
+    pub(in crate::frontend) followed_by_call: bool,
     annotation: Option<TypePath>,
     constructor: Option<Span>,
     projections: [Span; MAX_PATH_SEGMENTS],
@@ -50,8 +57,8 @@ impl MemberQuery {
     pub(in crate::frontend) fn arity(&self) -> usize {
         self.arity
     }
-    pub(in crate::frontend) fn path(&self) -> TypePath {
-        self.path
+    pub(in crate::frontend) fn receiver(&self) -> Receiver {
+        self.receiver
     }
     pub(in crate::frontend) fn annotation(&self) -> Option<TypePath> {
         self.annotation
@@ -216,6 +223,39 @@ impl<'a> Reader<'a> {
         Ok(None)
     }
 
+    fn float_initializer(mut self) -> Answer<Option<FloatTypeSyntax>> {
+        self.take(Kind::Minus)?;
+        let Some(first) = self.next()?.filter(|t| t.kind == Kind::Number) else {
+            return Ok(None);
+        };
+        let mut number = first.span;
+        if let Some(sign) = self.next()? {
+            if !matches!(sign.kind, Kind::Plus | Kind::Minus)
+                || sign.span.start != number.end
+                || !self.source.text_at(number).ends_with(['e', 'E'])
+            {
+                return Ok(None);
+            }
+            let Some(exponent) = self.next()? else {
+                return Ok(None);
+            };
+            if exponent.kind != Kind::Number
+                || exponent.span.start != sign.span.end
+                || self.peek()?.is_some()
+            {
+                return Ok(None);
+            }
+            number.end = exponent.span.end;
+        }
+        let text = self.source.text_at(number);
+        self.work
+            .debit(text.len() as u64 + 1, number, "editor decimal literal")?;
+        Ok(super::super::decimal_float(text)
+            .ok()
+            .flatten()
+            .map(|(kind, _)| kind))
+    }
+
     fn record_type(mut self, site: TypeSite) -> Answer<Option<RecordType>> {
         let start = self.position;
         let mut end = self.end;
@@ -352,7 +392,8 @@ impl<'a> Reader<'a> {
     }
 
     fn type_path(mut self, allow_reference: bool) -> Answer<Option<TypePath>> {
-        if allow_reference && self.take(Kind::Ampersand)? {
+        let reference = allow_reference && self.take(Kind::Ampersand)?;
+        if reference {
             self.take(Kind::Mut)?;
         }
         let Some(first) = self.next()? else {
@@ -381,6 +422,12 @@ impl<'a> Reader<'a> {
             }
             count += 1;
             last = name;
+        }
+        if reference
+            && count == 1
+            && FloatTypeSyntax::from_spelling(self.source.text_at(first.span)).is_some()
+        {
+            return Ok(None);
         }
         if count > 1 && self.source.text_at(first.span) != "crate" {
             return Ok(None);
@@ -635,6 +682,8 @@ impl EditorFile {
                 before = index + 1;
             }
         }
+        let after = before + usize::from(replacement.start != replacement.end);
+        let followed_by_call = all.between(after, all.end).take(Kind::LParen)?;
         if !all
             .previous(&mut before)?
             .is_some_and(|token| token.kind == Kind::Dot)
@@ -739,6 +788,7 @@ impl EditorFile {
                 break;
             }
         }
+        let mut literal = None;
         let mut annotation = None;
         let mut constructor = None;
         let mut body = all.between(opening + 1, receiver_index);
@@ -804,6 +854,18 @@ impl EditorFile {
                 }
                 bound = true;
                 let mut value = all.between(start, end);
+                if let Some(kind) = value.float_initializer()? {
+                    if let Some(ty) = declared {
+                        if ty.arity != 0 || source.text_at(ty.path.span()) != kind.spelling() {
+                            return Ok(None);
+                        }
+                    }
+                    literal = Some(kind);
+                    if !body.take(Kind::Semi)? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
                 let path_start = value.position;
                 while let Some(token) = value.peek()? {
                     if token.kind == Kind::LBrace {
@@ -844,17 +906,30 @@ impl EditorFile {
                 return Ok(None);
             }
         }
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        if let Some(declared) = annotation {
-            if !all.same_arguments(path, declared)? {
+        let (receiver, arity) = if let Some(kind) = literal {
+            (Receiver::Float(kind), 0)
+        } else {
+            let Some(path) = path else {
                 return Ok(None);
+            };
+            if let Some(declared) = annotation {
+                if !all.same_arguments(path, declared)? {
+                    return Ok(None);
+                }
             }
-        }
+            if let Some(kind) = FloatTypeSyntax::from_spelling(source.text_at(path.path.span())) {
+                if path.arity != 0 || constructor.is_some() {
+                    return Ok(None);
+                }
+                (Receiver::Float(kind), 0)
+            } else {
+                (Receiver::Record(path.path), path.arity)
+            }
+        };
         Ok(Some(MemberQuery {
-            arity: path.arity,
-            path: path.path,
+            arity,
+            receiver,
+            followed_by_call,
             annotation: annotation.map(|ty| ty.path),
             constructor,
             projections,
@@ -886,6 +961,9 @@ mod tests {
         let offset = text.find("point.").unwrap() + 6;
         let work = WorkMeter::default();
         let query = file.member_query(source, offset, &work).unwrap().unwrap();
+        let Receiver::Record(path) = query.receiver() else {
+            panic!("expected record")
+        };
         let mut second = SourceMap::new();
         let other = second.add("main.ox".into(), text.into());
         assert_eq!(id, other);
@@ -894,7 +972,7 @@ mod tests {
             .err()
             .is_some_and(|error| error.code == "E0500"));
         assert!(file
-            .member_path(second.get(other), query.path(), &work)
+            .member_path(second.get(other), path, &work)
             .err()
             .is_some_and(|error| error.code == "E0500"));
         let (other_file, _) = EditorFile::parse(
@@ -905,10 +983,10 @@ mod tests {
         )
         .unwrap();
         assert!(other_file
-            .member_path(second.get(other), query.path(), &work)
+            .member_path(second.get(other), path, &work)
             .err()
             .is_some_and(|error| error.code == "E0500"));
-        let mut names = file.member_path(source, query.path(), &work).unwrap();
+        let mut names = file.member_path(source, path, &work).unwrap();
         assert_eq!(source.text_at(names.next().unwrap().unwrap()), "Point");
         assert!(names.next().unwrap().is_none());
     }

@@ -231,6 +231,11 @@ For generic records, specify the scalar type arguments. For example, type
 and full paths such as `crate::model::Point<i32>` all work. The editor skips
 field suggestions when it would have to infer type arguments.
 
+After `let distance = 9.0f32;`, type `distance.` to list `sqrt()`, `to_bits()`,
+`to_f32()` and `to_f64()`. The editor shows each result type and keeps any
+parentheses you already typed. This also works for `f32` and `f64` parameters
+and visible fields such as `row.position.x.`.
+
 Workspace checks include every member and declared test entry. Dependencies are
 resolved offline; prepare Git dependencies with ordinary project commands first.
 Manifests and lockfiles are read from disk. Diagnostics reflect editor source
