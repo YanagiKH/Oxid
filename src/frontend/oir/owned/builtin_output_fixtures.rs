@@ -82,7 +82,6 @@ pub(super) fn inventory(inventory: BuiltinOrigins) -> (SourceMap, RawOwnedProgra
     )];
     // Independently authored finite case inventory: no catalog/rank helper.
     let (read_enum, read_function, write_enum, write_function) = match inventory {
-        _ => unreachable!("legacy fixture inventory"),
         BuiltinOrigins::None => (false, false, false, false),
         BuiltinOrigins::ReadStatus => (true, false, false, false),
         BuiltinOrigins::ReadStdin => (true, true, false, false),
@@ -92,6 +91,7 @@ pub(super) fn inventory(inventory: BuiltinOrigins) -> (SourceMap, RawOwnedProgra
         BuiltinOrigins::ReadStatusWriteStdout => (true, false, true, true),
         BuiltinOrigins::ReadStdinWriteStatus => (true, true, true, false),
         BuiltinOrigins::ReadStdinWriteStdout => (true, true, true, true),
+        _ => unreachable!("legacy fixture inventory"),
     };
     let mut raw = RawOwnedProgram {
         vector_functions: Vec::new(),
