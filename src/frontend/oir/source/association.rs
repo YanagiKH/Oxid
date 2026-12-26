@@ -393,6 +393,7 @@ pub(in crate::frontend::oir) fn authenticate_conversion(
         ast::ExprKind::Name(name) if *name == receiver.span => true,
         ast::ExprKind::Name(_) => return Err(bad()),
         _ if matches!(operation, ast::ConversionOp::FloatFromBits(_)) => false,
+        kind if operation.float_method() && kind.computed_float_receiver() => false,
         _ => return Err(bad()),
     };
     if !inspect!(receiver.span == operand.span && receiver.span.file == owner.name.file) {
@@ -456,7 +457,7 @@ pub(in crate::frontend::oir) fn authenticate_conversion(
         }
     }
     if !named {
-        // Only from_bits admits expressions. The argument was evaluated
+        // The computed input was evaluated
         // once, then copied from its own temporary into the adjacent
         // snapshot. A binding or a temporary from another expression
         // cannot stand in for that value.

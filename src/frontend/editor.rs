@@ -78,6 +78,7 @@ pub(crate) struct EditorSignature {
 }
 
 pub(crate) struct EditorCompletionItem {
+    pub insert_call: bool,
     pub label: String,
     pub kind: u8,
     pub detail: &'static str,

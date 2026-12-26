@@ -122,6 +122,16 @@ fn nested_field_queries_meter_each_projection_and_every_reservation() {
     verify_member_budget("struct Point{a:i32,z:bool}struct Data{point:Point}struct Row{data:Data}fn read(row:&Row)->i32{return row.data.point.;}", 10);
 }
 
+#[test]
+fn floating_receivers_meter_each_selection_and_reservation() {
+    verify_member_budget("fn weight(point:f64)->f64{return point.;}", 9);
+    verify_member_budget("fn weight()->f32{let point=-3.7e-2f32;return point.;}", 9);
+    verify_member_budget(
+        "struct Data{point:f32}fn weight(data:&Data)->f32{return data.point.;}",
+        10,
+    );
+}
+
 fn verify_member_budget(source: &str, reservations: usize) {
     with_source(source, |session, packages, path, offset| {
         for ordinal in 1..=reservations {
@@ -160,6 +170,24 @@ fn verify_member_budget(source: &str, reservations: usize) {
             IndexLimits::default().scratch,
         );
         assert!(answer.identity.is_some());
+        for limit in [answer.charged - 1, answer.charged] {
+            let mut allocator = Allocator::default();
+            let result = complete_limited(
+                session,
+                packages,
+                path,
+                offset,
+                &WorkMeter::default(),
+                &mut allocator,
+                limit as u64,
+            );
+            if limit < answer.charged {
+                assert_eq!(result.err().unwrap().code, "E0400");
+            } else {
+                assert_eq!(result.unwrap().charged, limit);
+                assert_eq!(allocator.attempts, reservations);
+            }
+        }
         let exact = work.used();
         for (cap, pass) in [(0, false), (exact - 1, false), (exact, true)] {
             let mut allocator = Allocator::default();

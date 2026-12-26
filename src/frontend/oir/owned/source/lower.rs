@@ -1781,40 +1781,37 @@ impl<'a, 'b> Walk<'a, 'b> {
                         name_span,
                     }
                 }
-                op @ source::ConversionOp::FloatFromBits(_)
-                    if !matches!(
+                op @ (source::ConversionOp::ToFloat(_)
+                | source::ConversionOp::FloatToBits
+                | source::ConversionOp::FloatSqrt
+                | source::ConversionOp::FloatFromBits(_)) => {
+                    let input = self.operand(operand)?;
+                    // A binding already has a scalar read immediately before
+                    // this operation. Calls and projections can finish in a
+                    // different block, so retain their evaluated value here.
+                    let captured = if matches!(
                         self.view.hir().expressions[operand.0].kind,
                         source::ExprKind::Binding(_)
-                    ) =>
-                {
-                    // A call or index may finish outside the current scalar
-                    // statement sequence. Snapshot its already evaluated value
-                    // at the constructor, just as a name is read before use.
-                    let ValueTy::Scalar(ty) = self.view.expression_ty(operand) else {
-                        return Err(invariant(span));
-                    };
-                    let input = self.operand(operand)?;
-                    let local = self.local(ty, LocalKind::Temporary, input.span)?;
-                    self.scalar_assign(local, Rvalue::Copy(input), input.span, cause)?;
-                    Rvalue::FloatConvert {
-                        op,
-                        operand: Operand {
+                    ) {
+                        input
+                    } else {
+                        let ValueTy::Scalar(ty) = self.view.expression_ty(operand) else {
+                            return Err(invariant(span));
+                        };
+                        let local = self.local(ty, LocalKind::Temporary, input.span)?;
+                        self.scalar_assign(local, Rvalue::Copy(input), input.span, cause)?;
+                        Operand {
                             local,
                             span: input.span,
-                        },
+                        }
+                    };
+                    Rvalue::FloatConvert {
+                        op,
+                        operand: captured,
                         source_expr,
                         name_span,
                     }
                 }
-                op @ (source::ConversionOp::ToFloat(_)
-                | source::ConversionOp::FloatToBits
-                | source::ConversionOp::FloatSqrt
-                | source::ConversionOp::FloatFromBits(_)) => Rvalue::FloatConvert {
-                    op,
-                    operand: self.operand(operand)?,
-                    source_expr,
-                    name_span,
-                },
                 source::ConversionOp::ToU8Checked
                     if self.view.expression_ty(operand) == ValueTy::Scalar(hir::Ty::I64) =>
                 {

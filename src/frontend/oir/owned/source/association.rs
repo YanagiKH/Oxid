@@ -1782,12 +1782,26 @@ mod generic_source_tests {
 
     #[test]
     fn bit_constructor_rejects_a_snapshot_from_another_integer_expression() {
-        let path = std::env::temp_dir().join(format!("oxid-bit-origins-{}.ox", std::process::id()));
-        std::fs::write(
-            &path,
+        reject_float_input_swap(
             "enum Tag{One} fn main()->f32{let a=f32::from_bits(1u32);return f32::from_bits(2u32);}",
-        )
-        .unwrap();
+            ["1u32", "2u32"],
+        );
+    }
+
+    #[test]
+    fn method_rejects_a_snapshot_from_another_computed_receiver() {
+        reject_float_input_swap(
+            "enum Tag{One} fn main()->f32{let a=(1).to_f32();return (2).to_f32();}",
+            ["(1)", "(2)"],
+        );
+    }
+
+    fn reject_float_input_swap(source: &str, [left, right]: [&str; 2]) {
+        let path = std::env::temp_dir().join(format!(
+            "oxid-float-origins-{}-{left}.ox",
+            std::process::id()
+        ));
+        std::fs::write(&path, source).unwrap();
         let project =
             ProjectSources::load_typed(path.to_str().unwrap(), ProjectLimits::default()).unwrap();
         std::fs::remove_file(path).unwrap();
@@ -1817,8 +1831,8 @@ mod generic_source_tests {
             })) = &mut instruction.kind
             {
                 match sources.get(input.span.file).text_at(input.span) {
-                    "1u32" => first = Some(input.local),
-                    "2u32" => {
+                    text if text == left => first = Some(input.local),
+                    text if text == right => {
                         input.local = first.unwrap();
                         changed = true;
                     }

@@ -319,6 +319,27 @@ pub enum ExprKind {
         operator_span: Span,
     },
 }
+impl ExprKind {
+    /// Numeric literals need parentheses to separate their decimal point
+    /// from a method. A bare name uses the original binding read.
+    pub(crate) fn computed_float_receiver(&self) -> bool {
+        matches!(
+            self,
+            Self::Group(_)
+                | Self::Call { .. }
+                | Self::QualifiedValue { args: Some(_), .. }
+                | Self::FieldRead { .. }
+                | Self::IndexRead { .. }
+                | Self::ArrayLength { .. }
+                | Self::Conversion { .. }
+        )
+    }
+}
+impl ConversionOp {
+    pub(crate) fn float_method(self) -> bool {
+        matches!(self, Self::ToFloat(_) | Self::FloatToBits | Self::FloatSqrt)
+    }
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -1765,7 +1786,7 @@ impl Program {
                 }
                 // Structural ID/span admission shares the established unary
                 // traversal. The source-association witness independently checks
-                // the named receiver, operation and exact authenticated origins.
+                // the receiver, operation and exact authenticated origins.
                 ExprKind::Conversion {
                     operand,
                     name_span: operator_span,
@@ -1945,13 +1966,16 @@ impl Program {
             && ProjectSyntax::new(project_syntax, *std_syntax).with_ranges(range_syntax)
                 == self.project_syntax
     }
-    /// Float literals and annotations select the current typed checker.
+    /// Conversions can introduce floats even without a literal or type annotation.
     pub(super) fn uses_float_syntax(&self, source: &SourceFile) -> bool {
         let float_type = |ty: &TypeSyntax| {
             matches!(ty.kind,
             TypeSyntaxKind::Name(ItemPath::Unqualified(name)) if FloatTypeSyntax::from_spelling(source.text_at(name)).is_some())
         };
-        self.expressions.iter().any(|e| matches!(e.kind, ExprKind::FloatNumber { .. }))
+        self.expressions.iter().any(|e| matches!(e.kind,
+            ExprKind::FloatNumber { .. }
+            | ExprKind::Conversion { op: ConversionOp::ToFloat(_) | ConversionOp::FloatToBits
+                | ConversionOp::FloatSqrt | ConversionOp::FloatFromBits(_), .. }))
             || self.functions.iter().any(|f| float_type(&f.result)
                 || f.params.iter().any(|p| float_type(&p.ty))
                 || f.blocks.iter().any(|b| b.body.iter().any(|s| matches!(&s.kind, StmtKind::Let { annotation: Some(ty), .. } if float_type(ty)))))

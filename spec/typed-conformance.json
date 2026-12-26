@@ -568,6 +568,56 @@
       "value": "4"
     },
     {
+      "name": "method-length",
+      "section": "Floating-point numbers",
+      "source": "fn main()->f64 { let a=[1,2,3,4]; return a.len().to_f64().sqrt(); }\n",
+      "value": "2"
+    },
+    {
+      "name": "method-group",
+      "section": "Floating-point numbers",
+      "source": "fn main()->f32 { let x=3f32; let y=4f32; return (x*x+y*y).sqrt(); }\n",
+      "value": "5"
+    },
+    {
+      "name": "method-index",
+      "section": "Floating-point numbers",
+      "source": "fn main()->f64 { let data=[3,7]; return data[1].to_f32().to_f64(); }\n",
+      "value": "7"
+    },
+    {
+      "name": "method-field",
+      "section": "Floating-point numbers",
+      "source": "struct Pair { x:f64, y:f64 } fn main()->f64 { let p=Pair{x:4.0,y:9.0}; return p.x.sqrt()+p.y.sqrt(); }\n",
+      "value": "5"
+    },
+    {
+      "name": "method-payload",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { return f32::from_bits(2143289355u32).to_bits(); }\n",
+      "value": "2143289355"
+    },
+    {
+      "name": "method-call-once",
+      "section": "Floating-point numbers",
+      "source": "struct Counter { n:i32 } fn read(c:&mut Counter)->i32 { c.n=c.n+1; return 25; } fn main()->bool { let mut c=Counter{n:0}; let result=read(&mut c).to_f64().sqrt(); return c.n==1 && result==5.0; }\n",
+      "value": "true"
+    },
+    {
+      "name": "method-error-order",
+      "section": "Floating-point numbers",
+      "source": "fn main()->f64 { return (5 / 0).to_f64().sqrt(); }\n",
+      "runtime": "E0607",
+      "at": "/ 0"
+    },
+    {
+      "name": "method-type-error",
+      "section": "Floating-point numbers",
+      "source": "fn main()->f32 { let a=[4]; return a[0].sqrt(); }\n",
+      "reject": "E0300",
+      "at": "a[0]"
+    },
+    {
       "name": "exact-minimum",
       "section": "Exact decimal i32 literals",
       "source": "fn main()->i32 { return -2147483648; }\n",

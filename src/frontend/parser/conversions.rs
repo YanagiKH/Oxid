@@ -1,4 +1,4 @@
-//! Closed named-receiver intrinsics. No method or aggregate grammar expansion.
+//! Closed conversion intrinsics and floating-point methods.
 use super::*;
 
 impl Parser<'_> {
@@ -6,7 +6,18 @@ impl Parser<'_> {
     /// field spellings still take the existing field path, including `.len`.
     /// Trivia is inspected at most twice (lookahead and ordinary consumption).
     pub(super) fn named_conversion_ahead(&self, path: ItemPath) -> Option<ConversionOp> {
-        if !matches!(path, ItemPath::Unqualified(_)) || self.peek().kind != Kind::Dot {
+        if !matches!(path, ItemPath::Unqualified(_)) {
+            return None;
+        }
+        self.conversion_ahead()
+    }
+
+    pub(super) fn floating_method_ahead(&self) -> Option<ConversionOp> {
+        self.conversion_ahead().filter(|op| op.float_method())
+    }
+
+    fn conversion_ahead(&self) -> Option<ConversionOp> {
+        if self.peek().kind != Kind::Dot {
             return None;
         }
         let mut tokens = self.tokens[self.cursor + 1..]

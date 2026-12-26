@@ -2676,6 +2676,159 @@ fn qualified_completion_preserves_both_result_limits_and_recovers_with_a_longer_
 }
 
 #[test]
+fn float_method_completion_tracks_width_prefix_and_existing_calls_in_open_buffers() {
+    let p = Project::new();
+    p.write("main.ox", "fn main()->i32{return 0;}");
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    let text = "fn root(input:f32)->f32{\r\n/*🦀*/return input.sq_suffix;}";
+    c.open(&path, text);
+    let result = completion_at(&mut c, &path, text, "sq_suffix", 2);
+    assert_eq!(completion_labels(&result), ["sqrt"]);
+    let start = position_at(text, "sq_suffix");
+    let end = json!({"line":start["line"],"character":start["character"].as_u64().unwrap()+9});
+    assert_eq!(
+        result["items"][0],
+        json!({"label":"sqrt","kind":2,"detail":"sqrt() -> f32","textEdit":{"range":{"start":start,"end":end},"newText":"sqrt()"}})
+    );
+    for (version, text, detail) in [
+        (
+            2,
+            "fn root(input:f64)->f64{return input.",
+            "to_bits() -> u64",
+        ),
+        (
+            3,
+            "fn root()->f32{let input:f32=-1.0e-1f32;return input.;}",
+            "to_bits() -> u32",
+        ),
+        (
+            4,
+            "fn root()->f64{let mut input=2.0;return input.;}",
+            "to_bits() -> u64",
+        ),
+        (
+            5,
+            "fn root()->f32{let input=4f32;let x=input.;}",
+            "to_bits() -> u32",
+        ),
+    ] {
+        c.change(&path, version, json!([{"text":text}]));
+        let result = completion_at(&mut c, &path, text, "input.", 6);
+        assert_eq!(
+            completion_labels(&result),
+            ["sqrt", "to_bits", "to_f32", "to_f64"],
+            "{text}"
+        );
+        assert_eq!(result["items"][1]["detail"], detail);
+        for item in result["items"].as_array().unwrap() {
+            assert_eq!(item["kind"], 2);
+            assert_eq!(
+                item["textEdit"]["newText"],
+                format!("{}()", item["label"].as_str().unwrap())
+            );
+        }
+    }
+    for (version, suffix) in [(6, "()"), (7, " /* keep */ ()"), (8, "\r\n(")] {
+        let text = format!("fn bits(input:f64)->u64{{return input.to_b{suffix};}}");
+        c.change(&path, version, json!([{"text":text}]));
+        let result = completion_at(&mut c, &path, &text, "to_b", 4);
+        assert_eq!(completion_labels(&result), ["to_bits"]);
+        assert_eq!(result["items"][0]["textEdit"]["newText"], "to_bits");
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
+fn float_method_completion_checks_each_visible_projection_and_pending_type_edits() {
+    let p = Project::new();
+    let text="mod model;fn root(row:&crate::model::Row)->f32{return row.data.x.;}fn main()->i32{return 0;}";
+    p.package("", "methods", "", text);
+    let saved = "pub struct Row{pub data:Data}pub struct Data{pub x:f32}";
+    p.write("src/model.ox", saved);
+    let main = p.uri("src/main.ox");
+    let model = p.uri("src/model.ox");
+    let mut c = Client::spawn(&p, false);
+    c.initialize(&p);
+    c.open(&main, text);
+    let methods = |c: &mut Client| completion_at(c, &main, text, "row.data.x.", 11);
+    assert_eq!(methods(&mut c)["items"][0]["detail"], "sqrt() -> f32");
+    c.open(&model, &saved.replace("f32", "f64"));
+    assert_eq!(methods(&mut c)["items"][0]["detail"], "sqrt() -> f64");
+    for (version, edit) in [
+        (2, saved.replace("pub data", "data")),
+        (3, saved.replace("pub x", "x")),
+        (4, saved.replace("f32", "bool")),
+    ] {
+        c.change(&model, version, json!([{"text":edit}]));
+        assert_eq!(methods(&mut c)["items"], json!([]), "{edit}");
+    }
+    // A reference in a record declaration is rejected during source loading.
+    c.change(&model, 5, json!([{"text":saved.replace("f32","&f32")}]));
+    let mut cursor = position_at(text, "row.data.x.");
+    cursor["character"] = json!(cursor["character"].as_u64().unwrap() + 11);
+    let invalid = c.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":main},"position":cursor}),
+    );
+    assert_eq!(invalid["error"]["code"], -32803);
+    assert!(invalid.get("result").is_none());
+    c.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":model}}),
+    );
+    assert_eq!(methods(&mut c)["items"][0]["detail"], "sqrt() -> f32");
+    c.finish();
+    assert_eq!(fs::read_to_string(p.0.join("src/model.ox")).unwrap(), saved);
+    p.unchanged();
+}
+
+#[test]
+fn float_method_completion_rejects_ambiguous_or_non_scalar_bindings() {
+    let p = Project::new();
+    p.write("main.ox", "fn main()->i32{return 0;}");
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    for (index, text) in [
+        "fn f(input:&f64)->f64{return input.;}",
+        "fn f(input:&mut f32)->f32{return input.;}",
+        "fn f(input:f32)->f32{let input=2.0;return input.;}",
+        "fn f(input:f32)->f32{let copy=input;return input.;}",
+        "fn f()->f64{let input:f64=1f32;return input.;}",
+        "fn f()->f64{let input:f64=3;return input.;}",
+        "fn f()->f64{let input=3e+;return input.;}",
+        "fn f()->f64{let input=2.0 + 1.0;return input.;}",
+        "fn f()->f64{let input=1.0f64tail;return input.;}",
+        "fn f()->f64{let input=1.0;return input.unknown.;}",
+        "fn f()->f64{let input=1.0;/*input.*/return 0.0;}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 0 {
+            c.open(&path, text);
+        } else {
+            c.change(&path, (index + 1) as i32, json!([{"text":text}]));
+        }
+        let needle = if text.contains("unknown") {
+            "input.unknown."
+        } else {
+            "input."
+        };
+        assert_eq!(
+            completion_at(&mut c, &path, text, needle, needle.len() as u64)["items"],
+            json!([]),
+            "{text}"
+        );
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
 fn record_field_completion_uses_unsaved_bindings_and_exact_utf16_replacements() {
     let p = Project::new();
     let disk = "fn main()->i32{return 0;}";
