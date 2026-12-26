@@ -12,9 +12,9 @@ import verify_language_conformance as checks
 class ConformanceTests(unittest.TestCase):
     def test_reviewed_examples_stay_present(self):
         cases = checks.load_cases()
-        self.assertEqual(len({row["section"] for row in cases}), 33)
+        self.assertEqual(len({row["section"] for row in cases}), 36)
         self.assertEqual({key: sum(key in row for row in cases) for key in checks.OUTCOMES},
-                         {"value": 51, "reject": 25, "runtime": 21})
+                         {"value": 51, "reject": 25, "runtime": 21, "process": 11})
         self.assertTrue(any("helper" in row and "value" in row for row in cases))
         self.assertTrue(any("helper" in row and "reject" in row for row in cases))
 
@@ -76,6 +76,30 @@ class ConformanceTests(unittest.TestCase):
                 path.write_text(json.dumps({"edition": "typed-preview", "cases": invalid}))
                 with self.assertRaises(ValueError):
                     checks.load_cases(path)
+
+    def test_binary_process_results_keep_exact_bytes_arguments_and_status(self):
+        contract = dict(args=["--", "🦀", ""], stdin_hex="80ff", stdout_hex="00ff0d0a", exit=17)
+        for status, out, err in ((17, b"\x00\xff\r\n", b""), (0, b"\x00\xff\r\n", b""),
+                                 (17, b"\x00\xff\n", b""), (17, b"\x00\xff\r\n", b"unexpected")):
+            result = subprocess.CompletedProcess([], status, out, err)
+            with patch.object(checks.subprocess, "run", return_value=result) as launch:
+                report = {}
+                if status == 17 and out == bytes.fromhex(contract["stdout_hex"]) and not err:
+                    checks.check_process(["trial"], ".", {}, contract, report)
+                    self.assertEqual(report["command"], ["trial", "--", "🦀", ""])
+                    self.assertEqual(launch.call_args.kwargs["input"], b"\x80\xff")
+                else:
+                    with self.assertRaises(ValueError):
+                        checks.check_process(["trial"], ".", {}, contract, report)
+
+    def test_process_contract_rejects_malformed_inputs_and_status(self):
+        valid = dict(args=[], stdin_hex="", stdout_hex="", exit=0)
+        for fields in (dict(args="abc"), dict(args=[False]), dict(args=["a\0b"]),
+                       dict(args=["x"]*17), dict(args=["🦀"*65]), dict(exit=True), dict(exit=256),
+                       dict(exit=-1), dict(stdin_hex="0"), dict(stdin_hex="00 ff"),
+                       dict(stdout_hex="xx"), dict(stdout_hex="00"*4097), dict(unexpected=0)):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                checks.validate_process("input", {**valid, **fields})
 
     def test_wrong_status_value_error_or_position_fails(self):
         case = next(row for row in checks.load_cases() if row["name"] == "checked-add")

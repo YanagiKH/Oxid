@@ -29,7 +29,8 @@ reproducible = true
 [execution]
 policy = "hosted"
 """
-OUTCOMES = ("value", "runtime", "reject")
+PROCESS_MANIFEST = MANIFEST.replace('entry-mode = "result"', 'entry-mode = "process"')
+OUTCOMES = ("value", "runtime", "reject", "process")
 
 
 def require(ok, message):
@@ -57,6 +58,20 @@ def position(case):
     return before.count("\n") + 1, len(before.rsplit("\n", 1)[-1]) + 1
 
 
+def validate_process(name, data):
+    require(isinstance(data, dict) and data.keys() == {"args", "stdin_hex", "stdout_hex", "exit"},
+            f"{name}: missing or unknown process fields")
+    require(type(data["exit"]) is int and 0 <= data["exit"] <= 255, f"{name}: invalid exit status")
+    args = data["args"]
+    require(isinstance(args, list) and len(args) <= 16
+            and all(isinstance(arg, str) and "\x00" not in arg and len(arg.encode()) <= 256 for arg in args),
+            f"{name}: invalid program arguments")
+    for field in ("stdin_hex", "stdout_hex"):
+        text = data[field]
+        require(isinstance(text, str) and len(text) <= 8192 and re.fullmatch(r"(?:[0-9a-f]{2})*", text),
+                f"{name}: expected up to 4096 bytes as lowercase hex in {field}")
+
+
 def load_cases(path=CORPUS):
     document = json.loads(path.read_bytes())
     require(document.keys() == {"edition", "cases"} and document["edition"] == "typed-preview",
@@ -75,9 +90,14 @@ def load_cases(path=CORPUS):
                 f"{name}: expected exactly one outcome")
         key = outcomes.pop()
         counts[key] += 1
+        require("source" in row, f"{name}: missing source")
         for field in ("source", "helper"):
             if field in row:
                 require(isinstance(row[field], str) and row[field].strip(), f"{name}: empty {field}")
+        if key == "process":
+            require("at" not in row and "at_file" not in row, f"{name}: unexpected diagnostic site")
+            validate_process(name, row[key])
+            continue
         require(isinstance(row[key], str) and row[key].strip() and len(row[key].splitlines()) == 1,
                 f"{name}: expected one result line")
         if key == "value":
@@ -134,7 +154,22 @@ def diagnostic_location(stderr, code, case):
     return int(line), int(column)
 
 
+def check_process(command, cwd, env, expected, evidence):
+    # Do not decode or normalize line endings in a program's byte stream.
+    argv = [*command, *expected["args"]]
+    result = subprocess.run(argv, cwd=cwd, env=env, timeout=120, capture_output=True,
+                            input=bytes.fromhex(expected["stdin_hex"]))
+    evidence.update(command=list(map(str, argv)), exit=result.returncode,
+                    stdin_hex=expected["stdin_hex"], stdout_hex=result.stdout.hex(),
+                    stderr_hex=result.stderr.hex())
+    require(result.returncode == expected["exit"], f"wrong process status {result.returncode}")
+    require(not result.stderr and result.stdout.hex() == expected["stdout_hex"],
+            "wrong process bytes or unexpected stderr")
+
+
 def check_execution(command, cwd, env, case, evidence, location=None):
+    if "process" in case:
+        return check_process(command, cwd, env, case["process"], evidence)
     if "value" in case:
         stdout, stderr = invoke(command, cwd, env, 0, evidence)
         require(stdout == case["value"] + "\n" and not stderr, "wrong value or extra output")
@@ -150,14 +185,19 @@ def exercise(case, compiler, root, report):
     project = root / "project"
     src = project / "src"
     src.mkdir(parents=True)
-    (project / "oxid.toml").write_bytes(MANIFEST.encode())
+    manifest = PROCESS_MANIFEST if "process" in case else MANIFEST
+    (project / "oxid.toml").write_bytes(manifest.encode())
+    report["entry_mode"] = "process" if "process" in case else "result"
     (src / "main.ox").write_bytes(case["source"].encode())
     if "helper" in case:
         (src / "helper.ox").write_bytes(case["helper"].encode())
     env = dict(os.environ, OXID_CACHE_DIR=str(root / "cache"))
     env.pop("OXID_PATH", None)
     location = check_project(compiler, project, env, case, report.setdefault("check", {}))
-    location = check_execution([compiler, "run"], project, env, case,
+    run = [compiler, "run"]
+    if "process" in case and case["process"]["args"]:
+        run.append("--")
+    location = check_execution(run, project, env, case,
                                report.setdefault("interpreter", {}), location)
     suffix = ".exe" if os.name == "nt" else ""
     outputs = {}
@@ -195,7 +235,7 @@ def verify(compiler, output):
     report = {"status": "failed", "edition": "typed-preview", "host": platform.platform(),
               "machine": platform.machine(), "compiler_sha256": digest(compiler),
               "corpus_sha256": digest(CORPUS), "spec_sha256": digest(SPEC),
-              "manifest": MANIFEST, "cases": []}
+              "manifest": MANIFEST, "process_manifest": PROCESS_MANIFEST, "cases": []}
     try:
         for case in cases:
             row = {"name": case["name"], "section": case["section"], "passed": False}
