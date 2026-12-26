@@ -2538,9 +2538,18 @@ fn projected_array_access(
     let mut field_span = first.span;
     field_span.end = base_span.end;
     let projection = projection(program, function, binding, root, field_span, bindings, paid)?;
-    let element = match program.records()[projection.field.record.0].fields[projection.field.index]
-        .ty
-    {
+    let ty = program.records()[projection.field.record.0].fields[projection.field.index].ty;
+    let element = projected_element(ty, borrow, base_span)?;
+    let base = projection.base;
+    Ok((Some(projection), base, element))
+}
+
+fn projected_element(
+    ty: ValueTy,
+    borrow: bool,
+    base_span: Span,
+) -> Result<Option<ValueTy>, Box<Diagnostic>> {
+    Ok(match ty {
         ValueTy::Owned(AggregateTy::FixedArray(array)) => Some(ValueTy::Scalar(array.element())),
         ValueTy::Owned(AggregateTy::ByteBuf) if borrow => Some(ValueTy::Scalar(Ty::U8)),
         ValueTy::Owned(AggregateTy::Vector(element)) => Some(ValueTy::Scalar(element)),
@@ -2564,9 +2573,7 @@ fn projected_array_access(
                 base_span,
             ))
         }
-    };
-    let base = projection.base;
-    Ok((Some(projection), base, element))
+    })
 }
 
 fn array_access(
@@ -3924,7 +3931,7 @@ fn check_body(
             StmtKind::BorrowElementLet { index, .. } => Some(index),
             StmtKind::Match { .. } => None,
             StmtKind::ForRange { start, end, .. } => {
-                for root in [start, end] {
+                for root in start.into_iter().chain([end]) {
                     expression_type(
                         program,
                         function,
@@ -4403,27 +4410,45 @@ fn check_body(
                 end,
                 body,
             } => {
-                let expected = expressions[start.0].expect("typed range bound");
-                if !matches!(expected, ValueTy::Scalar(ty) if ty.integer_bits().is_some()) {
-                    return Err(diagnostic(
-                        "E0300",
-                        "type",
-                        "range bounds require matching integer types",
-                        Some(function.expressions[start.0].span),
-                    ));
-                }
-                for root in [start, end] {
-                    let actual = expressions[root.0].expect("typed range bound");
-                    if actual != expected {
-                        return Err(mismatch(
-                            program,
-                            expected,
-                            actual,
-                            function.expressions[root.0].span,
+                let item = if let Some(start) = start {
+                    let expected = expressions[start.0].expect("typed range bound");
+                    if !matches!(expected, ValueTy::Scalar(ty) if ty.integer_bits().is_some()) {
+                        return Err(diagnostic(
+                            "E0300",
+                            "type",
+                            "range bounds require matching integer types",
+                            Some(function.expressions[start.0].span),
                         ));
                     }
-                }
-                bindings[binding.0] = Some(ParameterTy::Value(expected));
+                    for root in [start, end] {
+                        let actual = expressions[root.0].expect("typed range bound");
+                        if actual != expected {
+                            return Err(mismatch(
+                                program,
+                                expected,
+                                actual,
+                                function.expressions[root.0].span,
+                            ));
+                        }
+                    }
+                    expected
+                } else {
+                    let expr = &function.expressions[end.0];
+                    let ExprKind::ArrayLength { base, base_span } = expr.kind else {
+                        return Err(error("E0500", "invalid collection length", expr.span));
+                    };
+                    program
+                        .work()
+                        .debit(1, base_span, "collection element type")?;
+                    if let Some(projection) = &projections[end.0] {
+                        let field = projection.field;
+                        let ty = program.records()[field.record.0].fields[field.index].ty;
+                        projected_element(ty, false, base_span)?.expect("indexed collection")
+                    } else {
+                        array_access(function, base, base_span, &bindings)?.1
+                    }
+                };
+                bindings[binding.0] = Some(ParameterTy::Value(item));
                 assert_eq!(
                     loop_id.0, body.0,
                     "resolved range loop ID is its unique body block"
