@@ -698,6 +698,13 @@ Use a streaming decoder when a character can span two file or network reads.
 [Streaming UTF-8](../packages/utf8_stream/README.md).
 See the [language reference](../spec/typed-preview.md) for supported syntax.
 
+## Look up values by key
+
+Use a [text map](../packages/text_map/README.md) for UTF-8 names or an
+[integer map](../packages/int_map/README.md) for numeric IDs. Both support
+insertion, replacement, lookup, removal and reading entries in key order.
+Try the [tea price example](../examples/typed-text-map/src/main.ox).
+
 ## Range loops
 
 Use `for` to visit each integer before the end of a range:
