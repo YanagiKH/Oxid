@@ -72,7 +72,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 - **Direct execution:** run `.ox` files, use the REPL, or rerun a file with `watch` as project files change
 - **Portable AST artifacts:** bundle top-level imports into `.oxb`, emit the same representation as `.oxa`, and inspect format versions, counts, and checksums
 - **Module loading:** resolve relative imports and dependency aliases, with source locations retained in artifacts; imports inside functions still need their source files at runtime
-- **Locked dependencies:** local paths and full-commit-pinned HTTPS Git sources, recursive resolution, `oxid.lock`, and locked / offline / frozen modes. Native projects on Linux and macOS can [publish and fetch packages over HTTPS](docs/TYPED_PROJECTS.md#private-registry-libraries) and rebuild offline from `oxid.lock` and the local cache.
+- **Locked dependencies:** local paths and full-commit-pinned HTTPS Git sources, recursive resolution, `oxid.lock`, and locked / offline / frozen modes. Native projects on Linux and macOS can [publish and fetch packages over HTTPS](docs/TYPED_PROJECTS.md#private-registry-libraries). Choose an exact version or a compatible range, verify the checksum, then rebuild offline from `oxid.lock` and the local cache.
 
 ### Project tools
 
