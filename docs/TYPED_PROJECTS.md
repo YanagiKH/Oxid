@@ -891,6 +891,35 @@ author lock and the library's declared tests without running their bodies.
 Use dependencies from the same registry when publishing. The published library
 records the dependency versions from your lockfile.
 
+To publish directly to a private HTTPS registry, use its base URL and the
+name of the environment variable containing your publish token.
+
+```sh
+oxid publish --registry https://packages.example.com/ox --token-env OXID_PUBLISH_TOKEN
+```
+
+The server accepts each version once. Oxid downloads the result and checks it
+against the original archive before printing its SHA-256. Share that checksum
+with consumers. If the upload was accepted but the check failed, inspect the
+published version before trying again.
+
+To host a small private registry, initialize its storage with `oxid registry init`
+and point a TLS-enabled Python WSGI server at
+[`scripts/private_registry.py`](../scripts/private_registry.py). From the
+repository root, set `OXID_COMPILER` to the absolute path of your Oxid executable
+and `OXID_REGISTRY_ROOT` to the registry directory. Supply different random
+bearer tokens of at least 32 characters in `OXID_READ_TOKEN` and
+`OXID_PUBLISH_TOKEN`. Anyone with the publish token can publish any new version.
+For example, with Gunicorn installed and a certificate for your hostname, run
+
+```sh
+gunicorn --chdir scripts --bind 127.0.0.1:8443 --certfile "$CERT_FILE" --keyfile "$KEY_FILE" --timeout 210 'private_registry:create_app()'
+```
+
+This example listens on the loopback address. Allow only the server account
+to write the registry. The catalog is available at `/packages.txt`. Use a
+read token for search and download. Keep both tokens outside the project.
+
 Find packages by name or prefix. The search lists the newest available version
 of each match and skips releases that have been yanked.
 

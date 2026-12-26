@@ -3277,6 +3277,8 @@ fn help() {
     println!("  oxid registry yank FILE_URI NAME VERSION Stop selecting a version for new ranges");
     println!("  oxid registry unyank FILE_URI NAME VERSION Restore a version for new ranges");
     println!("  oxid publish --registry file:///DIRECTORY [--package MEMBER]");
+    println!("  oxid publish --registry HTTPS_BASE --token-env NAME [--package MEMBER]");
+    println!("  oxid registry import FILE_URI PACKAGE VERSION ARCHIVE --sha256 HEX");
     println!();
     println!("More project tools:");
     println!("  oxid init <name>");

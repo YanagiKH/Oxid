@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise HTTPS catalog search, package restore and mirroring with a local TLS server."""
+"""Verify publication, downloads, upgrades and offline recovery with local TLS servers."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -14,6 +14,7 @@ import threading
 
 
 TOKEN = "test-token+only/for.the_fixture="
+WRITER = "publish-test-token+only/for.the_fixture="
 HEADER = b"Oxid registry catalog 1\n"
 
 
@@ -28,6 +29,7 @@ def invoke(compiler, cwd, environment, args, status=0):
     require(result.returncode == status,
             f"{args[:2]} exited {result.returncode}: {result.stderr[:256]!r}")
     require(TOKEN.encode() not in result.stdout + result.stderr, "registry disclosed its access token")
+    require(WRITER.encode() not in result.stdout + result.stderr, "registry disclosed the publisher token")
     return result
 
 
@@ -420,6 +422,166 @@ def verify_disconnected(compiler, root, client, environment):
             "a restored package depended on the original registry")
 
 
+@contextmanager
+def private_server(compiler, root, directory):
+    from socketserver import ThreadingMixIn
+    from wsgiref.simple_server import make_server, WSGIRequestHandler, WSGIServer
+    from private_registry import Registry
+
+    class SecureRequest(WSGIRequestHandler):
+        def get_environ(self):
+            return dict(super().get_environ(), HTTPS="on")
+
+        def log_message(self, *_):
+            pass
+
+    class ConcurrentServer(ThreadingMixIn, WSGIServer):
+        pass
+
+    application = Registry(compiler, directory, TOKEN, WRITER)
+    calls = []
+
+    def observed(environ, start_response):
+        route = environ["PATH_INFO"]
+        calls.append((environ["REQUEST_METHOD"], route))
+        result = application(environ, start_response)
+        if route == "/packages/bytes/1.0.0/artifact.tar" and environ["REQUEST_METHOD"] == "GET":
+            payload = b"".join(result)
+            return [payload[:-1] + b"x"]
+        return result
+
+    with make_server("127.0.0.1", 0, observed, ConcurrentServer, SecureRequest) as server:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(root / "cert.pem", root / "key.pem")
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"https://127.0.0.1:{server.server_port}", calls
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def verify_publication(compiler, root, environment, releases):
+    from concurrent.futures import ThreadPoolExecutor
+    registry = root / "remote-index"
+    invoke(compiler, root, environment, ["registry", "init", str(registry)])
+    upload = root / "index/packages/math/1.2.0/artifact.tar"
+    expected = hashlib.sha256(upload.read_bytes()).hexdigest()
+    for name, release, digest in (("bytes", "1.2.0", expected), ("math", "1.0.0", expected),
+                                  ("math", "1.2.0", "0" * 64)):
+        invoke(compiler, root, environment, [
+            "registry", "import", registry.as_uri(), name, release, str(upload), "--sha256", digest,
+        ], status=1)
+        require(not any((registry / "packages").iterdir()), "a mismatched upload created a release")
+    author = root / "package-0"
+    reader = ["--token-env", "OXID_REGISTRY_TOKEN"]
+    writer = ["--token-env", "OXID_PUBLISH_TOKEN"]
+    credentials = dict(environment, OXID_PUBLISH_TOKEN=WRITER)
+    with private_server(compiler, root, registry) as (base, calls):
+        publish = ["publish", "--registry", base]
+        invoke(compiler, author, credentials, publish, status=1)
+        invoke(compiler, author, credentials, [*publish, "--token-env", "OXID_UNSET_TOKEN"], status=1)
+        require(not calls, "missing publication credentials reached the server")
+        result = invoke(compiler, author, credentials, [*publish, *reader], status=1)
+        require(b"authorization failed" in result.stderr and not any((registry / "packages").iterdir()),
+                "a read-only token published a package")
+        calls.clear()
+
+        def compete(_):
+            result = subprocess.run([str(compiler), *publish, *writer], cwd=author, env=credentials,
+                                    capture_output=True, timeout=45)
+            require(WRITER.encode() not in result.stdout + result.stderr, "publisher token disclosed")
+            return result
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = sorted(pool.map(compete, range(2)), key=lambda item: item.returncode)
+        raw = releases["/packages/math/1.2.0/artifact.tar"]
+        digest = hashlib.sha256(raw).hexdigest()
+        require(results[0].returncode == 0 and digest.encode() in results[0].stdout
+                and results[1].returncode == 1 and b"immutable" in results[1].stderr,
+                f"simultaneous publication did not install exactly once: {[r.stderr[:200] for r in results]}")
+        require(sorted(verb for verb, _ in calls) == ["GET", "GET", "PUT", "PUT"],
+                "the successful publication did not verify the result")
+        result = invoke(compiler, root / "package-1", credentials, [*publish, *writer], status=1)
+        require(b"registry accepted the upload but verification failed" in result.stderr,
+                "the publisher trusted a corrupt readback")
+        bridge = root / "bridge-publisher"
+        (bridge / "src").mkdir(parents=True)
+        (bridge / "src/lib.ox").write_bytes((root / "library/src/lib.ox").read_bytes())
+        manifest = (root / "library/oxid.toml").read_text().split("[dependencies]")[0]
+        (bridge / "oxid.toml").write_text(
+            manifest + f'[dependencies]\nmath = {{ registry = "{base}", package = "math", '
+            f'version = "1.2.0", sha256 = "{digest}" }}\n'
+        )
+        fetch_math = ["registry", "fetch", base, "math", "1.2.0", "--sha256", digest, *reader]
+        invoke(compiler, bridge, environment, fetch_math)
+        invoke(compiler, bridge, environment, ["lock"])
+        invoke(compiler, bridge, credentials, [*publish, *writer])
+        result = invoke(compiler, author, environment,
+                        ["registry", "search", base + "/packages.txt", *reader])
+        require(b"bridge 1.0.0\n" in result.stdout, "the remote catalog did not list a published library")
+        for name, data in releases.items():
+            require((registry / name[1:]).read_bytes() == data, "local and remote releases differ")
+
+        client = root / "remote-client"
+        (client / "src").mkdir(parents=True)
+        (client / "src/main.ox").write_bytes((root / "direct-client/src/main.ox").read_bytes())
+        bridge_digest = hashlib.sha256(releases["/packages/bridge/1.0.0/artifact.tar"]).hexdigest()
+        (client / "oxid.toml").write_text(
+            '[project]\nname = "client"\nversion = "0.1.0"\nedition = "typed-preview"\n'
+            '[build]\nentry-mode = "result"\n[dependencies]\n'
+            f'bridge = {{ registry = "{base}", package = "bridge", version = "1.0.0", '
+            f'sha256 = "{bridge_digest}" }}\n'
+        )
+        invoke(compiler, client, environment, fetch_math)
+        invoke(compiler, client, environment, [
+            "registry", "fetch", base, "bridge", "1.0.0", "--sha256", bridge_digest, *reader,
+        ])
+        invoke(compiler, client, environment, ["lock"])
+        require(WRITER.encode() not in (client / "oxid.lock").read_bytes(), "lock disclosed writer token")
+        successor = root / "package-2"
+        (successor / "src/lib.ox").write_text("pub fn value() -> i32 { return 84; }\n")
+        description = successor / "oxid.toml"
+        description.write_text(description.read_text().replace("1.10.0", "1.10.1"))
+        before = len(calls)
+        invoke(compiler, successor, credentials, [*publish, *writer], status=1)
+        require(len(calls) == before, "a stale author lock reached the upload endpoint")
+        invoke(compiler, successor, environment, ["lock", "--update"])
+        invoke(compiler, successor, credentials, [*publish, *writer])
+        upgraded = (registry / "packages/math/1.10.1/artifact.tar").read_bytes()
+        new_digest = hashlib.sha256(upgraded).hexdigest()
+        upgrade = root / "upgrade"
+        (upgrade / "src").mkdir(parents=True)
+        (upgrade / "src/main.ox").write_text("use crate::math::value;\nfn main() -> i32 { return value(); }\n")
+        manifest = upgrade / "oxid.toml"
+        lock = upgrade / "oxid.lock"
+        original = (
+            '[project]\nname = "upgrade"\nedition = "typed-preview"\n'
+            '[build]\nentry-mode = "result"\n[dependencies]\n'
+            f'math = {{ registry="{base}", package="math", version="1.2.0", sha256="{digest}" }}\n'
+        )
+        manifest.write_text(original)
+        invoke(compiler, upgrade, environment, fetch_math)
+        invoke(compiler, upgrade, environment, ["lock"])
+        original_lock = lock.read_bytes()
+        manifest.write_text(original.replace("1.2.0", "1.10.1").replace(digest, new_digest))
+        invoke(compiler, upgrade, environment, [
+            "registry", "fetch", base, "math", "1.10.1", "--sha256", new_digest, *reader,
+        ])
+        invoke(compiler, upgrade, environment, ["lock", "--update"])
+        require(new_digest.encode() in lock.read_bytes(), "an exact upgrade kept a stale digest")
+    require(invoke(compiler, upgrade, {}, ["run", "--frozen"]).stdout == b"84\n",
+            "offline upgrade failed")
+    manifest.write_text(original)
+    lock.write_bytes(original_lock)
+    require(invoke(compiler, upgrade, {}, ["run", "--frozen"]).stdout == b"42\n",
+            "offline rollback failed")
+    require(invoke(compiler, client, {}, ["run", "--frozen"]).stdout == b"42\n",
+            "the new checkout did not run after registry shutdown")
+
+
 def verify(compiler, root):
     environment = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
     for key in ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR", "OXID_REGISTRY_TOKEN"):
@@ -474,7 +636,8 @@ def verify(compiler, root):
         verify_registry_mirror(compiler, root, base, releases, authorized, requests)
         client = verify_https_dependencies(compiler, root, base, releases, authorized, requests)
     verify_disconnected(compiler, root, client, environment)
-    print("HTTPS search, source packages, registry mirroring, pinned dependencies and cache repair passed")
+    verify_publication(compiler, root, authorized, releases)
+    print("HTTPS publication, search, source packages, registry mirroring, pinned dependencies and cache repair passed")
 
 
 def main():

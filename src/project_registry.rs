@@ -2,6 +2,7 @@
 //! compiler carriers; ordinary path/Git projects do not allocate this session.
 mod fetch;
 mod mirror;
+mod publish;
 mod repair;
 mod resources;
 mod search_catalog;
@@ -1517,6 +1518,7 @@ pub(crate) fn publication_replacements<'a>(
             }
             let mut exported = dependency.clone();
             exported.source = "self".into();
+            exported.sha256 = None;
             if let Some(minimum) = dependency.version.strip_prefix('^') {
                 let required = CompatibleVersion(version_parts(minimum).map_err(str::to_owned)?);
                 let pin = locked(alias).ok_or("publication requires a resolved version for every range")?;
@@ -1579,9 +1581,9 @@ fn validate_manifest(
         .as_deref()
         .map_or(&[][..], |entries| entries.as_slice());
     if registry.len() != manifest.dependencies.len()
-        || registry
-            .iter()
-            .any(|(_, dependency)| dependency.source != "self")
+        || registry.iter().any(|(_, dependency)| {
+            dependency.source != "self" || dependency.version.starts_with('^')
+        })
     {
         return Err("published libraries require only same-registry dependencies; external path/Git/registry sources are unsupported".into());
     }
@@ -2043,6 +2045,7 @@ fn command(args: &[String]) -> Result<String, String> {
                 return render_search(results, true, &mut budget);
             }
             Some("fetch") => return fetch::command(args),
+            Some("import") => return publish::import(args),
             Some("mirror") => return mirror::command(args),
             Some("repair-cache") => return repair::command(args),
             Some("yank") => return change_yank_status(args, true),
@@ -2093,6 +2096,7 @@ fn command(args: &[String]) -> Result<String, String> {
     }
     let mut source = None;
     let mut selection = None;
+    let mut token = None;
     let mut iter = args.iter().skip(1);
     while let Some(flag) = iter.next() {
         let value = iter
@@ -2101,10 +2105,11 @@ fn command(args: &[String]) -> Result<String, String> {
             .ok_or("publish option requires a value")?;
         match flag.as_str() {
             "--registry" if source.is_none() => source = Some(value.as_str()),
+            "--token-env" if token.is_none() => token = Some(value.as_str()),
             "--package" | "-p" if selection.is_none() => selection = Some(value.as_str()),
             _ => {
                 return Err(
-                    "publish accepts one --registry URI and an optional --package MEMBER".into(),
+                    "publish accepts --registry URI, optional --package MEMBER and --token-env NAME for HTTPS".into(),
                 )
             }
         }
@@ -2112,62 +2117,15 @@ fn command(args: &[String]) -> Result<String, String> {
     let allowance = operation_budget()?;
     let source = allowance
         .borrow_mut()
-        .normalized_uri(source.ok_or("publish requires --registry file:///DIRECTORY")?)?;
-    let registry = allowance.borrow_mut().uri_path(&source)?;
-    ordinary(&registry, false)?;
-    {
-        let mut budget = allowance.borrow_mut();
-        let marker = budget.join(&registry, "registry.toml")?;
-        if read_regular(&marker, MARKER.len(), &mut budget)? != MARKER {
-            return Err("unsupported private registry".into());
-        }
-    }
+        .normalized_uri(source.ok_or("publish requires --registry URI")?)?;
+    let target = publish::Target::new(&source, token, &mut allowance.borrow_mut())?;
     let publication =
         crate::project_cli::registry_release_plan(&source, selection, allowance.clone())?;
-    let raw = &publication
-        .archive
-        .files
-        .iter()
-        .find(|file| file.path == "source/oxid.toml")
-        .ok_or("missing publication manifest")?
-        .bytes;
     let mut budget = allowance.borrow_mut();
-    let snapshot = parse_manifest(Path::new("oxid.toml"), raw, &mut budget)?;
-    let manifest = &snapshot.manifest;
-    let mut record = Record {
-        name: budget.text(manifest.name.as_deref().ok_or("library name is required")?)?,
-        version: budget.text(
-            manifest
-                .version
-                .as_deref()
-                .ok_or("library version is required")?,
-        )?,
-        entry: budget.text(manifest.entry.as_deref().unwrap_or("src/lib.ox"))?,
-        manifest: budget.digest(raw)?,
-        artifact: String::new(),
-        bytes: 0,
-    };
     let info = package::write_library(&publication.archive, &mut io::sink(), &mut budget)?;
-    record.artifact = budget.text(&info.sha256)?;
-    record.bytes = info.bytes;
-    validate_manifest(&publication.archive, &record, &mut budget)?;
-    let packages = budget.join(&registry, "packages")?;
-    ordinary(&packages, false)?;
-    let parent = budget.join(&packages, &record.name)?;
-    match fs::symlink_metadata(&parent) {
-        Ok(_) => ordinary(&parent, false)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&parent).map_err(|error| error.to_string())?
-        }
-        Err(error) => return Err(error.to_string()),
-    }
-    let destination = budget.join(&parent, &record.version)?;
-    match fs::symlink_metadata(&destination) {
-        Ok(_) => return Err("registry versions are immutable; publish a new version".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("cannot inspect release destination: {error}")),
-    }
-    let mut stage = private_stage(&parent, &mut budget)?;
+    let record = publish::record(&publication.archive, &info, &mut budget)?;
+    let parent = target.staging_parent(&publication.owner);
+    let stage = private_stage(parent, &mut budget)?;
     let encoded_record = record.encode(&mut budget)?;
     write(
         &budget.join(&stage.path, "release.toml")?,
@@ -2183,7 +2141,7 @@ fn command(args: &[String]) -> Result<String, String> {
         return Err("library publication changed during staging".into());
     }
     drop(decoded);
-    let verification = private_stage(&parent, &mut budget)?;
+    let verification = private_stage(parent, &mut budget)?;
     materialize(&publication.archive, &verification.path, &mut budget)?;
     let checked_root = budget.join(&verification.path, "source")?;
     drop(budget);
@@ -2214,10 +2172,6 @@ fn command(args: &[String]) -> Result<String, String> {
         )
         .map_err(|_| "cannot render registry publication result")?;
     }
-    package::publish_directory(&stage.path, &destination)?;
-    stage.published = true;
-    fs::File::open(&parent)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| format!("release published but parent sync failed: {error}"))?;
+    target.publish(&source, &record, stage, &mut allowance.borrow_mut())?;
     Ok(message)
 }

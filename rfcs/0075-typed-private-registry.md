@@ -15,6 +15,19 @@ Publication requires a matching complete author lock, explicit
 The default entry is `src/lib.ox`. Normal library and declared-test entries are
 checked before publication. No test body, hook, build script or user program runs.
 
+For HTTPS publication, use `oxid publish --registry HTTPS_BASE --token-env NAME`.
+The author supplies a publish token and dependencies from the same origin.
+After local verification the client sends the canonical archive in one
+`PUT /packages/NAME/VERSION/artifact.tar` with `If-None-Match: *`,
+`Content-Type: application/x-tar` and the lowercase `X-Oxid-SHA256` digest.
+The server requires a declared length of at most 64 MiB. It calls
+`oxid registry import FILE_URI PACKAGE VERSION ARCHIVE --sha256 HEX` to verify
+the format, manifest identity, canonical encoding and digest, derive the
+release record and atomically create the release directory. Import does not
+run the author's code. Creation returns HTTP 201. An existing release returns
+HTTP 412. The client reads back both the record and the archive before
+reporting success. A failed readback leaves the published version in place.
+
 A file registry dependency has three required fields.
 
 ```toml
