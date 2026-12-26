@@ -403,6 +403,10 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .witness
                 .experimental_function(Function::TryOpenLocked)
                 .is_some()
+            || self
+                .witness
+                .experimental_function(Function::OpenAsync)
+                .is_some()
     }
     pub(super) fn has_file_seek(&self) -> bool {
         self.witness

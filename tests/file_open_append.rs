@@ -415,3 +415,158 @@ fn standalone_file_lock_prevents_concurrent_access_until_release() {
         });
     }
 }
+
+const ASYNC_READ: &str = r#"
+use std::fs::File;
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::fs::close;
+use std::fs::open_async;
+use std::fs::open_regular_read;
+use std::fs::read_some;
+use std::fs::seek_absolute;
+use std::fs::try_read_some;
+use std::io::ReadSomeStatus;
+
+fn consume(input: File) -> i32 {
+    let mut file = input;
+    let mut first = b".";
+    let original = b".";
+    let expected = b"\xFF";
+    let checked = try_read_some(&mut file, &mut first);
+    match checked {
+        ReadSomeStatus::Data(n) => { if n != 1 { return 1; } },
+        ReadSomeStatus::Eof => { return 2; },
+        ReadSomeStatus::Error(code) => {
+            if code != 11 { return 3; }
+            if first[0] != original[0] { return 4; }
+            let waited = read_some(&mut file, &mut first);
+            match waited {
+                ReadSomeStatus::Data(n) => { if n != 1 { return 5; } },
+                ReadSomeStatus::Eof => { return 6; },
+                ReadSomeStatus::Error(error) => { return 7; },
+            }
+        },
+    }
+    if first[0] != expected[0] { return 8; }
+    let seek = seek_absolute(&mut file, 0i64);
+    match seek {
+        FileStatus::Ok => { return 9; },
+        FileStatus::Error(code) => { if code != 9 { return 10; } },
+    }
+    let mut tail = b"....";
+    let wanted = b"\x00AB.";
+    let read = read_some(&mut file, &mut tail);
+    match read {
+        ReadSomeStatus::Data(n) => { if n != 3 { return 11; } },
+        ReadSomeStatus::Eof => { return 12; },
+        ReadSomeStatus::Error(error) => { return 13; },
+    }
+    let mut i = 0;
+    while i < tail.len() {
+        if tail[i] != wanted[i] { return 14; }
+        i = i + 1;
+    }
+    let end = read_some(&mut file, &mut tail);
+    match end {
+        ReadSomeStatus::Data(n) => { return 15; },
+        ReadSomeStatus::Eof => {},
+        ReadSomeStatus::Error(error) => { return 16; },
+    }
+    let again = try_read_some(&mut file, &mut tail);
+    match again {
+        ReadSomeStatus::Data(n) => { return 17; },
+        ReadSomeStatus::Eof => {},
+        ReadSomeStatus::Error(error) => { return 18; },
+    }
+    let closed = close(&mut file);
+    match closed {
+        FileStatus::Ok => {},
+        FileStatus::Error(error) => { return 19; },
+    }
+    let after = try_read_some(&mut file, &mut tail);
+    match after {
+        ReadSomeStatus::Data(n) => { return 20; },
+        ReadSomeStatus::Eof => { return 21; },
+        ReadSomeStatus::Error(code) => { if code != 9 { return 22; } },
+    }
+    return 42;
+}
+
+fn main() -> i32 {
+    let path = b"entries.bin";
+    let pending = open_async(&path);
+    match pending {
+        OpenResult::Opened(unused) => {},
+        OpenResult::Error(code) => { return 23; },
+        OpenResult::MemoryLimit => { return 24; },
+        OpenResult::AllocationFailed => { return 25; },
+    }
+    let regular = open_regular_read(&path);
+    match regular {
+        OpenResult::Opened(value) => {
+            let mut file = value;
+            let mut bytes = b"----";
+            let status = try_read_some(&mut file, &mut bytes);
+            match status {
+                ReadSomeStatus::Data(n) => { return 26; },
+                ReadSomeStatus::Eof => { return 27; },
+                ReadSomeStatus::Error(code) => { if code != 22 { return 28; } },
+            }
+        },
+        OpenResult::Error(code) => { return 29; },
+        OpenResult::MemoryLimit => { return 30; },
+        OpenResult::AllocationFailed => { return 31; },
+    }
+    let opened = open_async(&path);
+    match opened {
+        OpenResult::Opened(value) => { return consume(value); },
+        OpenResult::Error(code) => { return 32; },
+        OpenResult::MemoryLimit => { return 33; },
+        OpenResult::AllocationFailed => { return 34; },
+    }
+}
+"#;
+
+fn check_async(root: &Path, mut command: Command) {
+    let path = root.join("entries.bin");
+    let input = b"\xff\x00AB";
+    fs::write(&path, input).unwrap();
+    let out = command.output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n", "{out:?}");
+    assert_eq!(fs::read(path).unwrap(), input);
+}
+
+#[test]
+fn interpreted_async_reads_preserve_unconsumed_bytes_across_moves() {
+    let project = Directory::project(ASYNC_READ);
+    check_async(&project.0, project.compiler(&["run"]));
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7 and a supported native target"]
+fn standalone_async_reads_preserve_unconsumed_bytes_across_moves() {
+    for profile in ["dev", "release"] {
+        let project = Directory::project(ASYNC_READ);
+        let built = project
+            .compiler(&["build", "--profile", profile])
+            .env(
+                "OXID_LLVM_BIN",
+                std::env::var_os("OXID_TEST_LLVM_BIN").unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let deployment = Directory::new();
+        let name = format!("append{}", std::env::consts::EXE_SUFFIX);
+        let executable = deployment.0.join(&name);
+        fs::copy(project.0.join(".oxid/bin").join(&name), &executable).unwrap();
+        fs::remove_dir_all(&project.0).unwrap();
+        let mut command = Command::new(executable);
+        command
+            .current_dir(&deployment.0)
+            .env("PATH", deployment.0.join("no-tools"));
+        check_async(&deployment.0, command);
+    }
+}

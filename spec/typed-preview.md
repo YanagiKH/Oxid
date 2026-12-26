@@ -480,6 +480,31 @@ callers choose how to continue. `sync_all` and `close` return `FileStatus::Ok`
 or `FileStatus::Error(errno)`. Closing an already closed handle succeeds;
 other operations on it return `Error(9)`.
 
+`std::fs::open_async(&path)` opens a regular file synchronously and starts
+a background reader before returning `OpenResult::Opened(file)`. Each
+execution can have up to eight such files open. Opening a ninth file or
+failing to start a worker returns `OpenResult::Error(11)`. The live heap
+charge is 16,672 bytes per file, including a 16 KiB block. OS thread stacks
+and runtime scheduling resources are outside the language heap limit.
+
+`std::fs::try_read_some(&mut file, &mut bytes)` checks an asynchronous file
+without waiting for I/O. `ReadSomeStatus::Error(11)` means no result is
+available yet. `read_some` waits for a result from the same cursor. With an
+empty destination both operations return `Data(0)` without consuming input.
+With a nonempty destination, `Data(n)` overwrites just the first `n` bytes.
+Unread bytes stay available in order. Consuming the last byte of a block
+allows the worker to start the next read. EOF and read errors persist until
+close. An OS read error numbered 11 is reported as 5 to distinguish it from
+a pending read. Errors and EOF leave the destination unchanged.
+
+Only the worker advances the file cursor. Writing, syncing or seeking on
+this handle returns `Error(9)`. Polling an ordinary open file returns
+`Error(22)`. The worker has no access to the caller's buffer. A move
+transfers ownership of the reader. Closing, leaving scope or terminating
+execution discards unread data and stops further reads. Cleanup waits for an
+outstanding OS read to return before releasing the file. This wait has no
+time limit.
+
 `std::fs::seek_absolute(&mut file, offset)` accepts a nonnegative `i64`
 byte offset from the start of the file and returns `FileStatus`. It makes one
 OS attempt without reading skipped bytes or changing the file's length.

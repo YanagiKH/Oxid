@@ -767,6 +767,9 @@ fn compile_inner(
             "executable",
         ])
     };
+    if cfg!(target_os = "linux") && module.contains("declare void @__oxid_bytebuf_start()") {
+        link.push(OsString::from("-pthread"));
+    }
     if cfg!(target_os = "macos") && settings.reproducible() {
         // Keep archive-member debug maps independent of the private workspace.
         link.push(OsString::from("-Wl,-oso_prefix,."));
