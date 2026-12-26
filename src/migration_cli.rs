@@ -11,7 +11,7 @@ mod convert;
 mod source;
 
 const USAGE: &str =
-    "Usage: oxid migrate rust [project-directory|Cargo.toml] [--message-format=text|json]\n       oxid migrate rust --emit-oxid [--checked-arithmetic] file.rs";
+    "Usage: oxid migrate rust [project-directory|Cargo.toml] [--message-format=text|json]\n       oxid migrate rust --emit-oxid [--modules] [--checked-arithmetic] file.rs";
 const METADATA_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(crate) fn dispatch(args: &[String]) -> Option<i32> {
@@ -43,10 +43,13 @@ fn migrate(args: &[String]) -> Result<(), String> {
     let mut format = None;
     let mut emit = false;
     let mut checked = false;
+    let mut modules = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--emit-oxid" && !emit {
             emit = true;
+        } else if arg == "--modules" && !modules {
+            modules = true;
         } else if arg == "--checked-arithmetic" && !checked {
             checked = true;
         } else if arg == "--message-format" || arg.starts_with("--message-format=") {
@@ -62,12 +65,12 @@ fn migrate(args: &[String]) -> Result<(), String> {
         }
     }
 
-    if emit || checked {
+    if emit || checked || modules {
         if !emit || format.is_some() {
             return Err(USAGE.into());
         }
         let path = path.ok_or(USAGE)?;
-        let module = convert::module(path, checked)
+        let module = convert::module(path, checked, modules)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         return io::stdout()
             .lock()

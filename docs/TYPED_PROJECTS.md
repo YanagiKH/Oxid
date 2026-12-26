@@ -328,8 +328,33 @@ variables. This also covers `+=`, `-=`, `*=`, `/=` and `%=`. Oxid checks
 integer overflow in optimized builds. Review code that depends on Rust's
 wrapping or panic behavior before porting it.
 
+If a library splits helpers into private modules, pass its root file with
+`--modules`. For example, save the following as `lib.rs` next to `range.rs`.
+
+```rust
+mod range;
+use crate::range::clamp as limit;
+
+pub fn percent(value: i32) -> i32 {
+    limit(value, 0, 100)
+}
+```
+
+```sh
+oxid migrate rust --emit-oxid --modules lib.rs
+```
+
+The resulting Oxid module exports `percent`. Calling `percent(120)` returns
+`100`. Helpers in private modules get unique private names. Direct calls can
+use local names, `crate::`, `self::`, `super::` and named function imports.
+
+Use inline modules or one file per module (`name.rs` or `name/mod.rs`).
+A conversion can include up to 32 modules nested up to eight levels deep.
+Use regular files and directories. Public root modules, re-exports, wildcard
+or grouped imports, external crates and custom file paths need manual review.
+
 The command rejects the entire input if a function needs manual changes.
-Examples include methods, indirect calls, calls to external or qualified names,
+Examples include methods, indirect calls, calls to external functions,
 mutable parameters, borrowed values, inclusive ranges, labeled loops, lifetimes,
 trait bounds, unsafe blocks, attributes, documentation comments and macros. Ordinary
 comments are omitted. Each file can contain up to 64 KiB of source, 256 Rust
