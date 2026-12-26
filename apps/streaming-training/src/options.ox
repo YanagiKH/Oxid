@@ -12,6 +12,7 @@ use crate::tensor::TensorResult;
 use crate::tensor::Error;
 pub struct Options {
     pub path: ByteBuf,
+    pub partner: ByteBuf,
     pub epochs: i32,
     pub size: i32,
     pub start_row: i32,
@@ -30,6 +31,7 @@ pub struct CheckpointPaths {
 
 pub struct Evaluation {
     pub path: ByteBuf,
+    pub partner: ByteBuf,
     pub size: i32,
     pub start_row: i32,
     pub checkpoints: CheckpointPaths,
@@ -180,7 +182,18 @@ pub fn evaluation_requested() -> bool {
 }
 
 pub fn parse_evaluation() -> TensorResult<Evaluation> {
-    let argc = arg_count();
+    let mut argc = arg_count();
+    let mut partner = new();
+    let flag = b"--interleave";
+    if argc >= 7 && is_flag(argc - 2, &flag) {
+        let requested = argument(argc - 1);
+        match requested {
+            TensorResult::Err(error) => { return TensorResult::<Evaluation>::Err(error); },
+            TensorResult::Ok(file) => { partner = file; },
+        }
+        if len(&partner) == 0 { return TensorResult::<Evaluation>::Err(Error::Bounds); }
+        argc = argc - 2;
+    }
     if argc < 5 || argc > 6 { return TensorResult::<Evaluation>::Err(Error::Bounds); }
     let size = number(4, 2147483647i64);
     let mut start = 0i64;
@@ -194,7 +207,7 @@ pub fn parse_evaluation() -> TensorResult<Evaluation> {
             match checkpoints {
                 TensorResult::Ok(paths) => {
                     return TensorResult::Ok(Evaluation {
-                        path: path, size: size.to_i32_checked(), start_row: start.to_i32_checked(),
+                        path: path, partner: partner, size: size.to_i32_checked(), start_row: start.to_i32_checked(),
                         checkpoints: paths,
                     });
                 },
@@ -207,7 +220,7 @@ pub fn parse_evaluation() -> TensorResult<Evaluation> {
 
 pub fn parse() -> TensorResult<Options>{
     let argc = arg_count();
-    if argc < 4 || argc > 12 { return TensorResult::<Options>:: Err(Error::Bounds); }
+    if argc < 4 || argc > 13 { return TensorResult::<Options>:: Err(Error::Bounds); }
     let mut positional = argc;
     let mut mode = 0;
     if argc >= 6 {
@@ -224,6 +237,17 @@ pub fn parse() -> TensorResult<Options>{
     let prefetch_flag = b"--prefetch";
     let prefetch = positional >= 5 && is_flag(positional - 1, &prefetch_flag);
     if prefetch { positional = positional - 1; }
+    let mut partner = new();
+    let interleave = b"--interleave";
+    if !prefetch && positional >= 6 && is_flag(positional - 2, &interleave) {
+        let requested = argument(positional - 1);
+        match requested {
+            TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); },
+            TensorResult::Ok(file) => { partner = file; },
+        }
+        if len(&partner) == 0 { return TensorResult::<Options>::Err(Error::Bounds); }
+        positional = positional - 2;
+    }
     if positional > 7 { return TensorResult::<Options>::Err(Error::Bounds); }
     let shuffle = positional >= 6;
     let mut seed = 0u32;
@@ -254,7 +278,7 @@ pub fn parse() -> TensorResult<Options>{
                 }
             }
             return TensorResult::Ok(Options {
-                path: path, epochs: epochs.to_i32_checked(), size: size.to_i32_checked(),
+                path: path, partner: partner, epochs: epochs.to_i32_checked(), size: size.to_i32_checked(),
                 start_row: start_row.to_i32_checked(), shuffle: shuffle, prefetch: prefetch, seed: seed, target_loss: target_loss,
                 checkpoint_mode: mode, checkpoints: paths,
             });

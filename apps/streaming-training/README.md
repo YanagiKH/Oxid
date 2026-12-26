@@ -83,6 +83,25 @@ in order. You can switch this option on or off when resuming a checkpoint.
 For a late starting row, the default reader can be faster because it seeks
 directly to that row. The background reader reads and discards the prefix.
 
+## Train from two files
+
+Use `--interleave` when you store even-numbered rows in one file and
+odd-numbered rows in another. Each file needs its own dataset header and
+a positive row count. Both files must have the same input and target widths.
+The first file can contain one extra row.
+
+```sh
+.oxid/bin/streaming-training even.oxds 30 4 --shuffle 42 --interleave odd.oxds --checkpoint run
+.oxid/bin/streaming-training --evaluate run even.oxds 4 --interleave odd.oxds
+```
+
+Two background readers each read a regular file. The trainer takes one row
+from each in turn, beginning with the first file. The start row, batch size
+and shuffle apply to the combined sequence. The two readers use 64 KiB of
+data buffers in total, plus their stacks and control data. Use either
+`--interleave FILE` or `--prefetch`. To resume from a single file, store the
+same rows in the same combined order and omit `--interleave`.
+
 ## Stop at a target loss
 
 Use `--target-loss` to stop when the mean squared error on the training dataset

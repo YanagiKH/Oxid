@@ -81,11 +81,11 @@ pub fn evaluation(value: &crate::training::EvaluationSummary) -> i32 {
     return 0;
 }
 
-fn help_usage() -> bool { let text = b"Train a model from dataset batches.\n\n  streaming-training <dataset> <epochs> <batch-size> [start-row] [--shuffle SEED] [--prefetch] [--target-loss MSE]\n\n"; return write(&text); }
-fn help_evaluation() -> bool { let text = b"  streaming-training --evaluate PREFIX <dataset> <batch-size> [start-row]\n\n"; return write(&text); }
+fn help_usage() -> bool { let text = b"Train a model from dataset batches.\n\n  streaming-training <dataset> <epochs> <batch-size> [start-row] [--shuffle SEED] [--prefetch | --interleave FILE] [--target-loss MSE]\n\n"; return write(&text); }
+fn help_evaluation() -> bool { let text = b"  streaming-training --evaluate PREFIX <dataset> <batch-size> [start-row] [--interleave FILE]\n\n"; return write(&text); }
 fn help_rows() -> bool { let text = b"Epochs: 1 to 1000000. Each epoch reads the selected rows.\nThe optional zero-based start row defaults to 0; skipped rows are not validated.\n"; return write(&text); }
 fn help_shuffle() -> bool { let text = b"--shuffle SEED shuffles up to eight batches at a time. SEED is an unsigned 32-bit number.\n"; return write(&text); }
-fn help_prefetch() -> bool { let text = b"--prefetch reads a regular file in the background while training.\n"; return write(&text); }
+fn help_prefetch() -> bool { let text = b"--prefetch reads a regular file in the background while training.\n--interleave FILE alternates rows from two files using two background readers.\n"; return write(&text); }
 fn help_target() -> bool { let text = b"--target-loss MSE stops when training loss reaches the given decimal value.\n"; return write(&text); }
 fn help_checkpoint() -> bool { let text = b"Add --checkpoint PREFIX to save each epoch or --resume PREFIX to continue. Put this option last.\n"; return write(&text); }
 fn help_format() -> bool { let text = b"The dataset contains little-endian f64 input and target rows.\n"; return write(&text); }
