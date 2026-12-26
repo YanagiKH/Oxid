@@ -74,6 +74,18 @@ def exchange(port, body=None, path="/counter", context=None):
         conn.close()
 
 
+def metrics(port, context=None, **expected):
+    status, counts = exchange(port, path="/metrics", context=context)
+    require(status == 200 and set(counts) == {"reads", "updates", "conflicts", "busy",
+                                             "timeouts", "active", "peak"},
+            f"invalid metrics response: {counts}")
+    require(all(type(n) is int and n >= 0 for n in counts.values()), "invalid counter")
+    require(1 <= counts["active"] <= counts["peak"] <= 8, f"incorrect connection counts: {counts}")
+    for key, value in expected.items():
+        require(counts[key] == value, f"{key} expected {value}, got {counts[key]}")
+    return counts
+
+
 def update(port, expected, value, context=None):
     return exchange(port, {"expected": expected, "value": value}, context=context)
 
@@ -225,12 +237,13 @@ def secure_requests(command, cwd, env):
                     raise ValueError("TLS endpoint allowed a plaintext request")
                 require(update(port, 0, 100, trust) == (200, {"value": 100}), "HTTPS update failed")
             winner = race(port, 100, trust)
-        with serving(command, cwd, env, winner, identity=identity, context=trust):
-            pass
+            metrics(port, trust, updates=2, conflicts=7, busy=0)
+        with serving(command, cwd, env, winner, identity=identity, context=trust) as port:
+            metrics(port, trust, reads=1, updates=0, conflicts=0, busy=0)
     (cwd / "counter.db").unlink()
     return ["tls-invalid-identity", "tls-1.2", "tls-1.3", "tls-incomplete-handshake",
             "tls-untrusted-certificate", "tls-reject-plaintext", "https-update",
-            "https-eight-simultaneous-updates", "https-restart"]
+            "https-eight-simultaneous-updates", "https-restart", "https-metrics"]
 
 
 def database_requests(command, cwd, env):
@@ -262,6 +275,8 @@ def database_requests(command, cwd, env):
                             "SQLite reader did not observe committed value")
                 finally:
                     db.close()
+                metrics(first, trust, busy=1, conflicts=0, updates=2)
+                metrics(second, trust, busy=1, conflicts=1, updates=0)
                 gate = threading.Barrier(2, timeout=10)
 
                 def write(pair):
@@ -293,7 +308,7 @@ def database_requests(command, cwd, env):
     database.unlink()
     return ["sqlite-https", "sqlite-isolation", "sqlite-conflict", "sqlite-busy-writer",
             "sqlite-commit-rollback", "sqlite-second-reader", "sqlite-two-process-writers",
-            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database"]
+            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database", "sqlite-process-metrics"]
 
 
 def exercise(command, cwd, env, native):
@@ -307,6 +322,7 @@ def exercise(command, cwd, env, native):
         with serving(command, cwd, env, 0) as port:
             run([*command, str(free_port())], cwd, env, 73,
                 b"Cannot open counter.db. Check permissions and stop other instances.\n")
+            metrics(port, reads=1, updates=0, conflicts=0, busy=0, timeouts=0)
             require(exchange(port, path="/missing") == (404, {"error": True}), "missing route")
             require(exchange(port, {"value": 7}) == (400, {"error": True}), "missing precondition")
             require(update(port, 0, -1) == (400, {"error": True}), "negative counter")
@@ -318,9 +334,12 @@ def exercise(command, cwd, env, native):
             version_two = db.read_bytes()
             cases += ["locked-database", "missing-route", "invalid-input", "update", "conflict"]
             winner = race(port, 37)
-            cases.append("eight-simultaneous-updates")
+            metrics(port, reads=3, updates=2, conflicts=8, busy=0)
+            cases += ["eight-simultaneous-updates", "metrics"]
             if native:
                 connections(port, winner)
+                metrics(port, peak=8, timeouts=1)
+                cases.append("metrics-timeout")
                 cases += ["eight-slots-and-backlog", "fragmented-requests", "timeout"]
             idle = shutdown.enter_context(socket.create_connection((HOST, port), timeout=10))
             idle.sendall(b"PUT /counter HTTP/1.1\r\nHost: localhost\r\nContent-Length: 28\r\n\r\n{")

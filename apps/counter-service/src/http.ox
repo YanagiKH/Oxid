@@ -16,10 +16,11 @@ pub struct Request {
     pub status: i32,
     pub expected: i32,
     pub value: i32,
+    pub metrics: bool,
 }
 
 pub fn status(code: i32) -> Request {
-    return Request { status: code, expected: -1, value: 0 };
+    return Request { status: code, expected: -1, value: 0, metrics: false };
 }
 
 pub fn append(output: &mut ByteBuf, bytes: &[u8]) -> bool {
@@ -67,7 +68,7 @@ fn update(body: &[u8]) -> Request {
             let expected = number(&document, &before);
             let value = number(&document, &after);
             if expected < 0 || value < 0 { return status(400); }
-            return Request { status: 200, expected: expected, value: value };
+            return Request { status: 200, expected: expected, value: value, metrics: false };
         },
     }
 }
@@ -121,7 +122,9 @@ pub fn request(bytes: &[u8]) -> Request {
     let query = b"GET /counter HTTP/1.1";
     let change = b"PUT /counter HTTP/1.1";
     let put = equals(&*bytes[0..first], &change, false);
-    if !put && !equals(&*bytes[0..first], &query, false) { return status(404); }
+    let stats = b"GET /metrics HTTP/1.1";
+    let metrics = equals(&*bytes[0..first], &stats, false);
+    if !put && !metrics && !equals(&*bytes[0..first], &query, false) { return status(404); }
     let length_name = b"content-length";
     let encoding = b"transfer-encoding";
     let host = b"host";
@@ -138,7 +141,7 @@ pub fn request(bytes: &[u8]) -> Request {
             if !seen_host { return status(400); }
             if !put {
                 if length > 0 || bytes.len() != offset { return status(400); }
-                return status(200);
+                return Request { status: 200, expected: -1, value: 0, metrics: metrics };
             }
             if length <= 0 { return status(400); }
             if offset + length > 4096 { return status(413); }
@@ -202,25 +205,78 @@ fn prefix(output: &mut ByteBuf, code: i32) -> bool {
     return append(&mut *output, &bad);
 }
 
-pub fn response(output: &mut ByteBuf, code: i32, value: i32) -> bool {
+fn headers_for(output: &mut ByteBuf, code: i32) -> bool {
     let headers = b"\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\n\r\n";
     if !prefix(&mut *output, code) || !append(&mut *output, &headers) { return false; }
+    return true;
+}
+
+fn decimal(output: &mut ByteBuf, value: i64) -> bool {
+    let mut digits = b"                   ";
+    let mut remaining = value;
+    let mut i = 19;
+    while i > 0 {
+        i = i - 1;
+        let digit = remaining % 10i64;
+        digits[i] = 48u8 + digit.to_u8_checked();
+        remaining = remaining / 10i64;
+        if remaining == 0i64 { break; }
+    }
+    return append(&mut *output, &digits[i..19]);
+}
+
+pub fn response(output: &mut ByteBuf, code: i32, value: i32) -> bool {
+    if !headers_for(&mut *output, code) { return false; }
     if code != 200 && code != 409 {
         let error = b"{\"error\":true}\n";
         return append(&mut *output, &error);
     }
     let start = b"{\"value\":";
     let finish = b"}\n";
-    let mut decimal = b"          ";
-    let mut remaining = value;
-    let mut i = 10;
-    while i > 0 {
-        i = i - 1;
-        let digit = remaining % 10;
-        decimal[i] = 48u8 + digit.to_u8_checked();
-        remaining = remaining / 10;
-        if remaining == 0 { break; }
-    }
-    return append(&mut *output, &start) && append(&mut *output, &decimal[i..10])
+    return append(&mut *output, &start) && decimal(&mut *output, value.to_i64_checked())
+        && append(&mut *output, &finish);
+}
+
+pub struct Metrics {
+    pub reads: i64,
+    pub updates: i64,
+    pub conflicts: i64,
+    pub busy: i64,
+    pub timeouts: i64,
+    pub active: i32,
+    pub peak: i32,
+}
+
+pub fn counters() -> Metrics {
+    return Metrics {
+        reads: 0i64, updates: 0i64, conflicts: 0i64, busy: 0i64,
+        timeouts: 0i64, active: 0, peak: 0,
+    };
+}
+
+pub fn increment(value: i64) -> i64 {
+    if value == 9223372036854775807i64 { return value; }
+    return value + 1i64;
+}
+
+pub fn report(output: &mut ByteBuf, totals: &Metrics) -> bool {
+    let reads = b"{\"reads\":";
+    let updates = b",\"updates\":";
+    let conflicts = b",\"conflicts\":";
+    let busy = b",\"busy\":";
+    let timeouts = b",\"timeouts\":";
+    let active = b",\"active\":";
+    let peak = b",\"peak\":";
+    let finish = b"}\n";
+    let current = totals.active;
+    let maximum = totals.peak;
+    return headers_for(&mut *output, 200)
+        && append(&mut *output, &reads) && decimal(&mut *output, totals.reads)
+        && append(&mut *output, &updates) && decimal(&mut *output, totals.updates)
+        && append(&mut *output, &conflicts) && decimal(&mut *output, totals.conflicts)
+        && append(&mut *output, &busy) && decimal(&mut *output, totals.busy)
+        && append(&mut *output, &timeouts) && decimal(&mut *output, totals.timeouts)
+        && append(&mut *output, &active) && decimal(&mut *output, current.to_i64_checked())
+        && append(&mut *output, &peak) && decimal(&mut *output, maximum.to_i64_checked())
         && append(&mut *output, &finish);
 }
