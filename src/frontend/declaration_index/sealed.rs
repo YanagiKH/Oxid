@@ -9,14 +9,20 @@ use super::*;
 #[derive(Debug)]
 #[repr(C, align(8))]
 pub(super) struct BuiltinAdmission<'s> {
-    anchors: [u32; 10],
+    anchors: [u32; 9],
+    // With a 32 MiB retained index and 20-byte import rows, even the
+    // largest admitted table has fewer than 2^24 - 1 import ordinals.
+    vector_import: [u8; 3],
+    process: u8,
     experimental: super::super::builtin_catalog::experimental::Inventory,
     source: std::marker::PhantomData<&'s Span>,
 }
 impl<'s> BuiltinAdmission<'s> {
     fn none() -> Self {
         Self {
-            anchors: [NONE; 10],
+            anchors: [NONE; 9],
+            vector_import: [0xff; 3],
+            process: 0,
             experimental: Default::default(),
             source: std::marker::PhantomData,
         }
@@ -35,11 +41,13 @@ impl<'s> BuiltinAdmission<'s> {
             (true, true, true, true) => BuiltinSet::ReadStdinWriteStdout,
             _ => unreachable!("sealed function dependency"),
         };
-        legacy.with_experimental(self.experimental)
+        legacy
+            .with_experimental(self.experimental)
+            .with_process_bits(self.process)
     }
     fn admit(&mut self, item: BuiltinItem, import: u32) {
         if let BuiltinItem::Process(item) = item {
-            self.experimental = self.experimental.admit_process(item);
+            self.process |= 1 << item as u8;
             return;
         }
         let slot = match item {
@@ -79,7 +87,11 @@ impl<'s> BuiltinAdmission<'s> {
                 {
                     self.anchors[4] = import;
                 }
-                9
+                if self.vector_import == [0xff; 3] {
+                    self.vector_import
+                        .copy_from_slice(&import.to_le_bytes()[..3]);
+                }
+                return;
             }
             BuiltinItem::Process(_) => unreachable!("separate process-family admission"),
         };
@@ -106,10 +118,9 @@ impl<'s> BuiltinAdmission<'s> {
             .flatten()
     }
     fn vector_anchor(&self, item: vector::Item) -> Option<u32> {
-        self.experimental
-            .contains_vector(item)
-            .then(|| self.anchor(9))
-            .flatten()
+        let [a, b, c] = self.vector_import;
+        (self.experimental.contains_vector(item) && self.vector_import != [0xff; 3])
+            .then_some(u32::from_le_bytes([a, b, c, 0]))
     }
     fn anchor(&self, slot: usize) -> Option<u32> {
         (self.anchors[slot] != NONE).then_some(self.anchors[slot])
@@ -729,6 +740,11 @@ fn collect<'s>(
                 // Only its validated start enters the narrower reserved-domain cursor.
                 let checked = CompactSpan::new(*endpoint)?;
                 previous = checked.start;
+                // The collector runs before the retained table size check.
+                // Never truncate an unrepresentable import into the index.
+                if import_ordinal >= 0x00ff_ffff {
+                    return Err(declaration_limit());
+                }
                 builtins.admit(item, import_ordinal);
             }
         }
@@ -969,7 +985,7 @@ fn collect<'s>(
         })
         .and_then(|bytes| bytes.checked_add(syntax_scratch))
         .and_then(|bytes| {
-            bytes.checked_add(if builtins.set().experimental().is_empty() {
+            bytes.checked_add(if !builtins.set().has_extensions() {
                 0
             } else {
                 experimental::compiler_carrier_bytes()

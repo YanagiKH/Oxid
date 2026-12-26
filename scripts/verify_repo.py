@@ -204,6 +204,7 @@ TYPED_MANIFEST_PROJECTS = {
         'apps/cpu-training/tensor/src/model/session.ox',
         'apps/cpu-training/tensor/src/optimizer.ox',
         'apps/cpu-training/tensor/src/optimizer/checkpoint.ox',
+        'apps/cpu-training/tensor/src/view.ox',
         'apps/cpu-training/trainer/src/main.ox',
         'apps/cpu-training/trainer/src/options.ox',
         'apps/cpu-training/trainer/src/report.ox',

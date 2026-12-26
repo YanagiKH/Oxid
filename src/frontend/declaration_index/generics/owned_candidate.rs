@@ -2457,7 +2457,7 @@ mod tests {
             size_of::<HistoricalTables<'static>>()
         );
         assert_eq!(size_of::<BuiltinSet>(), 9);
-        assert_eq!(size_of::<experimental::Inventory>(), 9);
+        assert_eq!(size_of::<experimental::Inventory>(), 8);
         assert_eq!(size_of::<vector::Function>(), 2);
         assert_eq!(std::mem::align_of::<vector::Function>(), 1);
         assert_eq!(vector::Operation::ALL.len(), 9);

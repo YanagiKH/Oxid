@@ -36,7 +36,7 @@ GPU／分散式訓練、完整 Rust crate／procedural macro 相容、完整 Pyt
 | **G6 開發工具** | LSP、formatter、test runner、debugger、版本化文件與 profiler 使用一致的專案設定；安裝、編輯、格式化、測試、除錯及效能分析可透過公開工具流程重現。 | 未達。可產生分版本的 API 文件。編輯器支援未儲存的跨檔診斷、格式化、名稱補完、跳至定義及部分泛型欄位補完。`oxid profile` 可量測執行時間、CPU 時間和記憶體峰值。Linux 可[逐一查看函式呼叫次數及耗時](TYPED_PROJECTS.md#find-where-time-is-spent)。複合值除錯、完整成員推導、語言文件按版本交付及其他平台的函式分析仍待完成。 |
 | **G7 互通與遷移** | 同一份 Oxid native library 與 C、Rust、Python 實際整合；驗證 ABI、錯誤、所有權、callback、跨執行緒與資源釋放；Python native extension 可用標準方式打包，遷移工具明列不支援範圍。 | 未達。C、Rust 和 Python 可呼叫純量函式、接收錯誤和同步回呼、分批處理資料，並[保留整批結果](NATIVE_LIBRARIES.md#keep-a-batch-after-the-call)直到呼叫端釋放。CPython 擴充套件能打包為 wheel 與 sdist。[Rust 移植工具](TYPED_PROJECTS.md#convert-standalone-rust-functions)可檢查 Cargo 工作區並轉換使用 i32 和 bool 的函式及同一檔案內的函式呼叫。其他資源的跨語言所有權、從 Oxid 呼叫外部函式及相依程式碼移植仍待完成。 |
 | **G8 真正自宿主** | 公開 Oxid 種子在無 Rust／Cargo、無隱藏 Rust frontend fallback 的流程中重建指定 compiler 與標準庫；C1/C2/C3 重建達到同 target 的 C2/C3 固定點，並能編譯其他合法程式。 | 未達。以 Oxid 撰寫的原生編譯器可在 Linux 重建自己的原始碼，也能使用離線種子重建。在使用 glibc 2.34 以上版本的 Linux 上，重建後的編譯器可建置 [retry](../apps/retry/README.md)。完整編譯器和標準庫仍需要 Rust。完整工具鏈種子的發行與驗收尚未完成。 |
-| **G9 正式應用與效能** | 下列六個應用走一般 `build/test/package` 與部署／升級流程；固定 workload 驗證正確性、壓力、恢復及效能。CPU tensor、autograd、optimizer、資料流程與 checkpoint resume 通過數值、梯度、收斂、記憶體及恢復測試。 | 未達。已加入原生 CPU tensor／autograd、SGD／Adam／AdamW、成對資料分批與完整續訓應用；完整六應用、一般 CPU 訓練能力與對照效能 corpus 尚未完成。 |
+| **G9 正式應用與效能** | 下列六個應用走一般 `build/test/package` 與部署／升級流程；固定 workload 驗證正確性、壓力、恢復及效能。CPU tensor、autograd、optimizer、資料流程與 checkpoint resume 通過數值、梯度、收斂、記憶體及恢復測試。 | 未達。已加入[多維張量檢視](../apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)、原生 CPU tensor／autograd、SGD／Adam／AdamW、成對資料分批與完整續訓應用；完整六應用、一般 CPU 訓練能力與對照效能 corpus 尚未完成。 |
 | **G10 發布與升級** | artifacts 具有來源 provenance、摘要、簽章、平台及外部依賴清單；指定版本安裝、更新、回退與離線部署可重現，文件按版本提供。連續兩個 RC 通過全部技術關卡，核心變更後重跑受影響驗收。 | 未達。[五平台安裝驗證](https://github.com/YanagiKH/Oxid/actions/runs/49026938082)已涵蓋 0.8.0 升級至 0.9.0、拒絕損壞封裝、回退、重裝與資料保存。Linux ARM64 以固定的 0.8.0 原始碼建置舊版，其餘平台使用已發布的 0.8.0 封裝。v1 產物簽章、升級與兩個連續候選版本仍待驗證。 |
 
 ## 六個正式應用與共通驗收
@@ -69,6 +69,6 @@ GPU／分散式訓練、完整 Rust crate／procedural macro 相容、完整 Pyt
 
 目前 CI 將 `9ff8ef90a26f003f4616838dfc186fa3bfb6845c` 的歷史認證重播與當前 compiler／專案／native 回歸分開。歷史結果維持原有來源範圍；current 結果依其實際 commit 與平台判定，不能重新發出未執行的歷史私有認證。完整說明及重現命令見 [project workflow validation](architecture/project-workflow-validation.md)。
 
-`scripts/check_release_gates.py` 檢查技術缺口清冊及 tag／`Cargo.toml` 版本一致性；完整 G1–G10 技術驗收尚未實作並取得通過結果前，stable v1 發布保持阻擋。修改清冊狀態、列出證據檔名或單獨取得 CI 綠燈，均不代替上述驗收。release workflow 仍須通過驗證後才打包並發布。
+`scripts/check_release_gates.py` 檢查技術缺口清冊及 tag／`Cargo.toml` 版本一致性；完整 G1–G10 技術驗收尚未實作並取得通過結果前，stable v1 發布保持阻擋。修改清冊狀態、列出證據檔名或單獨取得 CI 綠燈，均不代替上述驗收。打包前，GitHub Actions 會核對同一次執行的提交版本、平台、必要工作與測試結果，並保留 `release-jobs.json`。如需重試，請重新執行整個工作流程，避免沿用上次的部分結果。
 
 原始路線圖保留為 35,028 bytes，SHA-256 `09c787fd6ffe72db1d5aa1df9c49214b3e77e760d2689fe8e5d04405fa429b09`；本頁更新不改動其內容。

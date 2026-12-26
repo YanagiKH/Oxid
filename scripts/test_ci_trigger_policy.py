@@ -40,8 +40,23 @@ def require_release_python_gate(release, python):
         if gate != expected:
             raise AssertionError('release qualification must call the local workflow after readiness')
 
-    for key, expected in (('package', '[verify, verify-python-native]'),
-                          ('publish', '[package, verify, verify-python-native]')):
+    checks = block(release, 'qualification', 2)
+    required = (
+        '      - uses: actions/checkout@v4',
+        '          persist-credentials: false',
+        '          GH_TOKEN: ${{ github.token }}',
+        '        run: python3 -B scripts/verify_release_jobs.py',
+        '      - uses: actions/upload-artifact@v4',
+        '          name: release-jobs-${{ github.run_attempt }}',
+        '          path: ${{ runner.temp }}/release-jobs.json',
+        '          if-no-files-found: error',
+    )
+    if (any(checks.splitlines().count(line) != 1 for line in required)
+            or re.search(r'(?m)^ +(?:if|ref):', checks)):
+        raise AssertionError('release must verify the current attempt and retain its results')
+    for key, expected in (('qualification', '[verify, verify-python-native]'),
+                          ('package', '[verify, verify-python-native, qualification]'),
+                          ('publish', '[package, verify, verify-python-native, qualification]')):
         job = block(release, key, 2)
         if re.findall(r'^(?:    )?needs: (.+)$', job, re.MULTILINE) != [expected]:
             raise AssertionError('release artifacts and publication require both qualification jobs')
@@ -110,7 +125,7 @@ GENERIC_OWNED_VECTOR_REPLAY = 'scripts/verify_generic_owned_vector_compatibility
 GENERIC_OWNED_VECTOR_PARENT = '698043182916dda7276c363e20a98dfbb5b22ed3'
 WINDOWS_LOCAL_PACKAGE_REPLAY = 'scripts/verify_windows_local_package_compatibility.py'
 CURRENT_TYPED_POLICY = ('scripts/verify_current_typed_compatibility.py',
-    (12150, '542d164689662d6e71d96033254847f6f85172f664c7cf2bf9371869072d772d'))
+    (12150, 'd0d16e20d791b246e388bdd27b53741090e6a42cc7036ecad2ae39658452a533'))
 WINDOWS_LOCAL_PACKAGE_PARENT = '1ed9a4b9c373b62d115f31ef9abf1b84debd2e3e'
 WINDOWS_LOCAL_PACKAGE_REVIEWED_HEAD = '4ec7cbdee35774e6112421736c7c921f398e5d3b'
 GENERIC_OWNED_VECTOR_POLICY = (GENERIC_OWNED_VECTOR_REPLAY,
@@ -986,11 +1001,18 @@ class CiTriggerPolicyTests(unittest.TestCase):
             (gate, gate.replace('needs: readiness', 'needs: verify')),
             (gate, gate.replace('    needs:', '    if: false\n    needs:')),
             (gate, gate.replace('    needs:', '    continue-on-error: true\n    needs:')),
+            ('run: python3 -B scripts/verify_release_jobs.py', 'run: true'),
+            ('run: python3 -B scripts/verify_release_jobs.py', 'run: python3 -B scripts/verify_release_jobs.py || true'),
+            ('GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: disabled'),
+            ('persist-credentials: false', 'persist-credentials: false\n          ref: main'),
+            ('if-no-files-found: error', 'if-no-files-found: warn'),
+            ('needs: [verify, verify-python-native, qualification]', 'needs: [verify, verify-python-native]'),
+            ('needs: [package, verify, verify-python-native, qualification]', 'needs: [package, verify, verify-python-native]'),
             ('needs: [verify, verify-python-native]', 'needs: verify'),
             ('needs: [verify, verify-python-native]', 'needs: verify-python-native'),
-            ('needs: [package, verify, verify-python-native]', 'needs: package'),
-            ('needs: [package, verify, verify-python-native]', 'needs: [package, verify]'),
-            ('needs: [package, verify, verify-python-native]', 'needs: [package, verify-python-native]'),
+            ('needs: [package, verify, verify-python-native, qualification]', 'needs: package'),
+            ('needs: [package, verify, verify-python-native, qualification]', 'needs: [package, verify]'),
+            ('needs: [package, verify, verify-python-native, qualification]', 'needs: [package, verify-python-native]'),
             ("if: startsWith(github.ref, 'refs/tags/v')", 'if: always()'),
             ('    name: Package ${{ matrix.asset }}',
              '    name: Package ${{ matrix.asset }}\n    if: always()'),
