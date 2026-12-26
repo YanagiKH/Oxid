@@ -348,6 +348,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::Create
             | Function::CreateNew
             | Function::TryOpenLocked
+            | Function::OpenAsync
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
@@ -356,6 +357,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Function::Create => FileOpenMode::Create,
                     Function::CreateNew => FileOpenMode::CreateNew,
                     Function::TryOpenLocked => FileOpenMode::Locked,
+                    Function::OpenAsync => FileOpenMode::Async,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),
                 };
@@ -462,13 +464,14 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     byte_buffer::OpenValue::AllocationFailed => Value::status(3, None, 0),
                 }
             }
-            Function::FileReadSome | Function::FileWriteSome => {
+            Function::FileReadSome | Function::TryReadSome | Function::FileWriteSome => {
                 let (_, file) = self.file_parameter(frame, span)?;
                 let access = self
                     .heap
                     .file_access(&file)
                     .map_err(|failure| heap_failure(failure, span))?;
-                let reading = operation == Function::FileReadSome;
+                let access = access.polling(operation == Function::TryReadSome);
+                let reading = operation != Function::FileWriteSome;
                 let region = self.byte_region(
                     frame,
                     AccessBase::Parameter(ReferenceParamId(1)),

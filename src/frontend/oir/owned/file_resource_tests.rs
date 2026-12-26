@@ -172,3 +172,96 @@ fn open_validation_and_fuel_refuse_before_path_effects() {
     ));
     assert_eq!(heap.ledger.allocations, 0);
 }
+
+#[test]
+fn asynchronous_file_accounting_and_cancellation_are_bounded() {
+    let path = Path::new();
+    fs::write(&path.0, b"private input").unwrap();
+    let open = |heap: &mut Heap| {
+        let mut fuel = usize::MAX;
+        heap.file_open_mode(path.bytes(), FileOpenMode::Async, &mut fuel)
+            .unwrap()
+    };
+    for boundary in [Boundary::Allocate, Boundary::Initialize, Boundary::Commit] {
+        let mut heap = Heap {
+            fault: Some((boundary, 0)),
+            ..Default::default()
+        };
+        assert!(matches!(open(&mut heap), OpenValue::AllocationFailed));
+        assert_eq!(heap.ledger.live_bytes, 0);
+        assert_eq!(heap.ledger.allocations, heap.ledger.releases);
+    }
+    let mut heap = Heap {
+        limit: ASYNC_CHARGE - 1,
+        ..Default::default()
+    };
+    assert!(matches!(open(&mut heap), OpenValue::MemoryLimit));
+    assert_eq!(heap.ledger.allocations, 0);
+    heap.limit = 8 * ASYNC_CHARGE;
+    let mut files = Vec::new();
+    for count in 1..=8 {
+        let OpenValue::Opened(file) = open(&mut heap) else {
+            panic!("expected an asynchronous file");
+        };
+        files.push(file);
+        assert_eq!(heap.ledger.live_bytes, ASYNC_CHARGE * count);
+    }
+    assert!(matches!(open(&mut heap), OpenValue::Error(11)));
+    let mut file = files.pop().unwrap();
+    let stale = file.encoding();
+    assert_eq!(heap.file_sync(&file).unwrap(), Err(9));
+    assert_eq!(heap.file_seek_absolute(&file, 0).unwrap(), Err(9));
+    assert_eq!(heap.file_close(&mut file).unwrap(), Ok(()));
+    assert!(heap.file_descriptor(&stale).is_err());
+    assert_eq!(heap.ledger.live_bytes, 7 * ASYNC_CHARGE);
+    assert!(matches!(open(&mut heap), OpenValue::Opened(_)));
+    heap.cleanup();
+    assert_eq!(heap.ledger.live_bytes, 0);
+    assert_eq!(heap.ledger.allocations, heap.ledger.releases);
+}
+
+#[test]
+fn asynchronous_reads_do_not_advance_on_fuel_refusal_or_empty_output() {
+    let mut fuel = usize::MAX;
+    let path = Path::new();
+    let input: Vec<u8> = (0..3 * ahead::BYTES + 127)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    fs::write(&path.0, &input).unwrap();
+    let mut heap = Heap::default();
+    let OpenValue::Opened(mut file) = heap
+        .file_open_mode(path.bytes(), FileOpenMode::Async, &mut fuel)
+        .unwrap()
+    else {
+        panic!("expected an asynchronous file");
+    };
+    let access = |heap: &Heap| heap.file_access(&file).unwrap();
+    let mut buffer = [0x55; 513];
+    let mut insufficient = buffer.len() - 1;
+    assert_eq!(
+        access(&heap).read(&mut buffer, &mut insufficient),
+        Err(Failure::Fuel)
+    );
+    assert_eq!(buffer, [0x55; 513]);
+    assert_eq!(
+        access(&heap).polling(true).read(&mut [], &mut fuel),
+        Ok(Ok(0))
+    );
+    assert_eq!(access(&heap).write(b"x", &mut fuel), Ok(Err(9)));
+    let mut output = Vec::new();
+    loop {
+        let n = access(&heap).read(&mut buffer, &mut fuel).unwrap().unwrap();
+        if n == 0 {
+            break;
+        }
+        output.extend_from_slice(&buffer[..n]);
+        assert!(output.len() <= input.len());
+    }
+    assert_eq!(output, input);
+    assert_eq!(
+        access(&heap).polling(true).read(&mut buffer, &mut fuel),
+        Ok(Ok(0))
+    );
+    assert_eq!(heap.file_close(&mut file), Ok(Ok(())));
+    assert_eq!(heap.ledger.live_bytes, 0);
+}

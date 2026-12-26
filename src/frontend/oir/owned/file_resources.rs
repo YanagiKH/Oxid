@@ -2,6 +2,11 @@
 //! A file is a distinct language resource; byte-buffer descriptors cannot name it.
 use super::*;
 
+#[path = "file_read_ahead.rs"]
+mod ahead;
+use ahead::Worker;
+use std::sync::Arc;
+
 #[cfg(all(
     target_os = "windows",
     target_env = "msvc",
@@ -28,6 +33,9 @@ pub(super) const fn supported_host() -> bool {
 }
 
 pub(super) const FILE_NODE: u32 = u32::MAX;
+pub(super) const ASYNC_NODE: u32 = u32::MAX - 3;
+pub(super) const ASYNC_CONTROL: u32 = ahead::CONTROL;
+pub(super) const ASYNC_CHARGE: u64 = ALLOCATION_CHARGE + ASYNC_CONTROL as u64 + ahead::BYTES as u64;
 pub(in crate::frontend::oir::owned) const PATH_BYTES: usize = 4096;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +55,7 @@ impl FileDescriptor {
 pub(in crate::frontend::oir::owned) enum FileOpenMode {
     Read,
     ReadRegular,
+    Async,
     Locked,
     Create,
     CreateNew,
@@ -206,7 +215,9 @@ impl Heap {
             // SAFETY: Only this execution links and releases these live nodes.
             let header = unsafe { node.as_ref() };
             if header.identity == value.identity {
-                return if header.capacity == FILE_NODE && header.initialized <= i32::MAX as u32 {
+                return if matches!(header.capacity, FILE_NODE | ASYNC_NODE)
+                    && header.initialized <= i32::MAX as u32
+                {
                     Ok(Some(node))
                 } else {
                     Err(Failure::Descriptor)
@@ -241,6 +252,21 @@ impl Heap {
             FileOpenMode::Read
         };
         self.file_open_mode(path, mode, fuel)
+    }
+
+    fn readers_full(&self) -> bool {
+        let mut count = 0;
+        let mut cursor = self.head;
+        while let Some(node) = NonNull::new(cursor) {
+            // SAFETY: The interpreter alone owns and traverses registry links.
+            let header = unsafe { node.as_ref() };
+            count += usize::from(header.capacity == ASYNC_NODE);
+            if count >= ahead::MAX_READERS {
+                return true;
+            }
+            cursor = header.next;
+        }
+        false
     }
 
     pub(in crate::frontend::oir::owned) fn file_open_mode(
@@ -333,10 +359,18 @@ impl Heap {
                 target_endian = "little"
             )))]
             terminated[..path.len()].copy_from_slice(path);
+            let (class, control, charge) = if matches!(mode, FileOpenMode::Async) {
+                if self.readers_full() {
+                    return Ok(OpenValue::Error(11));
+                }
+                (ASYNC_NODE, ASYNC_CONTROL, ASYNC_CHARGE)
+            } else {
+                (FILE_NODE, 0, ALLOCATION_CHARGE)
+            };
             if self
                 .ledger
                 .live_bytes
-                .checked_add(ALLOCATION_CHARGE)
+                .checked_add(charge)
                 .is_none_or(|n| n > self.limit)
             {
                 return Ok(OpenValue::MemoryLimit);
@@ -347,8 +381,9 @@ impl Heap {
             if self.fail(Boundary::Allocate) {
                 return Ok(OpenValue::AllocationFailed);
             }
-            // SAFETY: Header-only allocation has a nonzero, checked layout.
-            let Some(node) = NonNull::new(unsafe { alloc(allocation_layout(0)).cast::<Header>() })
+            // SAFETY: The header and optional worker slot have a checked layout.
+            let Some(node) =
+                NonNull::new(unsafe { alloc(allocation_layout(control)).cast::<Header>() })
             else {
                 return Ok(OpenValue::AllocationFailed);
             };
@@ -363,7 +398,7 @@ impl Heap {
                         next: self.head,
                         previous: ptr::null_mut(),
                         identity,
-                        capacity: FILE_NODE,
+                        capacity: class,
                         initialized: u32::MAX,
                     },
                 );
@@ -373,7 +408,7 @@ impl Heap {
             }
             self.head = node.as_ptr();
             self.next_identity += 1;
-            self.ledger.live_bytes += ALLOCATION_CHARGE;
+            self.ledger.live_bytes += charge;
             self.ledger.live_allocations += 1;
             self.ledger.allocations += 1;
             self.ledger.peak_bytes = self.ledger.peak_bytes.max(self.ledger.live_bytes);
@@ -394,7 +429,9 @@ impl Heap {
                 | match mode {
                     FileOpenMode::Read => libc::O_RDONLY,
                     FileOpenMode::Locked => libc::O_RDWR | libc::O_NONBLOCK | libc::O_CREAT,
-                    FileOpenMode::ReadRegular => libc::O_RDONLY | libc::O_NONBLOCK,
+                    FileOpenMode::ReadRegular | FileOpenMode::Async => {
+                        libc::O_RDONLY | libc::O_NONBLOCK
+                    }
                     FileOpenMode::Create => libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
                     FileOpenMode::CreateNew => libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
                     FileOpenMode::Append => libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
@@ -435,7 +472,10 @@ impl Heap {
                 }
             };
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if matches!(mode, FileOpenMode::ReadRegular | FileOpenMode::Locked) {
+            if matches!(
+                mode,
+                FileOpenMode::ReadRegular | FileOpenMode::Async | FileOpenMode::Locked
+            ) {
                 if let Err(error) = require_regular(fd).and_then(|()| lock_if_requested(fd, mode)) {
                     // SAFETY: This descriptor has not entered the registry.
                     let _ = unsafe { libc::close(fd) };
@@ -443,7 +483,24 @@ impl Heap {
                     return Ok(OpenValue::Error(error));
                 }
             }
-            // No fallible operation remains after validation and before ownership commit.
+            if class == ASYNC_NODE {
+                let worker = match Worker::start(fd) {
+                    Ok(worker) => worker,
+                    Err(code) => {
+                        let _ = close_fd(fd);
+                        self.unlink(node);
+                        return Ok(if code == 12 {
+                            OpenValue::AllocationFailed
+                        } else {
+                            OpenValue::Error(code)
+                        });
+                    }
+                };
+                // SAFETY: Only this class reserves the aligned worker slot.
+                // initialized stays closed until the slot is fully written.
+                unsafe { node.as_ptr().add(1).cast::<Worker>().write(worker) };
+            }
+            // No fallible operation remains before ownership commit.
             // SAFETY: This execution owns the live pending registry header.
             unsafe {
                 (*node.as_ptr()).initialized = fd as u32;
@@ -455,18 +512,32 @@ impl Heap {
         }
     }
     fn file_fd(&self, value: &FileDescriptor) -> Result<Option<i32>> {
-        Ok(self.locate_file(value)?.map(|node| {
+        // The worker has exclusive access to asynchronous OS cursors.
+        Ok(self.locate_file(value)?.and_then(|node| {
             // SAFETY: locate_file establishes live file membership.
-            unsafe { node.as_ref().initialized as i32 }
+            let header = unsafe { node.as_ref() };
+            (header.capacity == FILE_NODE).then_some(header.initialized as i32)
         }))
     }
     pub(in crate::frontend::oir::owned) fn file_access(
         &self,
         value: &FileDescriptor,
     ) -> Result<FileAccess> {
-        Ok(FileAccess {
-            fd: self.file_fd(value)?,
-        })
+        let Some(node) = self.locate_file(value)? else {
+            return Ok(FileAccess::ordinary(None));
+        };
+        // SAFETY: A live asynchronous node has a fully initialized Worker.
+        let header = unsafe { node.as_ref() };
+        if header.capacity == ASYNC_NODE {
+            let worker = unsafe { &*node.as_ptr().add(1).cast::<Worker>() };
+            Ok(FileAccess {
+                fd: None,
+                reader: Some(Arc::clone(&worker.reader)),
+                poll: false,
+            })
+        } else {
+            Ok(FileAccess::ordinary(Some(header.initialized as i32)))
+        }
     }
     pub(in crate::frontend::oir::owned) fn file_sync(
         &self,
@@ -586,7 +657,7 @@ impl Heap {
         };
         // SAFETY: Only this registry can close the live descriptor. Linux and Darwin
         // release the descriptor before reporting final close errors; never retry.
-        let result = unsafe { close_node(node.as_ref()) };
+        let result = unsafe { close_node(node) };
         // Mark it closed before unlink, so cleanup cannot close a reused fd.
         unsafe {
             node.as_mut().initialized = u32::MAX;
@@ -633,10 +704,20 @@ fn errno() -> i32 {
 }
 
 /// The caller owns a live registry header and will unlink it exactly once.
-pub(super) unsafe fn close_node(header: &Header) -> std::result::Result<(), i32> {
+pub(super) unsafe fn close_node(node: NonNull<Header>) -> std::result::Result<(), i32> {
+    let header = unsafe { node.as_ref() };
     if header.initialized == u32::MAX {
         return Ok(());
     }
+    if header.capacity == ASYNC_NODE {
+        // SAFETY: A live asynchronous node owns one initialized worker.
+        // Move it out exactly once before closing or reusing the descriptor.
+        unsafe { node.as_ptr().add(1).cast::<Worker>().read() }.stop();
+    }
+    close_fd(header.initialized as i32)
+}
+
+fn close_fd(fd: i32) -> std::result::Result<(), i32> {
     #[cfg(all(
         any(target_os = "linux", target_os = "macos"),
         target_pointer_width = "64",
@@ -645,7 +726,7 @@ pub(super) unsafe fn close_node(header: &Header) -> std::result::Result<(), i32>
     ))]
     {
         // SAFETY: The registry owns this descriptor; no retry is performed.
-        if unsafe { libc::close(header.initialized as i32) } < 0 {
+        if unsafe { libc::close(fd) } < 0 {
             Err(errno())
         } else {
             Ok(())
@@ -659,7 +740,7 @@ pub(super) unsafe fn close_node(header: &Header) -> std::result::Result<(), i32>
         target_endian = "little"
     ))]
     {
-        windows::close(header.initialized as i32)
+        windows::close(fd)
     }
     #[cfg(not(any(
         all(
@@ -684,8 +765,23 @@ pub(super) unsafe fn close_node(header: &Header) -> std::result::Result<(), i32>
 /// A short-lived capability validated before the byte loan becomes active.
 pub(in crate::frontend::oir::owned) struct FileAccess {
     fd: Option<i32>,
+    reader: Option<Arc<ahead::Reader>>,
+    poll: bool,
 }
 impl FileAccess {
+    fn ordinary(fd: Option<i32>) -> Self {
+        Self {
+            fd,
+            reader: None,
+            poll: false,
+        }
+    }
+
+    pub(in crate::frontend::oir::owned) fn polling(mut self, enabled: bool) -> Self {
+        self.poll = enabled;
+        self
+    }
+
     pub(in crate::frontend::oir::owned) fn read(
         self,
         bytes: &mut [u8],
@@ -693,6 +789,12 @@ impl FileAccess {
     ) -> Result<std::result::Result<usize, i32>> {
         let fd = self.fd;
         *fuel = fuel.checked_sub(bytes.len()).ok_or(Failure::Fuel)?;
+        if let Some(reader) = self.reader {
+            return Ok(reader.read(bytes, self.poll));
+        }
+        if self.poll && fd.is_some() {
+            return Ok(Err(22));
+        }
         let Some(fd) = fd else {
             return Ok(Err(9));
         };

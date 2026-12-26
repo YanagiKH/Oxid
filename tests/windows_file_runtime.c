@@ -111,6 +111,21 @@ static void roundtrip(void) {
     result = operation(2, &input, bytes, 0);
     assert(result.tag == 0 && result.value == 0);
     close_checked(&input);
+    input = opened(path, (int)sizeof(path) - 1, 10);
+    memset(bytes, 0xcc, sizeof bytes);
+    result = operation(11, &input, bytes, 3);
+    if (result.tag == 2) {
+        assert(result.value == 11 && bytes[0] == 0xcc);
+        result = operation(2, &input, bytes, 3);
+    }
+    assert(result.tag == 0 && result.value == 3 && memcmp(bytes, expected, 3) == 0);
+    result = operation(2, &input, bytes, 256);
+    assert(result.tag == 0 && result.value == 253 && memcmp(bytes, expected + 3, 253) == 0);
+    assert(operation(2, &input, bytes, 1).tag == 1);
+    close_checked(&input);
+    input = opened(path, (int)sizeof(path) - 1, 10);
+    close_checked(&input);
+    assert(execution_heap.ledger.live_bytes == 0);
     assert(_wremove(L"file-\u8CC7\u6599-\U0001F600.bin") == 0);
 }
 static void failures(void) {
