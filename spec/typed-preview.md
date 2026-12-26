@@ -2234,7 +2234,8 @@ callee. Limits and runtime errors are specified in
 [hosted native recursion](../rfcs/0058-hosted-native-recursion.md). The bounded
 native policy retains its acyclic call-graph and depth requirements.
 
-Hosted native projects permit up to 1,024 functions, 32,768 scalar storage slots,
+Hosted native projects permit up to 2,048 scalar and owner slots per function.
+The program as a whole permits up to 1,024 functions, 32,768 scalar storage slots,
 16,384 basic blocks and 65,536 compiler inventory items and owner width cells.
 All declarations count, including dependencies and unused functions. Per-function,
 verification, metadata, native storage and output limits also apply. See
