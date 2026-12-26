@@ -1,6 +1,14 @@
+/* Darwin hides flock and LOCK_* in the strict POSIX feature set. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #define _POSIX_C_SOURCE 200809L
 #define OXID_BYTEBUF_TESTING
 #include <assert.h>
+#include <pthread.h>
+static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t test_event = PTHREAD_COND_INITIALIZER;
+static int pause_worker, worker_entered, worker_failure;
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -24,6 +32,14 @@ static int attempt_sync(int fd);
 #undef close
 #undef fsync
 static ssize_t attempt_read(int fd, void *bytes, size_t length) {
+    assert(pthread_mutex_lock(&test_lock) == 0);
+    if (pause_worker) {
+        worker_entered = 1;
+        assert(pthread_cond_signal(&test_event) == 0);
+        while (pause_worker) assert(pthread_cond_wait(&test_event, &test_lock) == 0);
+    }
+    assert(pthread_mutex_unlock(&test_lock) == 0);
+    if (worker_failure) { errno = EINTR; return -1; }
     if (fd == script_fd) { ++read_attempts; if (interrupt_read) { interrupt_read = 0; errno = EINTR; return -1; } }
     return read(fd, bytes, length);
 }
@@ -52,6 +68,126 @@ static void retained(void) {
     assert(fd >= 0 && read(fd, bytes, sizeof(bytes)) == 8 && !memcmp(bytes, "retained", 8));
     assert(close(fd) == 0);
 }
+static void locked_file_lifetime(void) {
+    char path[] = "locked.bin";
+    oxid_file_open_result owner, other;
+    oxid_binary_result result;
+    char input[] = "data";
+    for (int i = 0; i < 32; ++i) {
+        assert(operation(9, NULL, path, 10, &owner) == 0 && owner.tag == 0);
+        assert(operation(3, &owner.value.file, input, 4, &result) == 0);
+        assert(result.tag == 0 && result.value == 4);
+        for (int j = 0; j < 64; ++j) {
+            assert(operation(9, NULL, path, 10, &other) == 0);
+            assert(other.tag == 1 && other.value.error == 11);
+            assert(execution_heap.ledger.live_allocations == 1 && execution_heap.ledger.live_bytes == 32);
+        }
+        if (i % 2) __oxid_file_drop(&owner.value.file);
+        else assert(operation(5, &owner.value.file, NULL, 0, &result) == 0 && result.tag == 0);
+        assert(operation(9, NULL, path, 10, &other) == 0 && other.tag == 0);
+        char copy[4] = {0};
+        assert(operation(2, &other.value.file, copy, 4, &result) == 0);
+        assert(result.tag == 0 && result.value == 4 && !memcmp(copy, input, 4));
+        oxid_heap_cleanup(&execution_heap);
+        assert(execution_heap.ledger.live_allocations == 0 && execution_heap.ledger.live_bytes == 0);
+        assert(execution_heap.ledger.allocations == execution_heap.ledger.releases);
+    }
+    assert(unlink(path) == 0);
+}
+static void asynchronous_files(void) {
+    char path[] = "async.bin";
+    uint8_t data[OXID_READ_AHEAD_BYTES * 2 + 127];
+    for (size_t i = 0; i < sizeof data; ++i) data[i] = (uint8_t)(i % 251);
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    assert(fd >= 0 && write(fd, data, sizeof data) == (ssize_t)sizeof data);
+    assert(close(fd) == 0);
+    oxid_file_open_result opened;
+    oxid_binary_result result;
+    uint8_t bytes[513];
+    uint64_t charge = OXID_BYTEBUF_HEADER + OXID_READER_SIZE;
+    execution_heap.limit = charge - 1;
+    assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 2);
+    assert(execution_heap.ledger.live_bytes == 0);
+    execution_heap.limit = charge;
+    for (int failure = ALLOCATE; failure <= COMMIT; failure++) {
+        execution_heap.fault_boundary = failure;
+        assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 3);
+        assert(execution_heap.ledger.live_bytes == 0);
+    }
+    /* The producer cannot leave the mock system call until the owner
+     * explicitly releases it. Polling must not wait or touch the output. */
+    pause_worker = 1;
+    assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 0);
+    assert(execution_heap.ledger.live_bytes == charge);
+    oxid_file file = opened.value.file;
+    assert(pthread_mutex_lock(&test_lock) == 0);
+    while (!worker_entered) assert(pthread_cond_wait(&test_event, &test_lock) == 0);
+    assert(pthread_mutex_unlock(&test_lock) == 0);
+    assert(operation(12, &file, NULL, -1, &result) == 0 && result.tag == 1 && result.value == EINVAL);
+    assert(operation(12, &file, NULL, 0, &result) == 0 && result.tag == 1 && result.value == 11);
+    struct timespec begin, end;
+    assert(clock_gettime(CLOCK_MONOTONIC, &begin) == 0);
+    assert(operation(12, &file, NULL, 15, &result) == 0 && result.tag == 1 && result.value == 11);
+    assert(clock_gettime(CLOCK_MONOTONIC, &end) == 0);
+    assert((end.tv_sec - begin.tv_sec) * 1000000000LL + end.tv_nsec - begin.tv_nsec >= 15000000);
+    memset(bytes, 0xaa, sizeof bytes);
+    assert(operation(11, &file, bytes, sizeof bytes, &result) == 0);
+    assert(result.tag == 2 && result.value == 11);
+    for (size_t i = 0; i < sizeof bytes; ++i) assert(bytes[i] == 0xaa);
+    assert(operation(11, &file, NULL, 0, &result) == 0 && result.tag == 0 && !result.value);
+    assert(operation(3, &file, bytes, 1, &result) == 0 && result.tag == 1 && result.value == EBADF);
+    assert(operation(4, &file, NULL, 0, &result) == 0 && result.tag == 1 && result.value == EBADF);
+    uint64_t fuel = 7;
+    assert(__oxid_file_delivery(11, &file, bytes, 1, &fuel, &result, 7) == OXID_BUFFER_FUEL);
+    assert(fuel == 7 && bytes[0] == 0xaa);
+    assert(pthread_mutex_lock(&test_lock) == 0);
+    pause_worker = 0;
+    assert(pthread_cond_signal(&test_event) == 0);
+    assert(pthread_mutex_unlock(&test_lock) == 0);
+    assert(operation(12, &file, NULL, INT32_MAX, &result) == 0 && result.tag == 0);
+    assert(operation(12, &file, NULL, 0, &result) == 0 && result.tag == 0);
+    size_t total = 0;
+    for (;;) {
+        assert(operation(2, &file, bytes, sizeof bytes, &result) == 0);
+        if (result.tag == 1) break;
+        assert(result.tag == 0 && result.value > 0 && result.value <= (int)sizeof bytes);
+        assert(total + (size_t)result.value <= sizeof data);
+        assert(!memcmp(bytes, data + total, (size_t)result.value));
+        total += (size_t)result.value;
+    }
+    assert(total == sizeof data);
+    assert(operation(12, &file, NULL, 0, &result) == 0 && result.tag == 0);
+    assert(operation(11, &file, bytes, 1, &result) == 0 && result.tag == 1);
+    assert(operation(5, &file, NULL, 0, &result) == 0 && result.tag == 0);
+    assert(execution_heap.ledger.live_bytes == 0);
+    /* A terminal read failure must remain observable without resubmitting. */
+    worker_failure = 1;
+    assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 0);
+    file = opened.value.file;
+    assert(operation(12, &file, NULL, 10000, &result) == 0 && result.tag == 0);
+    assert(operation(2, &file, bytes, 1, &result) == 0 && result.tag == 2 && result.value == EINTR);
+    assert(operation(11, &file, bytes, 1, &result) == 0 && result.tag == 2 && result.value == EINTR);
+    __oxid_file_drop(&file);
+    worker_failure = 0;
+    execution_heap.limit = OXID_BYTEBUF_LIMIT;
+    int handles[OXID_MAX_READERS];
+    for (int i = 0; i < OXID_MAX_READERS; ++i) {
+        assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 0);
+        handles[i] = (int)execution_heap.head->initialized;
+    }
+    assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 1 && opened.value.error == 11);
+    __oxid_bytebuf_cleanup();
+    for (int i = 0; i < OXID_MAX_READERS; ++i)
+        assert(fcntl(handles[i], F_GETFD) == -1 && errno == EBADF);
+    for (int i = 0; i < 128; ++i) {
+        assert(operation(10, NULL, path, 9, &opened) == 0 && opened.tag == 0);
+        __oxid_file_drop(&opened.value.file);
+    }
+    assert(execution_heap.ledger.live_bytes == 0);
+    assert(execution_heap.ledger.allocations == execution_heap.ledger.releases);
+    assert(unlink(path) == 0);
+}
+
 int main(void) {
     __oxid_bytebuf_start();
     int seed = open("keep.bin", O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -133,5 +269,11 @@ int main(void) {
     assert(__oxid_file_valid(&forged) == OXID_BUFFER_DESCRIPTOR);
     __oxid_bytebuf_cleanup();
     assert(unlink("keep.bin") == 0);
+    __oxid_bytebuf_start();
+    locked_file_lifetime();
+    __oxid_bytebuf_cleanup();
+    __oxid_bytebuf_start();
+    asynchronous_files();
+    __oxid_bytebuf_cleanup();
     return 0;
 }

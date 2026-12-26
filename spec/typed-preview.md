@@ -391,8 +391,14 @@ checking every definition, including an unused one. Moving an owning vector
 invalidates its old binding; returning `take(&mut *values)` leaves the borrowed
 owner empty. Every call must specialize to an independently checked finite
 scalar, Copy record, non-Copy record, or enum element type before execution.
-Unconstrained elements do not authorize slices, owning-vector fields or nested
-type arguments, local `Vec<T>` annotations, or `new::<T>()` construction.
+A generic function may construct an empty `new::<T>()` and a generic record
+may own a `Vec<T>`. The element can also be a record or enum applied to an
+enclosing parameter, such as `Vec<Packet<T>>` or `Vec<Event<T>>`. These
+types retain their distinct identities while checking the generic definition.
+Executable operations require a concrete, finite element layout. An
+unconstrained parameter does not grant permission to copy a value or
+borrow a slice. Recursive layouts, vectors of vectors and owning vector
+elements that themselves contain owning vectors are rejected.
 
 The `owned_vec` package implements recoverable insertion and removal using
 these operations. Its `try_push` returns the incoming value and `GrowStatus`
@@ -460,12 +466,57 @@ checks that the path is unused and creates it in one operation. An existing
 file returns `Error(17)` with its contents intact. A successful call returns
 an owned file for writing.
 
+`std::fs::try_open_locked(&path)` opens or creates a regular file for
+reading and writing without truncation. It checks the opened file and makes
+one nonblocking exclusive lock attempt. A successful `OpenResult::Opened`
+owns the lock with the file. Moving the file transfers the lock. Explicit
+close, drop and process exit release it. Contention returns `Error(11)`.
+On failure the caller receives no handle, but a newly created file may remain.
+
+Linux and macOS use advisory `flock` locks. Windows uses `LockFile` over the
+whole file, which can also prevent ordinary reads and writes through other
+handles. Filesystem support varies, particularly on network mounts. The
+nonblocking guarantee applies to the lock attempt. Opening a path and
+accessing storage can still take time.
+
 `std::fs::read_some(&mut file, &mut bytes)` and
 `std::fs::write_some(&mut file, &bytes)` use the existing partial I/O status
 enums from `std::io`. They expose partial progress, EOF and immediate errors;
 callers choose how to continue. `sync_all` and `close` return `FileStatus::Ok`
 or `FileStatus::Error(errno)`. Closing an already closed handle succeeds;
 other operations on it return `Error(9)`.
+
+`std::fs::open_async(&path)` opens a regular file synchronously and starts
+a background reader before returning `OpenResult::Opened(file)`. Each
+execution can have up to eight such files open. Opening a ninth file or
+failing to start a worker returns `OpenResult::Error(11)`. The live heap
+charge is 16,672 bytes per file, including a 16 KiB block. OS thread stacks
+and runtime scheduling resources are outside the language heap limit.
+
+`std::fs::try_read_some(&mut file, &mut bytes)` checks an asynchronous file
+without waiting for I/O. `ReadSomeStatus::Error(11)` means no result is
+available yet. `read_some` waits for a result from the same cursor. With an
+empty destination both operations return `Data(0)` without consuming input.
+With a nonempty destination, `Data(n)` overwrites just the first `n` bytes.
+Unread bytes stay available in order. Consuming the last byte of a block
+allows the worker to start the next read. EOF and read errors persist until
+close. An OS read error numbered 11 is reported as 5 to distinguish it from
+a pending read. Errors and EOF leave the destination unchanged.
+
+`std::fs::wait_readable(&mut file, milliseconds)` waits for a read result
+without consuming it. The timeout is a nonnegative `i32` in milliseconds.
+Zero checks once. `FileStatus::Ok` means that the next `read_some` can
+return bytes, EOF or an error immediately. A timeout returns `Error(11)`
+and leaves the read in progress. An ordinary file or a negative timeout
+returns `Error(22)`. A closed file returns `Error(9)`.
+
+Only the worker advances the file cursor. Writing, syncing or seeking on
+this handle returns `Error(9)`. Polling an ordinary open file returns
+`Error(22)`. The worker has no access to the caller's buffer. A move
+transfers ownership of the reader. Closing, leaving scope or terminating
+execution discards unread data and stops further reads. Cleanup waits for an
+outstanding OS read to return before releasing the file. This wait has no
+time limit.
 
 `std::fs::seek_absolute(&mut file, offset)` accepts a nonnegative `i64`
 byte offset from the start of the file and returns `FileStatus`. It makes one
@@ -1762,6 +1813,7 @@ characters instead of emitting source-controlled terminal commands.
 | E0202 | Unknown type |
 | E0203 | Exact decimal literal outside i32 range (resolve stage) |
 | E0204 | Loop transfer outside a while in the same function (resolve stage) |
+| E0207 | Private record field access or exposure of a private type |
 | E0300 | Binding, argument, scalar/logical operand, condition or return type mismatch |
 | E0301 | Call arity mismatch |
 | E0302 | Missing explicit terminal return |

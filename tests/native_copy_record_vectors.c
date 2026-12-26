@@ -1,5 +1,9 @@
 /* Independent literal schemas and byte/fuel/failure oracles for record vectors.
  * No Oxid producer, inferred C layout or runtime width query supplies expectations. */
+/* Darwin hides flock and LOCK_* in the strict POSIX feature set. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #define _POSIX_C_SOURCE 200809L
 #define OXID_BYTEBUF_TESTING
 #define OXID_RECORD_VECTOR_SCHEMAS 1
