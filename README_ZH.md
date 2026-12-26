@@ -104,7 +104,7 @@ oxid test
 
 已知元素個數時使用固定長度陣列。需要動態增加元素時，請看[向量範例](examples/typed-vectors/)。用 [Box](packages/boxed/README.md) 把單一值存放在堆積上，並將所有權移交給其他函式。
 
-用 `&values[1..4]` 傳入切片，就能讀取索引 1、2、3 的元素，不必複製陣列。範圍不含終點。用 [`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) 依序讀取每個元素。
+用 `&values[1..4]` 讀取索引 1、2、3 的元素，不必複製陣列。要重複使用同一段資料，可以[替切片命名](docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements)。用 [`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) 依序讀取每個元素。
 
 分段讀檔時，一個字元可能跨越兩次讀取。[UTF-8 解碼器](packages/utf8_stream/README.md) 會保留尚未完整的位元組，等下一段資料接續解碼。
 

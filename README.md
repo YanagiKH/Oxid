@@ -104,7 +104,7 @@ Set the entry file, dependencies and tests in `oxid.toml`. Split larger programs
 
 Use a fixed array for a known number of values. If the collection grows, see the [vector examples](examples/typed-vectors/). Use a [box](packages/boxed/README.md) to keep one value on the heap and pass ownership to another function.
 
-Pass `&values[1..4]` to read three elements without copying the array. The upper bound is excluded. Use [`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) to read each element in order.
+Use `&values[1..4]` to read elements 1, 2 and 3 without copying the array. [Name a slice](docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements) to use it again, or use [`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) to visit each element.
 
 When reading a file in chunks, a character may span two reads. The [UTF-8 decoder](packages/utf8_stream/README.md) keeps the unfinished bytes for the next read.
 

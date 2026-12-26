@@ -104,7 +104,7 @@ oxid test
 
 要素数が決まっている場合は固定長配列を使います。要素が増える場合は[ベクターの例](examples/typed-vectors/)をご覧ください。1 つの値をヒープに置き、別の関数に所有権を渡すには [Box](packages/boxed/README.md) を使います。
 
-`&values[1..4]` を渡すと、配列をコピーせずに添字 1、2、3 の要素を読めます。範囲に終点は含まれません。[`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) で各要素を順番に読み取れます。
+`&values[1..4]` で、配列をコピーせずに添字 1、2、3 の要素を読めます。同じ範囲を何度も使うときは[スライスに名前を付けます](docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements)。[`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) で各要素を順番に読み取れます。
 
 ファイルを分割して読むと、文字の途中で区切られることがあります。[UTF-8 デコーダー](packages/utf8_stream/README.md)は未完のバイト列を次の読み込みまで保持します。
 
