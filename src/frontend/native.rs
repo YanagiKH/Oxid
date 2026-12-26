@@ -14,6 +14,7 @@ use std::{
 const LLVM_VERSION: &str = "19.1.7";
 const TARGET: &str = NativeBuildSettings::new(false).target_triple();
 const RUNTIME: &str = include_str!("../../native/typed_preview.c");
+const FUNCTION_PROFILE: &str = include_str!("../../native/function_profile.c");
 const TERMINATION_RUNTIME: &str = include_str!("../../native/typed_termination.c");
 const CHARACTER_RUNTIME: &str = include_str!("../../native/typed_character.c");
 const FLOAT_RUNTIME: &str = include_str!("../../native/typed_float.c");
@@ -681,6 +682,20 @@ fn compile_inner(
         runtime.push('\n');
         runtime.push_str(FLOAT_RUNTIME);
         fs::write(path, runtime).map_err(io)?;
+    }
+    if settings.instrument_functions() {
+        if !cfg!(target_os = "linux") {
+            return Err(failure("function profiling currently requires Linux"));
+        }
+        let path = workspace.0.join("runtime.c");
+        let mut runtime = fs::read_to_string(&path).map_err(io)?;
+        runtime.push('\n');
+        runtime.push_str(FUNCTION_PROFILE);
+        fs::write(
+            path,
+            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{runtime}"),
+        )
+        .map_err(io)?;
     }
     let args = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
     let invoke = |path: &Path, values: Vec<OsString>| {

@@ -59,6 +59,7 @@ struct BuildOptions {
     incremental: bool,
     reproducible: Option<bool>,
     debug_info: Option<bool>,
+    instrument_functions: bool,
     optimization: Option<frontend::NativeOptimization>,
 }
 
@@ -75,6 +76,7 @@ impl BuildOptions {
                 .unwrap_or(frontend::NativeOptimization::O0),
         )
         .with_execution(execution_policy(manifest)?)
+        .with_function_instrumentation(self.instrument_functions)
         .with_debug_info(self.debug_info.or(manifest.debug_info).unwrap_or(false)))
     }
 }
@@ -1672,6 +1674,16 @@ fn validate_build_options(options: &Options) -> Result<BuildOptions, String> {
                 return Err("--incremental may only be specified once".into());
             }
             result.incremental = true;
+            continue;
+        }
+        if word == "--instrument-functions" {
+            if result.instrument_functions {
+                return Err("--instrument-functions may only be specified once".into());
+            }
+            if !cfg!(target_os = "linux") {
+                return Err("function profiling currently requires Linux".into());
+            }
+            result.instrument_functions = true;
             continue;
         }
         if matches!(word.as_str(), "--debug-info" | "--no-debug-info") {
