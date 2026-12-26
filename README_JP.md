@@ -116,7 +116,7 @@ oxid test
 
 [ネイティブプロジェクト](docs/TYPED_PROJECTS.md)は `oxid new hello --edition typed-preview` で作成し、`hello` ディレクトリに移動します。
 `oxid check`、`oxid run`、`oxid test` でプロジェクトをチェック、実行、テストできます。
-`oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。
+`oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。`oxid build --session` なら、編集後に Enter キーを押すだけで再ビルドできます。
 `oxid profile .oxid/bin/hello` で実行時間と最大メモリ使用量を確認できます。Linux では `oxid profile --functions` で[関数ごとの実行時間](docs/TYPED_PROJECTS.md#find-where-time-is-spent)も確認できます。ネイティブビルドには LLVM 19.1.7 とシステムの開発ツールが必要です。
 インストールや以前のバージョンに戻す手順は[オフラインガイド](docs/OFFLINE.md)をご覧ください。
 
@@ -151,7 +151,7 @@ C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LI
 
 [Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。さらに `result_view = true` を指定すると、結果を[読み取り専用の配列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)として受け取れます。
 
-[CPU テンソル](apps/cpu-training/README.md)でニューラルネットワークを学習し、モデルを保存できます。[テンソルのビュー](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)を使うと、データをコピーせずに一部を取り出したり、逆順に読み取ったりできます。
+[CPU テンソル](apps/cpu-training/README.md)でニューラルネットワークを学習し、モデルを保存できます。[テンソルのビュー](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)を使うと、データをコピーせずに一部を取り出したり、逆順に読み取ったりできます。[独自の勾配を定義](apps/cpu-training/tensor/README.md#custom-gradients)したり、`graph::no_grad()` で推論を実行したりできます。
 
 大きなデータセットはディスクから[バッチ単位で読み込み](apps/streaming-training/README.md)、保存したエポックから学習を再開できます。`--prefetch` を付けると、学習中に次のデータを先読みします。
 

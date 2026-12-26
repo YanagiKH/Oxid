@@ -116,7 +116,7 @@ oxid test
 
 建立[原生專案](docs/TYPED_PROJECTS.md)時，執行 `oxid new hello --edition typed-preview`，再進入 `hello` 目錄。
 依序執行 `oxid check`、`oxid run`、`oxid test` 來檢查、執行與測試專案。
-用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。
+用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。使用 `oxid build --session`，修改程式後按 Enter 就能重新建置。
 執行 `oxid profile .oxid/bin/hello` 可查看執行時間和記憶體用量峰值。在 Linux 上，也可用 `oxid profile --functions` [查看各函式的耗時](docs/TYPED_PROJECTS.md#find-where-time-is-spent)。建置原生程式需要 LLVM 19.1.7 和系統開發工具。
 離線安裝與回退方式請看[離線指南](docs/OFFLINE.md)。
 
@@ -151,7 +151,7 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。再加上 `result_view = true` 就能以[唯讀陣列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)讀取結果。
 
-用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路並儲存模型。透過[張量檢視](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)取出一段資料或反向讀取，無須複製內容。
+用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路並儲存模型。透過[張量檢視](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)取出一段資料或反向讀取，無須複製內容。也能[自訂梯度](apps/cpu-training/tensor/README.md#custom-gradients)，或以 `graph::no_grad()` 執行推論。
 
 資料量較大時，可從磁碟[逐批讀取](apps/streaming-training/README.md)，並從上次存檔的訓練輪次繼續。加上 `--prefetch` 就能在訓練時預讀下一段資料。
 

@@ -116,7 +116,7 @@ Run only trusted programs and review dependencies. Generated C/C++ process adapt
 
 For a [native project](docs/TYPED_PROJECTS.md), run `oxid new hello --edition typed-preview` and enter the `hello` directory.
 Use `oxid check`, `oxid run` and `oxid test` to check, run and test the project.
-Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs.
+Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs. With `oxid build --session`, press Enter after each edit to rebuild.
 Use `oxid profile .oxid/bin/hello` to measure runtime and peak memory. On Linux, [measure time spent in each function](docs/TYPED_PROJECTS.md#find-where-time-is-spent) with `oxid profile --functions`.
 Native builds require LLVM 19.1.7 and system development tools.
 See the [offline guide](docs/OFFLINE.md) for installation and rollback.
@@ -152,7 +152,7 @@ Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. A
 
 Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array. Add `result_view = true` to read the results as a [read-only array](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list).
 
-Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model. Use [tensor views](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it) to slice or reverse data without copying it.
+Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model. Use [tensor views](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it) to slice or reverse data without copying it. You can also [define custom gradients](apps/cpu-training/tensor/README.md#custom-gradients) or run inference with `graph::no_grad()`.
 
 For larger datasets, [stream batches](apps/streaming-training/README.md) from disk and resume from a saved epoch. Add `--prefetch` to read ahead while training.
 
