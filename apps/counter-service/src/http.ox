@@ -245,12 +245,16 @@ pub struct Metrics {
     pub timeouts: i64,
     pub active: i32,
     pub peak: i32,
+    pub db_active: i32,
+    pub db_peak: i32,
+    pub db_waits: i64,
 }
 
 pub fn counters() -> Metrics {
     return Metrics {
         reads: 0i64, updates: 0i64, conflicts: 0i64, busy: 0i64,
         timeouts: 0i64, active: 0, peak: 0,
+        db_active: 0, db_peak: 0, db_waits: 0i64,
     };
 }
 
@@ -270,6 +274,11 @@ pub fn report(output: &mut ByteBuf, totals: &Metrics) -> bool {
     let finish = b"}\n";
     let current = totals.active;
     let maximum = totals.peak;
+    let db_active = b",\"db_active\":";
+    let db_peak = b",\"db_peak\":";
+    let db_waits = b",\"db_waits\":";
+    let used = totals.db_active;
+    let most = totals.db_peak;
     return headers_for(&mut *output, 200)
         && append(&mut *output, &reads) && decimal(&mut *output, totals.reads)
         && append(&mut *output, &updates) && decimal(&mut *output, totals.updates)
@@ -278,5 +287,8 @@ pub fn report(output: &mut ByteBuf, totals: &Metrics) -> bool {
         && append(&mut *output, &timeouts) && decimal(&mut *output, totals.timeouts)
         && append(&mut *output, &active) && decimal(&mut *output, current.to_i64_checked())
         && append(&mut *output, &peak) && decimal(&mut *output, maximum.to_i64_checked())
+        && append(&mut *output, &db_active) && decimal(&mut *output, used.to_i64_checked())
+        && append(&mut *output, &db_peak) && decimal(&mut *output, most.to_i64_checked())
+        && append(&mut *output, &db_waits) && decimal(&mut *output, totals.db_waits)
         && append(&mut *output, &finish);
 }
