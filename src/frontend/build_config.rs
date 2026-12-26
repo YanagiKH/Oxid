@@ -131,6 +131,7 @@ pub(crate) struct NativeBuildSettings {
     execution: ExecutionPolicy,
     source_paths: SourcePaths,
     debug_info: bool,
+    instrument_functions: bool,
 }
 
 impl NativeBuildSettings {
@@ -148,6 +149,7 @@ impl NativeBuildSettings {
             optimization,
             execution: ExecutionPolicy::Bounded,
             debug_info: false,
+            instrument_functions: false,
             source_paths: if reproducible {
                 SourcePaths::ProjectRelative
             } else {
@@ -335,6 +337,15 @@ impl NativeBuildSettings {
 
     pub(crate) const fn debug_info(self) -> bool {
         self.debug_info
+    }
+
+    pub(crate) const fn with_function_instrumentation(mut self, enabled: bool) -> Self {
+        self.instrument_functions = enabled;
+        self
+    }
+
+    pub(crate) const fn instrument_functions(self) -> bool {
+        self.instrument_functions
     }
 
     pub(crate) const fn optimized(self) -> bool {
