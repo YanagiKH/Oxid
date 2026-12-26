@@ -1299,6 +1299,10 @@ fn runtime_storage_bytes<W: PlanWitness>(
                 experimental::ENVIRONMENT_DELIVERY_BYTES
             } else {
                 0
+            } + if plan.has_tcp() {
+                byte_buffer::tcp_control_bytes()
+            } else {
+                0
             } + if plan.has_regular_file_open() {
                 byte_buffer::file_regular_control_bytes()
             } else {

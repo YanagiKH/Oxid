@@ -34,6 +34,7 @@ const FLOAT_FORMAT: &[u8] = &[];
 const INTEGER128_RUNTIME: &str = include_str!("../../native/typed_integer128.c");
 const BYTEBUF_RUNTIME: &str = include_str!("../../native/typed_bytebuf.c");
 const BYTEBUF_CORE: &str = include_str!("../../native/experimental_bytebuf.c");
+const TCP_CORE: &str = include_str!("../../native/experimental_tcp.c");
 const FILE_CORE: &str = include_str!("../../native/experimental_files.c");
 const ARGUMENT_CORE: &str = include_str!("../../native/experimental_arguments.c");
 const BYTEBUF_HEADER: &str = include_str!("../../native/experimental_bytebuf.h");
@@ -525,6 +526,18 @@ fn compile_inner(
         fs::write(workspace.0.join("experimental_files.c"), FILE_CORE).map_err(io)?;
         fs::write(workspace.0.join("experimental_arguments.c"), ARGUMENT_CORE).map_err(io)?;
         fs::write(workspace.0.join("typed_bytebuf.c"), BYTEBUF_RUNTIME).map_err(io)?;
+        let tcp = if ["__oxid_file_delivery", "__oxid_file_delivery_hosted"]
+            .iter()
+            .any(|helper| {
+                [13, 14]
+                    .iter()
+                    .any(|code| module.contains(&format!("call i32 @{helper}(i32 {code},")))
+            }) {
+            fs::write(workspace.0.join("experimental_tcp.c"), TCP_CORE).map_err(io)?;
+            "#define OXID_TCP_RUNTIME 1\n"
+        } else {
+            ""
+        };
         let arguments = if module.contains("declare i32 @__oxid_environment_bytes(") {
             "#define OXID_READ_ENVIRONMENT 1\n#include \"experimental_arguments.c\"\n"
         } else if module.contains("declare void @__oxid_arguments_start(i32, ptr)") {
@@ -571,7 +584,7 @@ fn compile_inner(
         };
         fs::write(
             workspace.0.join("runtime.c"),
-            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{record_schemas}{owned_vectors}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
+            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{record_schemas}{owned_vectors}{tcp}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
         )
         .map_err(io)?;
     }

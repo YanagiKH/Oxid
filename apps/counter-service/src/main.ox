@@ -1,0 +1,249 @@
+mod storage;
+mod http;
+
+use alloc::vec::Vec;
+use alloc::vec::GrowStatus;
+use alloc::vec::new;
+use alloc::vec::try_reserve;
+use alloc::vec::push_reserved;
+use alloc::vec::pop_last;
+use alloc::vec::len;
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new as buffer;
+use alloc::bytes::len as size;
+use alloc::bytes::GrowStatus as ByteStatus;
+use alloc::bytes::try_resize;
+use std::net::listen_loopback;
+use std::net::try_accept;
+use std::fs::File;
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::fs::try_open_locked;
+use std::fs::wait_readable;
+use std::fs::try_read_some;
+use std::fs::write_some;
+use std::io::ReadSomeStatus;
+use std::io::WriteSomeStatus;
+use std::io::write_stderr;
+use std::process::termination_requested;
+use std::process::enable_termination_notifications;
+use std::time::sleep_millis;
+use std::time::monotonic_millis;
+use std::env::arg_count;
+use std::env::arg_bytes;
+use std::env::ArgStatus;
+use crate::storage::State;
+
+struct Client {
+    socket: File,
+    input: ByteBuf,
+    output: ByteBuf,
+    sent: i32,
+    deadline: i64,
+}
+
+fn reserve(queue: &mut Vec<Client>) -> bool {
+    let result = try_reserve(&mut *queue, 8);
+    match result {
+        GrowStatus::Ok => { return true; },
+        GrowStatus::MemoryLimit => { return false; },
+        GrowStatus::AllocationFailed => { return false; },
+        GrowStatus::CapacityOverflow => { return false; },
+    }
+}
+
+fn incoming(listener: &mut File, queue: &mut Vec<Client>) -> bool {
+    let mut timeout = 0;
+    if len(&*queue) == 0 { timeout = 50; }
+    let ready = wait_readable(&mut *listener, timeout);
+    match ready {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return code == 11 || code == 4; },
+    }
+    let accepted = try_accept(&mut *listener);
+    match accepted {
+        OpenResult::Opened(stream) => {
+            let now = monotonic_millis();
+            if now < 0i64 || now > 9223372036854770807i64 { return false; }
+            push_reserved(&mut *queue, Client {
+                socket: stream, input: buffer(), output: buffer(), sent: -1,
+                deadline: now + 5000i64,
+            });
+            return true;
+        },
+        OpenResult::Error(code) => { return code == 11 || code == 4; },
+        OpenResult::MemoryLimit => { return false; },
+        OpenResult::AllocationFailed => { return false; },
+    }
+}
+
+enum Progress { Pending, Advanced, Finished, StorageFailed }
+
+fn send(client: &mut Client) -> Progress {
+    let start = client.sent;
+    let end = size(&*client.output);
+    let sent = write_some(&mut *client.socket, &*client.output[start..end]);
+    match sent {
+        WriteSomeStatus::Error(code) => {
+            if code == 11 || code == 4 { return Progress::Pending; }
+            return Progress::Finished;
+        },
+        WriteSomeStatus::Written(count) => {
+            if count == 0 || count == end - start { return Progress::Finished; }
+            client.sent = start + count;
+            return Progress::Advanced;
+        },
+    }
+}
+
+fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State) -> Progress {
+    let read = try_read_some(&mut *client.socket, &mut *bytes);
+    match read {
+        ReadSomeStatus::Eof => { return Progress::Finished; },
+        ReadSomeStatus::Error(code) => {
+            if code == 11 || code == 4 { return Progress::Pending; }
+            return Progress::Finished;
+        },
+        ReadSomeStatus::Data(count) => {
+            if count <= 0 { return Progress::Finished; }
+            let mut code = 413;
+            if size(&*client.input) <= 4096 - count {
+                if !crate::http::append(&mut *client.input, &*bytes[0..count]) { return Progress::Finished; }
+                let request = crate::http::request(&*client.input);
+                code = request.status;
+                if code == 0 && size(&*client.input) < 4096 { return Progress::Advanced; }
+                if code == 0 { code = 413; }
+                if request.expected >= 0 {
+                    if request.expected != state.value { code = 409; }
+                    else {
+                        if !crate::storage::save(&mut *database, &mut *state, request.value) {
+                            return Progress::StorageFailed;
+                        }
+                    }
+                }
+            }
+            if !crate::http::response(&mut *client.output, code, state.value) { return Progress::Finished; }
+            client.sent = 0;
+            return Progress::Advanced;
+        },
+    }
+}
+
+fn advance(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State) -> Progress {
+    let now = monotonic_millis();
+    if now < 0i64 || now >= client.deadline { return Progress::Finished; }
+    if client.sent >= 0 { return send(&mut *client); }
+    if termination_requested() { return Progress::Finished; }
+    return receive(&mut *client, &mut *bytes, &mut *database, &mut *state);
+}
+
+fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut State) -> i32 {
+    let mut queue = new::<Client>();
+    let mut next = new::<Client>();
+    if !reserve(&mut queue) || !reserve(&mut next) { return 74; }
+    while !termination_requested() || len(&queue) > 0 {
+        if !termination_requested() && len(&queue) < 8 {
+            if !incoming(&mut *listener, &mut queue) { return 74; }
+        }
+        let mut progress = false;
+        while len(&queue) > 0 {
+            let mut client = pop_last(&mut queue);
+            let result = advance(&mut client, &mut *bytes, &mut *database, &mut *state);
+            match result {
+                Progress::Pending => { push_reserved(&mut next, client); },
+                Progress::Advanced => { progress = true; push_reserved(&mut next, client); },
+                Progress::Finished => { progress = true; },
+                Progress::StorageFailed => { return 74; },
+            }
+        }
+        while len(&next) > 0 {
+            let active = pop_last(&mut next);
+            push_reserved(&mut queue, active);
+        }
+        if !progress && len(&queue) > 0 { sleep_millis(1); }
+    }
+    return 0;
+}
+
+fn listen(port: i32, database: &mut File) -> i32 {
+    let mut state = crate::storage::load(&mut *database);
+    if state.revision < 0 { return 74; }
+    if state.revision == 0 && !crate::storage::save(&mut *database, &mut state, 0) { return 74; }
+    let mut bytes = buffer();
+    let allocated = try_resize(&mut bytes, 4096, 0u8);
+    match allocated {
+        ByteStatus::Ok => {},
+        ByteStatus::MemoryLimit => { return 74; },
+        ByteStatus::AllocationFailed => { return 74; },
+        ByteStatus::CapacityOverflow => { return 74; },
+    }
+    let bound = listen_loopback(port);
+    match bound {
+        OpenResult::Opened(handle) => {
+            let mut listener = handle;
+            return serve(&mut listener, &mut bytes, &mut *database, &mut state);
+        },
+        OpenResult::Error(code) => { return 69; },
+        OpenResult::MemoryLimit => { return 74; },
+        OpenResult::AllocationFailed => { return 74; },
+    }
+}
+
+fn port_number() -> i32 {
+    if arg_count() == 1 { return 7878; }
+    if arg_count() != 2 { return -1; }
+    let mut bytes = b"     ";
+    let argument = arg_bytes(1, &mut bytes);
+    match argument {
+        ArgStatus::Copied(length) => {
+            let mut value = 0;
+            for i in 0..length {
+                let byte = bytes[i];
+                if byte < 48u8 || byte > 57u8 { return -1; }
+                value = value * 10 + byte.to_i32_checked() - 48;
+            }
+            return value;
+        },
+        ArgStatus::Missing => { return -1; },
+        ArgStatus::TooSmall(required) => { return -1; },
+        ArgStatus::TooLong => { return -1; },
+    }
+}
+
+fn run(port: i32) -> i32 {
+    if !enable_termination_notifications() { return 74; }
+    let path = b"counter.db";
+    let opened = try_open_locked(&path);
+    match opened {
+        OpenResult::Opened(handle) => {
+            let mut database = handle;
+            return listen(port, &mut database);
+        },
+        OpenResult::Error(code) => { return 73; },
+        OpenResult::MemoryLimit => { return 74; },
+        OpenResult::AllocationFailed => { return 74; },
+    }
+}
+
+fn main() -> i32 {
+    let port = port_number();
+    if port < 1 || port > 65535 {
+        let usage = b"Usage: counter-service [PORT]\n";
+        write_stderr(&usage);
+        return 64;
+    }
+    let result = run(port);
+    if result == 69 {
+        let busy = b"Cannot listen on this port. Try a different port.\n";
+        write_stderr(&busy);
+    }
+    if result == 73 {
+        let locked = b"Cannot open counter.db. Check permissions and stop other instances.\n";
+        write_stderr(&locked);
+    }
+    if result == 74 {
+        let problem = b"Service stopped. Check counter.db and available resources.\n";
+        write_stderr(&problem);
+    }
+    return result;
+}
