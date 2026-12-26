@@ -69,6 +69,20 @@ Each epoch reads selected rows in file order. Pass a seed to shuffle them for tr
 
 The seed is an integer from 0 to 4,294,967,295. The trainer reads up to eight batches at a time and shuffles rows within that group. Memory use depends on the batch size and row width. Use the same seed, dataset and batch size to repeat the row order. If you pass a starting row, put it before `--shuffle`.
 
+## Read ahead during training
+
+Add `--prefetch` to overlap reading a regular file with processing a batch.
+
+```sh
+.oxid/bin/streaming-training training.oxds 30 4 --shuffle 42 --prefetch
+```
+
+Put the flag after the starting row and shuffle options, before `--target-loss`,
+`--checkpoint` or `--resume`. The trainer keeps two 16 KiB buffers and reads
+in order. You can switch this option on or off when resuming a checkpoint.
+For a late starting row, the default reader can be faster because it seeks
+directly to that row. The background reader reads and discards the prefix.
+
 ## Stop at a target loss
 
 Use `--target-loss` to stop when the mean squared error on the training dataset
@@ -153,4 +167,9 @@ python3 scripts/benchmark_streaming_training.py --oxid "$(command -v oxid)" \
 ```
 
 The report includes epochs to target, final loss, elapsed time and peak memory.
+Pass `--prefetch` to benchmark the background reader. Use a different output
+filename for each run. Add `--check-budget` to measure both time and memory
+for at least 30 rounds. The command saves all samples and exits with a failure
+if the geometric mean of the time ratios exceeds 1.25, an individual median
+time ratio exceeds 2, or a peak memory ratio exceeds 1.5.
 Use `--time-bin` if the system's `time` utility is outside `/usr/bin/time`.
