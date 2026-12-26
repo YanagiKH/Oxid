@@ -151,8 +151,8 @@ C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LI
 
 [Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。さらに `result_view = true` を指定すると、結果を[読み取り専用の配列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)として受け取れます。
 
-[CPU テンソル](apps/cpu-training/README.md)でニューラルネットワークを学習し、モデルを保存できます。
+[CPU テンソル](apps/cpu-training/README.md)でニューラルネットワークを学習し、モデルを保存できます。[テンソルのビュー](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)を使うと、データをコピーせずに一部を取り出したり、逆順に読み取ったりできます。
 
-大きなデータセットはディスクから[バッチ単位で読み込み](apps/streaming-training/README.md)、保存したエポックから学習を再開できます。
+大きなデータセットはディスクから[バッチ単位で読み込み](apps/streaming-training/README.md)、保存したエポックから学習を再開できます。`--prefetch` を付けると、学習中に次のデータを先読みします。
 
 4 回の測定値から 2 種類の移動平均を推定する[再帰型ニューラルネットワーク](apps/sequence-training/README.md)を試せます。

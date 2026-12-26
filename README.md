@@ -152,8 +152,8 @@ Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. A
 
 Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array. Add `result_view = true` to read the results as a [read-only array](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list).
 
-Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model for later use.
+Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model. Use [tensor views](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it) to slice or reverse data without copying it.
 
-For larger datasets, [stream batches](apps/streaming-training/README.md) from disk and resume from a saved epoch.
+For larger datasets, [stream batches](apps/streaming-training/README.md) from disk and resume from a saved epoch. Add `--prefetch` to read ahead while training.
 
 Try a [recurrent network](apps/sequence-training/README.md) that estimates two moving averages from four readings.

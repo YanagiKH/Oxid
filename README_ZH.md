@@ -151,8 +151,8 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。再加上 `result_view = true` 就能以[唯讀陣列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)讀取結果。
 
-用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路，儲存模型供下次使用。
+用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路並儲存模型。透過[張量檢視](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)取出一段資料或反向讀取，無須複製內容。
 
-資料量較大時，可從磁碟[逐批讀取](apps/streaming-training/README.md)，並從上次存檔的訓練輪次繼續。
+資料量較大時，可從磁碟[逐批讀取](apps/streaming-training/README.md)，並從上次存檔的訓練輪次繼續。加上 `--prefetch` 就能在訓練時預讀下一段資料。
 
 試試[循環神經網路](apps/sequence-training/README.md)，用四筆讀數估計兩種移動平均。
