@@ -149,7 +149,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。`i32` と `bool` を使う [Rust 関数と同じファイル内の関数呼び出しを Oxid に変換](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)することもできます。
 
-[Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。
+[Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。さらに `result_view = true` を指定すると、結果を[読み取り専用の配列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)として受け取れます。
 
 [CPU テンソル](apps/cpu-training/README.md)でニューラルネットワークを学習し、モデルを保存できます。
 

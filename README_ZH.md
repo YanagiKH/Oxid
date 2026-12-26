@@ -149,7 +149,7 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也能將同一檔案中使用 `i32` 和 `bool` 的 [Rust 函式及其呼叫轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)。
 
-建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。
+建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。再加上 `result_view = true` 就能以[唯讀陣列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)讀取結果。
 
 用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路，儲存模型供下次使用。
 

@@ -150,7 +150,7 @@ Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing 
 
 Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including calls within the same file.
 
-Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array.
+Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array. Add `result_view = true` to read the results as a [read-only array](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list).
 
 Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model for later use.
 
