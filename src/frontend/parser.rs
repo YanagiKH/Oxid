@@ -1735,25 +1735,28 @@ impl Parser<'_> {
                     ));
                 };
                 let annotation = if self.take(Kind::Colon).is_some() {
-                    let ty = self.parameter_ty()?;
-                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) {
-                        return Err(self.diagnostic(
-                            "E0101",
-                            "parse",
-                            "named slice references are only supported as parameters",
-                            Some(ty.span),
-                        ));
-                    }
-                    Some(ty)
+                    Some(self.parameter_ty()?)
                 } else {
                     None
                 };
                 self.expect(Kind::Equal, "binding requires an initializer")?;
+                let borrowed = self.mode.owned() && self.peek().kind == Kind::Ampersand;
+                if let Some(ty) = annotation {
+                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) && !borrowed
+                    {
+                        return Err(self.diagnostic(
+                            "E0101",
+                            "parse",
+                            "a named slice needs a borrowed initializer",
+                            Some(ty.span),
+                        ));
+                    }
+                }
                 StmtKind::Let {
                     mutable,
                     name,
                     annotation,
-                    init: if self.mode.owned() && self.peek().kind == Kind::Ampersand {
+                    init: if borrowed {
                         self.local_reference_initializer()?
                     } else {
                         self.expression(0, LiteralContext::Allowed)?

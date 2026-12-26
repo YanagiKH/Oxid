@@ -16,6 +16,21 @@ fn local_reference_regions_cannot_impersonate_call_argument_loans() {
     );
 }
 
+#[test]
+fn local_reference_cannot_reinterpret_a_record_as_a_slice() {
+    for target in [
+        BorrowedTy::ScalarSlice(hir::Ty::I32),
+        BorrowedTy::RecordSlice(RecordId(0)),
+    ] {
+        let (sources, mut raw) = local_reference_program();
+        raw.functions[0].loans[0].referent = BorrowedSlot::check(target).unwrap();
+        assert_eq!(
+            error(raw, &sources).kind,
+            OwnedFailureKind::Malformed(Malformed::Type)
+        );
+    }
+}
+
 pub(super) fn local_reference_program() -> (SourceMap, RawOwnedProgram) {
     let (sources, mut raw, _) = consumer_fixtures::shared_read();
     let main = &mut raw.functions[0];

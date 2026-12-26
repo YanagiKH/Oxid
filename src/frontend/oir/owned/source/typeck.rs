@@ -4186,23 +4186,30 @@ fn check_body(
                     };
                     statement_projections[block.0][index] = Some(projection);
                 }
-                if let ParameterTy::Reference {
-                    referent: BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_),
-                    ..
-                } = actual
-                {
-                    return Err(error(
-                        "E0300",
-                        "local references require a complete value",
-                        borrow_span,
-                    ));
-                }
-                if annotation.is_some_and(|expected| expected != actual) {
-                    return Err(error(
-                        "E0300",
-                        "reference annotation does not match its initializer",
-                        borrow_span,
-                    ));
+                if let Some(expected) = annotation {
+                    // A named view can narrow an array or buffer to a slice.
+                    // It cannot recover a container or change the requested permission.
+                    match (actual, expected) {
+                        (
+                            ParameterTy::Reference {
+                                referent: authority,
+                                kind: granted,
+                            },
+                            ParameterTy::Reference {
+                                referent: target,
+                                kind: requested,
+                            },
+                        ) if granted == requested && target.accepts(authority) => {
+                            actual = expected;
+                        }
+                        _ => {
+                            return Err(error(
+                                "E0300",
+                                "reference annotation does not match its initializer",
+                                borrow_span,
+                            ));
+                        }
+                    }
                 }
                 bindings[binding.0] = Some(actual);
                 #[cfg(test)]
