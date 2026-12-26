@@ -77,7 +77,7 @@ oxid test
 ### プロジェクト用ツール
 
 - **ひな形の作成：** `new` / `init` と HTTP・Discord プロジェクトの生成
-- **日常のチェック：** 構文チェック、構文検証ベースの `lint`、ソースの整形、[エディターでのリアルタイム診断と入れ子のフィールド補完](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics)、プロジェクト内のテストとサンプルの実行
+- **日常のチェック：** 構文チェック、構文検証ベースの `lint`、ソースの整形、[エディターでのリアルタイム診断、入れ子のフィールド補完、参照箇所の検索](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics)、プロジェクト内のテストとサンプルの実行
 - **マニフェストスクリプト：** 引用符付き引数に対応した再利用可能なコマンド。シェルを介さずプロセスを起動
 - **プロジェクトの確認：** `doctor`、API ドキュメント生成、起動・解析・パッケージ化・ランタイム操作のベンチマークレポート
 
@@ -86,7 +86,7 @@ oxid test
 - **ローカル I/O** でテキストファイルの読み書き、ディレクトリ一覧の取得、時刻や環境変数の確認ができます。ネイティブプロジェクトではバイナリストリーム、バックグラウンドでの読み込み、[ファイルの排他ロック](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)も使えます。
 - **外部プログラム：** プロセスの起動、終了コードや標準出力の取得、プロセスアダプターによる Python・Java・Go の呼び出し
 - **C/C++ とホストアダプター：** リンク済みの四つのネイティブ補助関数と、Oxid を起動する Python・Java・Go・C・C++ アダプターの生成
-- **ローカル HTTP と Discord ロジック：** [IPv4 サーバーに接続](docs/TYPED_PROJECTS.md#connect-to-an-ipv4-server)したり、[ローカル接続を受け付けたり](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)、HTTP ルートにタイムアウトを設定したりできます。Linux では [ドメイン名や IPv4 アドレスで TLS 証明書を検証](docs/TYPED_PROJECTS.md#verify-a-tls-server-on-linux)したり、[SQLite のクエリをバックグラウンドで実行](docs/TYPED_PROJECTS.md#run-a-query-in-the-background)したり、[HTTPS カウンター](apps/counter-service/README.md#use-https-on-linux)を試したりできます。Discord コマンドには別途ゲートウェイ接続が必要です。
+- **ローカル HTTP と Discord ロジック：** [IPv4 サーバーに接続](docs/TYPED_PROJECTS.md#connect-to-an-ipv4-server)したり、[ローカル接続を受け付けたり](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)、HTTP ルートにタイムアウトを設定したりできます。Linux では [バックグラウンドでの名前解決と TLS 証明書の検証を実行](docs/TYPED_PROJECTS.md#verify-a-tls-server-on-linux)したり、[SQLite のクエリをバックグラウンドで実行](docs/TYPED_PROJECTS.md#run-a-query-in-the-background)したり、[HTTPS カウンター](apps/counter-service/README.md#use-https-on-linux)を試したりできます。Discord コマンドには別途ゲートウェイ接続が必要です。
 
 [構文](docs/SYNTAX.md) · [ランタイム API](docs/API.md) · [パッケージ](docs/PACKAGES.md) · [プロジェクトツール](docs/COMMANDS.md) · [言語間連携](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
@@ -116,7 +116,7 @@ oxid test
 
 [ネイティブプロジェクト](docs/TYPED_PROJECTS.md)は `oxid new hello --edition typed-preview` で作成し、`hello` ディレクトリに移動します。
 `oxid check`、`oxid run`、`oxid test` でプロジェクトをチェック、実行、テストできます。
-`oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。`oxid build --session` なら、編集後に Enter キーを押すだけで再ビルドできます。
+`oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。`oxid build --session` なら、編集後に Enter キーを押すだけで再ビルドできます。ソースと依存関係が変わっていないプログラムには、検査済みのコードを再利用します。
 `oxid profile .oxid/bin/hello` で実行時間と最大メモリ使用量を確認できます。Linux では `oxid profile --functions` で[関数ごとの実行時間](docs/TYPED_PROJECTS.md#find-where-time-is-spent)も確認できます。ネイティブビルドには LLVM 19.1.7 とシステムの開発ツールが必要です。
 インストールや以前のバージョンに戻す手順は[オフラインガイド](docs/OFFLINE.md)をご覧ください。
 

@@ -77,7 +77,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 ### Project tools
 
 - **Starter projects:** `new` / `init`, plus HTTP and Discord scaffolds
-- **Everyday checks:** syntax checking, syntax-based `lint`, source formatting, [editor diagnostics and nested field completion](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics), and running project tests and examples
+- **Everyday checks:** syntax checking, syntax-based `lint`, source formatting, [editor diagnostics, nested field completion and reference searches](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics), and running project tests and examples
 - **Manifest scripts:** reusable commands with quoted arguments, launched without a command shell
 - **Project inspection:** `doctor`, generated API documentation, and benchmark reports for startup, parsing, packaging, and runtime operations
 
@@ -86,7 +86,7 @@ Start with a single script. Use a project when you need dependencies, tests or a
 - **Local I/O** supports text files, directory listings, clocks and environment variables. Native projects also support binary streams, background reads and [exclusive file locks](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers).
 - **External programs:** launch processes, collect exit codes or standard output, and call Python, Java, or Go through process adapters
 - **C/C++ and host adapters:** four linked native helpers plus generated Python, Java, Go, C, and C++ adapters that launch Oxid
-- **Local HTTP and Discord logic:** Connect to [IPv4 servers](docs/TYPED_PROJECTS.md#connect-to-an-ipv4-server), [accept local clients](docs/TYPED_PROJECTS.md#accept-local-tcp-connections) or set timeouts for HTTP routes. On Linux, [verify TLS certificates for DNS names and IPv4 addresses](docs/TYPED_PROJECTS.md#verify-a-tls-server-on-linux), [run SQLite queries in the background](docs/TYPED_PROJECTS.md#run-a-query-in-the-background) or try the [HTTPS counter](apps/counter-service/README.md#use-https-on-linux). Discord commands need a separate gateway connection.
+- **Local HTTP and Discord logic:** Connect to [IPv4 servers](docs/TYPED_PROJECTS.md#connect-to-an-ipv4-server), [accept local clients](docs/TYPED_PROJECTS.md#accept-local-tcp-connections) or set timeouts for HTTP routes. On Linux, [resolve hostnames in the background and verify TLS certificates](docs/TYPED_PROJECTS.md#verify-a-tls-server-on-linux), [run SQLite queries in the background](docs/TYPED_PROJECTS.md#run-a-query-in-the-background) or try the [HTTPS counter](apps/counter-service/README.md#use-https-on-linux). Discord commands need a separate gateway connection.
 
 [Syntax](docs/SYNTAX.md) · [Runtime API](docs/API.md) · [Packages](docs/PACKAGES.md) · [Project tools](docs/COMMANDS.md) · [Interop](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
@@ -116,7 +116,7 @@ Run only trusted programs and review dependencies. Generated C/C++ process adapt
 
 For a [native project](docs/TYPED_PROJECTS.md), run `oxid new hello --edition typed-preview` and enter the `hello` directory.
 Use `oxid check`, `oxid run` and `oxid test` to check, run and test the project.
-Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs. With `oxid build --session`, press Enter after each edit to rebuild.
+Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs. With `oxid build --session`, press Enter after each edit to rebuild. Oxid reuses checked code for programs whose source files and dependencies are unchanged.
 Use `oxid profile .oxid/bin/hello` to measure runtime and peak memory. On Linux, [measure time spent in each function](docs/TYPED_PROJECTS.md#find-where-time-is-spent) with `oxid profile --functions`.
 Native builds require LLVM 19.1.7 and system development tools.
 See the [offline guide](docs/OFFLINE.md) for installation and rollback.

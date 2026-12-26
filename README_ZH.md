@@ -77,7 +77,7 @@ oxid test
 ### 專案工具
 
 - **起始專案：** `new` / `init`，以及 HTTP、Discord 專案範本
-- **日常檢查：** 語法檢查、以語法檢查為基礎的 `lint`、原始碼格式化、[編輯器即時診斷與巢狀欄位補全](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics)，以及執行專案測試與範例
+- **日常檢查：** 語法檢查、以語法檢查為基礎的 `lint`、原始碼格式化、[編輯器即時診斷、巢狀欄位補全與尋找所有參考](docs/TYPED_PROJECTS.md#edit-with-live-diagnostics)，以及執行專案測試與範例
 - **Manifest 腳本：** 可重複使用的指令，支援引號參數，直接啟動程序而不經 shell
 - **專案檢視：** `doctor`、API 文件產生，以及啟動、解析、打包與執行環境操作的 benchmark 報告
 
@@ -86,7 +86,7 @@ oxid test
 - **本機 I/O** 可讀寫文字檔、列出目錄、查詢時間和環境變數。原生專案也能處理二進位串流、在背景讀檔及使用[檔案獨佔鎖](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)。
 - **外部程式：** 啟動程序、取得結束碼或標準輸出，透過程序轉接器呼叫 Python、Java 或 Go
 - **C/C++ 與主程式轉接器：** 四個已連結的原生輔助函式，以及能啟動 Oxid 的 Python、Java、Go、C、C++ 轉接程式產生器
-- **本機 HTTP 與 Discord 邏輯：** [連線至 IPv4 伺服器](docs/TYPED_PROJECTS.md#connect-to-an-ipv4-server)、[接受本機連線](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)，或為 HTTP 路由設定逾時。Linux 上可[依網域名稱或 IPv4 位址驗證 TLS 憑證](docs/TYPED_PROJECTS.md#verify-a-tls-server-on-linux)、[在背景查詢 SQLite](docs/TYPED_PROJECTS.md#run-a-query-in-the-background)，也能試用 [HTTPS 計數服務](apps/counter-service/README.md#use-https-on-linux)。Discord 指令需另接閘道。
+- **本機 HTTP 與 Discord 邏輯：** [連線至 IPv4 伺服器](docs/TYPED_PROJECTS.md#connect-to-an-ipv4-server)、[接受本機連線](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)，或為 HTTP 路由設定逾時。Linux 上可[在背景解析網域名稱並驗證 TLS 憑證](docs/TYPED_PROJECTS.md#verify-a-tls-server-on-linux)、[在背景查詢 SQLite](docs/TYPED_PROJECTS.md#run-a-query-in-the-background)，也能試用 [HTTPS 計數服務](apps/counter-service/README.md#use-https-on-linux)。Discord 指令需另接閘道。
 
 [語法](docs/SYNTAX.md) · [執行環境 API](docs/API.md) · [套件](docs/PACKAGES.md) · [專案工具](docs/COMMANDS.md) · [跨語言串接](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
@@ -116,7 +116,7 @@ oxid test
 
 建立[原生專案](docs/TYPED_PROJECTS.md)時，執行 `oxid new hello --edition typed-preview`，再進入 `hello` 目錄。
 依序執行 `oxid check`、`oxid run`、`oxid test` 來檢查、執行與測試專案。
-用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。使用 `oxid build --session`，修改程式後按 Enter 就能重新建置。
+用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。使用 `oxid build --session`，修改程式後按 Enter 就能重新建置。原始碼和相依套件都沒變的程式會沿用已檢查的程式碼。
 執行 `oxid profile .oxid/bin/hello` 可查看執行時間和記憶體用量峰值。在 Linux 上，也可用 `oxid profile --functions` [查看各函式的耗時](docs/TYPED_PROJECTS.md#find-where-time-is-spent)。建置原生程式需要 LLVM 19.1.7 和系統開發工具。
 離線安裝與回退方式請看[離線指南](docs/OFFLINE.md)。
 
