@@ -8,6 +8,8 @@ use alloc::bytes::try_extend;
 use alloc::bytes::try_reserve;
 use crate::text::Text;
 use crate::text::Validation;
+use crate::text::PrefixValidation;
+use crate::text::validate_prefix;
 use crate::text::FromBytes;
 use crate::text::AppendStatus;
 use crate::text::validate;
@@ -183,6 +185,38 @@ fn check_invalid_offsets() -> i32 {
     let truncated_four = [byte(65), byte(240), byte(159), byte(152)];
     if !invalid_at(&invalid_input, 1) || !invalid_at(&after_multibyte, 2) || !invalid_at(&bad_third, 0) || !invalid_at(&bad_fourth, 0) || !invalid_at(&truncated_two, 1) || !invalid_at(&truncated_three, 1) || !invalid_at(&truncated_four, 1) {
         return -4;
+    }
+    return 0;
+}
+
+fn check_ascii_runs() -> i32 {
+    let mut data = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    for size in 0..37 {
+        if !is_valid(&data[0..size]) { return -101; }
+    }
+    for index in 0..33 {
+        data[index] = 255u8;
+        if !invalid_at(&data, index) { return -102; }
+        data[index] = 240u8;
+        data[index + 1] = 159u8;
+        data[index + 2] = 166u8;
+        data[index + 3] = 128u8;
+        if !is_valid(&data) { return -103; }
+        for width in 1..4 {
+            let checked = validate_prefix(&data[0..index + width]);
+            match checked {
+                PrefixValidation::Complete => { return -104; },
+                PrefixValidation::Incomplete(offset) => {
+                    if offset != index { return -105; }
+                },
+                PrefixValidation::Invalid(offset) => { return -106; },
+            }
+        }
+        data[index + 3] = 65u8;
+        if !invalid_at(&data, index) { return -107; }
+        data[index] = 65u8;
+        data[index + 1] = 65u8;
+        data[index + 2] = 65u8;
     }
     return 0;
 }
@@ -722,6 +756,8 @@ fn check_text_memory_refusal() -> i32 {
 }
 
 fn main() -> i32 {
+    let ascii_result = check_ascii_runs();
+    if ascii_result != 0 { return ascii_result; }
     let empty_result = check_empty();
     if empty_result != 0 { return empty_result; }
     let edges_result = check_valid_edges();
