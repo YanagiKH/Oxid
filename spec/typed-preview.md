@@ -900,7 +900,7 @@ other-platform or exact-head hosted CI claims do not transfer automatically.
 Explicit typed-preview `check`, `run` and native `compile --backend llvm` also
 accept shared `&[T]` and exclusive `&mut [T]` function parameters for all supported
 scalar element types. A generic element parameter requires `T: Copy`. Views can
-borrow fixed arrays of length0..1024, existing scalar slices and `Vec<T>`; byte
+borrow fixed arrays of length 0..1024, existing scalar slices and `Vec<T>`; byte
 slices can also borrow `ByteBuf`. A call may borrow the complete initialized
 contents or a `start..end` range. This lets one helper process different lengths
 without allocating or owning a collection:
@@ -920,8 +920,8 @@ fn sum(p: &[i32]) -> i32 {
 `sum(&a)` accepts an available `[i32; N]` owner at any supported length, including
 an explicitly initialized `[i32; 0]`. An exclusive helper takes `&mut a` and may
 assign `p[i]`. A named slice parameter supports only scalar indexing, exclusive
-indexed writes and `p.len()` returning i32. No owned `[T]`, slice literal, local,
-field, element, result, equality or display operation is added.
+indexed writes and `p.len()` returning i32. Slices cannot be owned, stored in fields or returned. For a reference that
+remains available between statements, see [local slice bindings](#local-slice-bindings).
 
 Passing a reference parameter onward requires explicit `&*p` or `&mut *p`.
 An exclusive parameter can supply a shared view with `&*p`; direct `&mut a`
@@ -1732,6 +1732,23 @@ algorithm or resource limit is added. Out-of-loop transfers give E0204/resolve;
 malformed/value/labeled transfer statements give E0100/parse. See
 [RFC 0013](../rfcs/0013-loop-control.md).
 
+### Local slice bindings
+
+A local reference can borrow all initialized elements of a fixed array or
+a vector with a matching element type. A `ByteBuf` permits a `u8` view.
+A slice of records requires a vector of the same nominal `Copy` record.
+An annotation such as `let values: &mut [i32] = &mut data;` selects the
+slice view. Without an annotation the binding retains the original reference
+type. A slice parameter or local slice can be reborrowed with `&*values` or
+`&mut *values`. A reborrow preserves the parent view's length and offset,
+including when the caller supplied a subrange. A local slice cannot restore
+the owner's type, resize its storage or acquire greater permissions.
+
+The borrow lasts through the declaring block. Disjoint fields remain
+independent. Returning, breaking and continuing release local references
+before their owners, in reverse order. Explicit `start..end` ranges remain
+call arguments. See [an example](../docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements).
+
 ### Nominal owned structs and call-only borrowing
 
 Whole aggregates additionally support [local reference bindings](../rfcs/0068-local-reference-bindings.md).
@@ -1740,10 +1757,11 @@ declaring block ends. Explicit reborrows use `&*view` or `&mut *view`.
 Use `let view = &mut value.field;` to borrow a struct, fixed array, `ByteBuf`,
 `File`, or a vector of scalars or `Copy` records. Disjoint fields can be
 borrowed independently within the block.
-An optional reference annotation must match the initializer exactly. Early
+An annotation must match the borrow mode and either preserve the source type
+or select a compatible [slice view](#local-slice-bindings). Early
 returns and loop exits release references in reverse declaration order before
 ending owner storage. This does not add reference returns, references stored
-inside values, local slice borrows or lifetimes shortened to the last use.
+inside values or lifetimes shortened to the last use.
 
 The owned contract is [RFC 0014](../rfcs/0014-owned-structs-call-borrows.md).
 Type names have a separate namespace from functions/locals; fields belong to
