@@ -705,6 +705,15 @@ fn https_dependencies_bind_the_exact_origin_version_and_artifact() {
         );
         let dependency = Dependency::parse(&descriptor).unwrap();
         assert_eq!(dependency.encode(), raw.replace(base, origin));
+        let ranged = Dependency::parse(&descriptor.replace("1.0.0", "^1.0.0")).unwrap();
+        assert_eq!(
+            ranged.encode(),
+            raw.replace(base, origin).replace("1.0.0", "^1.0.0")
+        );
+        assert!(ranged.verify_hash(&"0".repeat(64)).is_err());
+        assert!(
+            Dependency::parse(&descriptor.replace("1.0.0", "^1.0.0").replace(&hash, "")).is_err()
+        );
         assert_eq!(normalized_uri(origin).unwrap(), origin);
         assert_eq!(budget.normalized_uri(origin).unwrap(), origin);
         dependency.verify_hash(&hash).unwrap();
@@ -744,7 +753,9 @@ fn https_dependencies_bind_the_exact_origin_version_and_artifact() {
     for invalid in [
         raw.replace(base, "file:///tmp/test"),
         raw.replace(base, "self"),
-        raw.replace("1.0.0", "^1.0.0"),
+        raw.replace("1.0.0", "^^1.0.0"),
+        raw.replace("1.0.0", "^1.0"),
+        raw.replace("1.0.0", "^01.0.0"),
         raw.replace(&hash, &hash.to_uppercase()),
         raw.replace(&hash, &hash[1..]),
         raw.replace(&hash, ""),
