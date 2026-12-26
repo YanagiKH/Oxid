@@ -708,20 +708,32 @@ fn axis_sum_backward(arena: &mut [f64], gradient_start: i32, output: i32, rows: 
 fn matrix_backward(arena: &mut [f64], a: i32, b: i32, da: i32, db: i32, output_gradient: i32, rows: i32, inner: i32, columns: i32, bias_gradient: i32, output: i32, rectify: bool) -> () {
     if columns == 0 { return; }
     for row in 0..rows {
+        let input_row = row * inner;
+        let output_row = row * columns;
         for column in 0..columns {
-            let position = row * columns + column;
+            let position = output_row + column;
             let mut upstream = arena[output_gradient + position];
             if rectify {
-                // The output preserves both the positive branch and NaNs.
                 let number = arena[output + position];
                 upstream = upstream * relu_derivative(number);
             }
-            if bias_gradient >= 0 { accumulate(&mut *arena, bias_gradient + column, upstream); }
+            if bias_gradient >= 0 {
+                let bias_slot = bias_gradient + column;
+                let previous_bias = arena[bias_slot];
+                arena[bias_slot] = previous_bias + upstream;
+            }
             for index in 0..inner {
-                let first = arena[a + row * inner + index];
-                let second = arena[b + index * columns + column];
-                accumulate(&mut *arena, da + row * inner + index, upstream * second);
-                accumulate(&mut *arena, db + index * columns + column, first * upstream);
+                let input_index = input_row + index;
+                let weight_index = index * columns + column;
+                let first = arena[a + input_index];
+                let second = arena[b + weight_index];
+                let dx = da + input_index;
+                let dw = db + weight_index;
+                let previous_x = arena[dx];
+                arena[dx] = previous_x + upstream * second;
+                // When both operands are the same variable the slots can coincide.
+                let previous_w = arena[dw];
+                arena[dw] = previous_w + first * upstream;
             }
         }
     }
@@ -735,8 +747,10 @@ fn mse_backward(arena: &mut [f64], a: i32, b: i32, da: i32, db: i32, output_grad
         let first = arena[a + element];
         let second = arena[b + element];
         let delta = scale * (first - second);
-        accumulate(&mut *arena, da + element, delta);
-        accumulate(&mut *arena, db + element, -delta);
+        let previous_a = arena[da + element];
+        arena[da + element] = previous_a + delta;
+        let previous_b = arena[db + element];
+        arena[db + element] = previous_b + -delta;
     }
     return;
 }

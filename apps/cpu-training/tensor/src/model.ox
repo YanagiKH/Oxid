@@ -301,6 +301,153 @@ pub fn loss(model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<f6
     }
 }
 
+// Accumulate a row at a time in the same order as the two linear layers
+// and the MSE node. Only the current row's activations and adjoints are live.
+fn batch_mse(inputs: &[f64], targets: &[f64], first: &[f64], offsets: &[f64],
+                   second: &[f64], bias: &[f64], storage: &mut [f64],
+                   rows: i32, features: i32, hidden: i32, outputs: i32, training: bool) -> f64 {
+    let first_bias = features * hidden;
+    let second_weights = first_bias + hidden;
+    let second_bias = second_weights + hidden * outputs;
+    let mut activations = 0;
+    if training { activations = second_bias + outputs; }
+    let adjoints = activations + hidden;
+    let count = rows * outputs;
+    let scale = 2.0 / count.to_f64();
+    let mut squared = 0.0;
+    for row in 0..rows {
+        let x = row * features;
+        for unit in 0..hidden {
+            let mut projection = 0.0;
+            for column in 0..features {
+                projection = projection + inputs[x + column] * first[column * hidden + unit];
+            }
+            let mut value = projection + offsets[unit];
+            if value < 0.0 { value = 0.0; }
+            storage[activations + unit] = value;
+            if training { storage[adjoints + unit] = 0.0; }
+        }
+        for output in 0..outputs {
+            let mut total = 0.0;
+            for unit in 0..hidden {
+                total = total + storage[activations + unit] * second[unit * outputs + output];
+            }
+            let residual = total + bias[output] - targets[row * outputs + output];
+            squared = squared + residual * residual;
+            if !training { continue; }
+            let delta = scale * residual;
+            let previous_bias = storage[second_bias + output];
+            storage[second_bias + output] = previous_bias + delta;
+            for unit in 0..hidden {
+                let weight = unit * outputs + output;
+                let previous = storage[second_weights + weight];
+                let value = storage[activations + unit];
+                storage[second_weights + weight] = previous + value * delta;
+                let upstream = storage[adjoints + unit];
+                storage[adjoints + unit] = upstream + delta * second[weight];
+            }
+        }
+        if !training { continue; }
+        for unit in 0..hidden {
+            let mut derivative = 0.0;
+            if storage[activations + unit] > 0.0 { derivative = 1.0; }
+            let delta = storage[adjoints + unit] * derivative;
+            let previous_bias = storage[first_bias + unit];
+            storage[first_bias + unit] = previous_bias + delta;
+            for column in 0..features {
+                let slot = column * hidden + unit;
+                let previous = storage[slot];
+                storage[slot] = previous + inputs[x + column] * delta;
+            }
+        }
+    }
+    return squared / count.to_f64();
+}
+
+fn prepare_step(values: &[f64], storage: &mut [f64], start: i32, rate: f64) -> bool {
+    for index in 0..values.len() {
+        let derivative = storage[start + index];
+        let candidate = values[index] - rate * derivative;
+        if !finite(candidate) { return false; }
+        storage[start + index] = candidate;
+    }
+    return true;
+}
+
+fn batch_size_check(model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<i32> {
+    let total_parameters = parameter_elements(&*model);
+    if total_parameters < 0 || !crate::valid(&*input) || !crate::valid(&*expected) {
+        return TensorResult::<i32>::Err(Error::InvalidStorage);
+    }
+    let outputs = model.weights2.columns;
+    if input.columns != model.weights1.rows || input.rows != expected.rows || expected.columns != outputs {
+        return TensorResult::<i32>::Err(Error::ShapeMismatch);
+    }
+    if input.rows == 0 { return TensorResult::<i32>::Err(Error::EmptyReduction); }
+    return TensorResult::Ok(total_parameters);
+}
+
+/// Measure mean squared error without keeping a batch of hidden activations.
+pub fn streaming_loss(model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<f64> {
+    let checked = batch_size_check(&*model, &*input, &*expected);
+    match checked {
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+        TensorResult::Ok(count) => {},
+    }
+    let hidden = model.weights1.columns;
+    let allocated = crate::filled(1, hidden, 0.0);
+    match allocated {
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+        TensorResult::Ok(buffer) => {
+            let mut storage = buffer;
+            let loss_value = batch_mse(&*input.data, &*expected.data, &*model.weights1.data,
+                &*model.bias1.data, &*model.weights2.data, &*model.bias2.data, &mut storage.data,
+                input.rows, input.columns, hidden, expected.columns, false);
+            if !finite(loss_value) { return TensorResult::<f64>::Err(Error::NonFinite); }
+            return TensorResult::Ok(loss_value);
+        },
+    }
+}
+
+/// Train one batch of a two-layer ReLU model with a row of temporary activations.
+pub fn train_streaming_step(model: &mut Model, input: &Tensor, expected: &Tensor, rate: f64) -> TensorResult<f64> {
+    if model.updates == 18446744073709551615u64 { return TensorResult::<f64>::Err(Error::StepOverflow); }
+    if !finite(rate) || rate < 0.0 { return TensorResult::<f64>::Err(Error::InvalidRate); }
+    let checked = batch_size_check(&*model, &*input, &*expected);
+    let mut total_parameters = 0;
+    match checked {
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+        TensorResult::Ok(count) => { total_parameters = count; },
+    }
+    let hidden = model.weights1.columns;
+    let outputs = model.weights2.columns;
+    if hidden > (268435455 - total_parameters) / 2 { return TensorResult::<f64>::Err(Error::SizeOverflow); }
+    let allocated = crate::filled(1, total_parameters + 2 * hidden, 0.0);
+    match allocated {
+        TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
+        TensorResult::Ok(buffer) => {
+            let mut storage = buffer;
+            let loss_value = batch_mse(&*input.data, &*expected.data, &*model.weights1.data,
+                &*model.bias1.data, &*model.weights2.data, &*model.bias2.data, &mut storage.data,
+                input.rows, input.columns, hidden, outputs, true);
+            let first_bias = input.columns * hidden;
+            let second_weights = first_bias + hidden;
+            let second_bias = second_weights + hidden * outputs;
+            if !finite(loss_value)
+                || !prepare_step(&*model.weights1.data, &mut storage.data, 0, rate)
+                || !prepare_step(&*model.bias1.data, &mut storage.data, first_bias, rate)
+                || !prepare_step(&*model.weights2.data, &mut storage.data, second_weights, rate)
+                || !prepare_step(&*model.bias2.data, &mut storage.data, second_bias, rate) {
+                return TensorResult::<f64>::Err(Error::NonFinite);
+            }
+            // No model fields change until all four candidate tensors are finite.
+            commit_parameters(&mut *model, &storage);
+            model.updates = model.updates + 1u64;
+            return TensorResult::Ok(loss_value);
+        },
+    }
+}
+
 pub fn train_step(model: &mut Model, input: &Tensor, expected: &Tensor, rate: f64) -> TensorResult<f64>{
     if model.updates == 18446744073709551615u64 { return TensorResult::<f64>:: Err(Error::StepOverflow); }
     if !finite(rate) || rate < 0.0 { return TensorResult::<f64>:: Err(Error::InvalidRate); }

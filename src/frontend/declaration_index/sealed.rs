@@ -9,20 +9,23 @@ use super::*;
 #[derive(Debug)]
 #[repr(C, align(8))]
 pub(super) struct BuiltinAdmission<'s> {
-    anchors: [u32; 9],
-    // With a 32 MiB retained index and 20-byte import rows, even the
-    // largest admitted table has fewer than 2^24 - 1 import ordinals.
-    vector_import: [u8; 3],
-    process: u8,
+    anchors: [u32; 10],
     experimental: super::super::builtin_catalog::experimental::Inventory,
     source: std::marker::PhantomData<&'s Span>,
 }
 impl<'s> BuiltinAdmission<'s> {
+    // The last anchor shares its high byte with the eight process flags.
+    // The retained index cannot fit 2^24 import rows. The low 24 bits
+    // hold the first vector import, or all ones when no vector was seen.
+    const VECTOR: usize = 9;
+    const VECTOR_MASK: u32 = 0x00ff_ffff;
+    const PROCESS_SHIFT: u32 = 24;
+
     fn none() -> Self {
+        let mut anchors = [NONE; 10];
+        anchors[Self::VECTOR] = Self::VECTOR_MASK;
         Self {
-            anchors: [NONE; 9],
-            vector_import: [0xff; 3],
-            process: 0,
+            anchors,
             experimental: Default::default(),
             source: std::marker::PhantomData,
         }
@@ -43,11 +46,11 @@ impl<'s> BuiltinAdmission<'s> {
         };
         legacy
             .with_experimental(self.experimental)
-            .with_process_bits(self.process)
+            .with_process_bits((self.anchors[Self::VECTOR] >> Self::PROCESS_SHIFT) as u8)
     }
     fn admit(&mut self, item: BuiltinItem, import: u32) {
         if let BuiltinItem::Process(item) = item {
-            self.process |= 1 << item as u8;
+            self.anchors[Self::VECTOR] |= 1 << (Self::PROCESS_SHIFT + item as u32);
             return;
         }
         let slot = match item {
@@ -87,9 +90,10 @@ impl<'s> BuiltinAdmission<'s> {
                 {
                     self.anchors[4] = import;
                 }
-                if self.vector_import == [0xff; 3] {
-                    self.vector_import
-                        .copy_from_slice(&import.to_le_bytes()[..3]);
+                let anchor = &mut self.anchors[Self::VECTOR];
+                if *anchor & Self::VECTOR_MASK == Self::VECTOR_MASK {
+                    debug_assert!(import < Self::VECTOR_MASK);
+                    *anchor = (*anchor & !Self::VECTOR_MASK) | import;
                 }
                 return;
             }
@@ -118,14 +122,51 @@ impl<'s> BuiltinAdmission<'s> {
             .flatten()
     }
     fn vector_anchor(&self, item: vector::Item) -> Option<u32> {
-        let [a, b, c] = self.vector_import;
-        (self.experimental.contains_vector(item) && self.vector_import != [0xff; 3])
-            .then_some(u32::from_le_bytes([a, b, c, 0]))
+        let import = self.anchors[Self::VECTOR] & Self::VECTOR_MASK;
+        (self.experimental.contains_vector(item) && import != Self::VECTOR_MASK).then_some(import)
     }
     fn anchor(&self, slot: usize) -> Option<u32> {
         (self.anchors[slot] != NONE).then_some(self.anchors[slot])
     }
 }
+#[cfg(test)]
+#[test]
+fn vector_ordinal_and_process_flags_preserve_each_other_in_both_orders() {
+    let upper = IndexLimits::default().retained / std::mem::size_of::<ImportRow>() as u64;
+    assert!(upper < u64::from(BuiltinAdmission::VECTOR_MASK));
+    assert_eq!(termination::Function::ALL.len(), 8);
+    for ordinal in [0, 255, 256, 65535, 65536, upper as u32 - 1] {
+        for bits in 0u8..=u8::MAX {
+            for vector_first in [true, false] {
+                let mut admission = BuiltinAdmission::none();
+                if vector_first {
+                    admission.admit(BuiltinItem::Vector(vector::Item::Vec), ordinal);
+                }
+                for function in termination::Function::ALL {
+                    if bits & (1 << function as u8) != 0 {
+                        admission.admit(BuiltinItem::Process(function), 0);
+                    }
+                }
+                if !vector_first {
+                    assert_eq!(admission.vector_anchor(vector::Item::Vec), None);
+                    admission.admit(BuiltinItem::Vector(vector::Item::Vec), ordinal);
+                }
+                admission.admit(BuiltinItem::Vector(vector::Item::Len), ordinal + 1);
+                assert_eq!(admission.vector_anchor(vector::Item::Vec), Some(ordinal));
+                assert_eq!(admission.vector_anchor(vector::Item::Len), Some(ordinal));
+                assert_eq!(admission.vector_anchor(vector::Item::New), None);
+                let process = admission.set().process();
+                for function in termination::Function::ALL {
+                    assert_eq!(
+                        process.contains(function),
+                        bits & (1 << function as u8) != 0
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum CandidateOrigin {
     Current,

@@ -102,6 +102,8 @@ fn reject_overflow(model: &mut Model, input: &Tensor, target: &Tensor, before: &
             }
         },
     }
+    let streamed = crate::tensor::model::train_streaming_step(&mut *model, &*input, &*target, 1e308);
+    match streamed { TensorResult::Ok(number) => { return 29; }, TensorResult::Err(error) => {} }
     if crate::tensor::model::update_count(&*model) != 0u64 { return 20; }
     let after = crate::tensor::model::checkpoint::encode(&*model);
     match after {
@@ -150,11 +152,108 @@ fn transactional_sgd() -> i32 {
     }
 }
 
+fn same_model(baseline: &Model, streamed: &Model) -> bool {
+    let saved = crate::tensor::model::checkpoint::encode(&*baseline);
+    let current = crate::tensor::model::checkpoint::encode(&*streamed);
+    match saved {
+        TensorResult::Ok(first) => {
+            match current {
+                TensorResult::Ok(second) => { return same(&first, &second); },
+                TensorResult::Err(error) => { return false; },
+            }
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
+fn compare_steps(baseline: &mut Model, streamed: &mut Model, inputs: &Tensor, targets: &Tensor) -> bool {
+    for iteration in 0..4 {
+        let mut rate = 0.04;
+        if iteration == 0 { rate = 0.0; }
+        let evaluation = crate::tensor::model::streaming_loss(&*streamed, &*inputs, &*targets);
+        let reference = crate::tensor::model::train_step(&mut *baseline, &*inputs, &*targets, rate);
+        let actual = crate::tensor::model::train_streaming_step(&mut *streamed, &*inputs, &*targets, rate);
+        match reference {
+            TensorResult::Ok(loss) => {
+                match actual {
+                    TensorResult::Ok(measured) => {
+                        match evaluation {
+                            TensorResult::Ok(value) => { if value.to_bits() != loss.to_bits() { return false; } },
+                            TensorResult::Err(error) => { return false; },
+                        }
+                        if measured.to_bits() != loss.to_bits() || !same_model(&*baseline, &*streamed) { return false; }
+                    },
+                    TensorResult::Err(error) => { return false; },
+                }
+            },
+            TensorResult::Err(error) => { return false; },
+        }
+    }
+    let invalid = crate::tensor::model::train_streaming_step(&mut *streamed, &*inputs, &*targets, -0.1);
+    match invalid {
+        TensorResult::Ok(value) => { return false; },
+        TensorResult::Err(error) => { return same_model(&*baseline, &*streamed); },
+    }
+}
+
+fn varied_inputs(rows: i32, columns: i32) -> TensorResult<Tensor> {
+    let created = crate::tensor::filled(rows, columns, 0.0);
+    match created {
+        TensorResult::Ok(value) => {
+            let mut data = value;
+            for row in 0..rows {
+                for column in 0..columns {
+                    let sample = (row * 7 + column * 11) % 13 - 6;
+                    let stored = crate::tensor::set(&mut data, row, column, sample.to_f64() / 5.0);
+                    match stored {
+                        TensorResult::Ok(done) => {},
+                        TensorResult::Err(problem) => { return TensorResult::<Tensor>::Err(problem); },
+                    }
+                }
+            }
+            return TensorResult::Ok(data);
+        },
+        TensorResult::Err(problem) => { return TensorResult::<Tensor>::Err(problem); },
+    }
+}
+
+fn streaming_sgd(rows: i32, features: i32, hidden: i32, outputs: i32, seed: u32) -> bool {
+    let baseline = crate::tensor::model::initialize(features, hidden, outputs, seed);
+    let streamed = crate::tensor::model::initialize(features, hidden, outputs, seed);
+    let input = varied_inputs(rows, features);
+    let target = varied_inputs(rows, outputs);
+    match baseline {
+        TensorResult::Ok(first) => {
+            let mut original = first;
+            match streamed {
+                TensorResult::Ok(second) => {
+                    let mut current = second;
+                    match input {
+                        TensorResult::Ok(x) => {
+                            match target {
+                                TensorResult::Ok(y) => { return compare_steps(&mut original, &mut current, &x, &y); },
+                                TensorResult::Err(error) => { return false; },
+                            }
+                        },
+                        TensorResult::Err(error) => { return false; },
+                    }
+                },
+                TensorResult::Err(error) => { return false; },
+            }
+        },
+        TensorResult::Err(error) => { return false; },
+    }
+}
+
 fn main() -> i32 {
     let made = crate::tensor::model::initialize(2, 8, 1, 42u32);
     match made {
         TensorResult::Ok(model) => { let tested = parameters(&model); if tested != 0 { return tested; } },
         TensorResult::Err(error) => { return 17; },
     }
+    if !streaming_sgd(1, 1, 1, 1, 0u32) { return 30; }
+    if !streaming_sgd(7, 2, 8, 1, 42u32) { return 31; }
+    if !streaming_sgd(11, 5, 3, 4, 4097u32) { return 32; }
+    if !streaming_sgd(3, 4, 9, 2, 123456u32) { return 33; }
     return transactional_sgd();
 }
