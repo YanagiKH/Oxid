@@ -165,6 +165,15 @@ def checkpoint_cases(check, label, command, directory, native):
         return tuple((directory/f'{prefix}.{slot}').read_bytes() for slot in ('a', 'b'))
 
     expected = slots('whole')
+    even = directory/'even.oxds'
+    odd = directory/'odd.oxds'
+    even.write_bytes(oracle.encode(oracle.SHUFFLE_ROWS[::2]))
+    odd.write_bytes(oracle.encode(oracle.SHUFFLE_ROWS[1::2]))
+    striped = check.command(label+'-interleave', [
+        *command, even, '3', str(batch_size), *flags, '--interleave', odd, '--checkpoint', directory/'striped',
+    ], directory, native=native)
+    require(striped.stdout == whole.stdout and slots('striped') == expected,
+            label+': interleaving changed the model, row order or checksum')
     parallel = check.command(label+'-prefetch', [
         *command, source, '3', str(batch_size), *flags, '--prefetch', '--target-loss', '0',
         '--checkpoint', directory/'prefetched',
@@ -342,6 +351,87 @@ def prefetched_rows(check, label, binary, directory):
     check.command(label+'-pipe', [binary, fifo, '1', '4', '--prefetch'], directory,
                   1, native=True, timeout=10)
     fifo.unlink()
+
+
+def interleaved(check, label, binary, directory):
+    directory.mkdir(parents=True)
+    rows = oracle.SHUFFLE_ROWS
+    path = directory / 'all.oxds'
+    first, second = directory / 'even.oxds', directory / 'odd.oxds'
+
+    def write(data):
+        path.write_bytes(oracle.encode(data))
+        first.write_bytes(oracle.encode(data[::2]))
+        second.write_bytes(oracle.encode(data[1::2]))
+
+    def slots(prefix):
+        return tuple((directory / f'{prefix}.{slot}').read_bytes() for slot in ('a', 'b'))
+
+    def run(name, args, status=0):
+        return check.command(label+'-'+name, [binary, *args], directory, status, native=True, timeout=60).stdout
+
+    write(rows)
+    flags = ['3', '1', '--shuffle', '42']
+    pair = ['--interleave', second]
+    whole = run('whole', [path, '3', *flags, '--checkpoint', 'whole'])
+    striped = run('striped', [first, '3', *flags, *pair, '--checkpoint', 'striped'])
+    oracle.check_summary(striped, rows[1:], 3, 3, 42)
+    require(whole == striped and slots('whole') == slots('striped'),
+            label + ': changed model, checksum, shuffle sequence or optimizer progress')
+    run('single-first', [path, '1', *flags, '--checkpoint', 'single'])
+    run('pair-resume', [first, '2', *flags, *pair, '--resume', 'single'])
+    run('pair-first', [first, '1', *flags, *pair, '--checkpoint', 'pair'])
+    run('single-resume', [path, '2', *flags, '--resume', 'pair'])
+    require(slots('single') == slots('pair') == slots('whole'), label + ': mixed resume differs')
+    evaluation = ['--evaluate', 'whole']
+    require(run('evaluate', [*evaluation, path, '5', '2']) ==
+            run('evaluate-shards', [*evaluation, first, '5', '2', *pair]),
+            label + ': evaluation results changed')
+    saved = slots('whole')
+    swapped = oracle.SHUFFLE_ROWS[1::2].copy()
+    swapped[5], swapped[6] = swapped[6], swapped[5]
+    second.write_bytes(oracle.encode(swapped))
+    run('changed-shard', [first, '1', *flags, *pair, '--resume', 'whole'], 1)
+    require(slots('whole') == saved, label + ': changed shard replaced a checkpoint')
+
+    # The last selected row can be in either shard, including after a
+    # 16 KiB block boundary and when the other reader is already at EOF.
+    for count in (4095, 4096):
+        data = (rows * 80)[:count]
+        write(data)
+        for start in (4080, 4081, count-1):
+            suffix = f'{count}-{start}'
+            single = run('seek-'+suffix, [path, '1', '7', str(start)])
+            both = run('skip-'+suffix, [first, '1', '7', str(start), *pair])
+            require(single == both, label + ': interleaved suffix changed')
+            oracle.check_summary(both, data[start:], 1, 7)
+
+    write(rows)
+    even, odd = first.read_bytes(), second.read_bytes()
+    bad_value = bytearray(odd)
+    struct.pack_into('<d', bad_value, 24, float('nan'))
+    for name, left, right in [
+            ('short-even', even[:-1], odd), ('short-odd', even, odd[:-1]),
+            ('trailing-even', even+b'x', odd), ('trailing-odd', even, odd+b'x'),
+            ('mismatched-columns', even, oracle.grid(len(rows)//2, 1, 2)),
+            ('mismatched-rows', even, oracle.encode(rows[1:-4:2])),
+            ('wrong-order', odd, even), ('nonfinite-odd', even, bad_value)]:
+        first.write_bytes(left)
+        second.write_bytes(right)
+        message = run(name, [first, '1', '3', *pair], 1)
+        require(b'Training failed.' in message and b'Final MSE:' not in message, label + ': ' + name)
+    write(rows)
+    run('past-end', [first, '1', '3', str(len(rows)), *pair], 1)
+    second.unlink()
+    run('missing', [first, '1', '3', *pair], 1)
+    os.mkfifo(second)
+    run('pipe', [first, '1', '3', *pair], 1)
+    second.unlink()
+    check.report['cases'].append({
+        'name': label, 'rows': len(rows), 'start': 1, 'batch': 3, 'epochs': 3,
+        'equal_checkpoints': True, 'mixed_resume': True, 'equal_evaluation': True,
+        'checkpoint_sha256': [hashlib.sha256(body).hexdigest() for body in saved],
+    })
 
 
 def create_package(check, label, compiler, project):
@@ -544,17 +634,21 @@ def verify(args):
                 require(repeated == shuffled[5, 2, 2, 42], 'identical seeds changed shuffled training')
                 checkpoint_cases(check, label+'-checkpoint', [binary], directory/'checkpoint-test', True)
                 interrupted_checkpoint(check, label+'-interrupt', [binary], directory/'interrupt-test', True)
+                interleaved(check, label+'-interleaved', binary, directory/'interleaved')
                 prefetched_rows(check, label+'-prefetch', binary, directory/'prefetch')
                 interrupted_checkpoint(check, label+'-prefetch-interrupt', [binary],
                                        directory/'prefetch-interrupt', True, prefetch=True)
                 for number, arguments in enumerate([[], ['--help'], ['-h']]):
                     result = check.command(f'{label}-help-{number}', [binary, *arguments], directory, native=True)
                     require(b'streaming-training <dataset> <epochs> <batch-size>' in result.stdout
-                            and b'--prefetch' in result.stdout, 'missing usage')
+                            and b'--prefetch' in result.stdout and b'--interleave' in result.stdout, 'missing usage')
                 for number, arguments in enumerate([['input.oxds'], ['input.oxds', '0', '4'],
                         ['input.oxds', '1000001', '4'], ['input.oxds', '1', '0'],
                         ['input.oxds', '1', '2147483648'], ['input.oxds', '-1', '4'],
                         ['input.oxds', '1', 'x'], ['input.oxds', '1', '4', 'extra'],
+                        ['input.oxds', '1', '4', '--interleave'],
+                        ['input.oxds', '1', '4', '--interleave', ''],
+                        ['input.oxds', '1', '4', '--prefetch', '--interleave', 'other.oxds'],
                         ['input.oxds', '1', '4', '--prefetch', '--prefetch'],
                         ['input.oxds', '1', '4', '--prefetch', '--shuffle', '42'],
                         ['input.oxds', '1', '4', '--shuffle'],

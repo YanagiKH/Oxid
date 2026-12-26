@@ -82,7 +82,7 @@
         "Migration tooling explicitly reports unsupported features, and Python native extensions support standard packaging."
       ],
       "remaining": [
-        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks, caller-owned batches and owned batch results with paired allocator callbacks. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts i32 and bool functions with mutable locals, loops and direct calls within one source file. Ownership of arbitrary Oxid resources, callbacks from Oxid source, broader ABI support and migration of dependent Rust code remain incomplete."
+        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks, caller-owned batches and owned batch results with paired allocator callbacks. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts i32 and bool functions with mutable locals, loops and direct calls across private modules in multiple files. Ownership of arbitrary Oxid resources, callbacks from Oxid source, broader ABI support and migration of dependent Rust code remain incomplete."
       ]
     },
     {
@@ -107,7 +107,7 @@
         "Fixed workload comparisons preserve equivalent outputs and safety semantics, with raw measurements, environment, uncertainty and upgrade/recovery results."
       ],
       "remaining": [
-        "Native f64 training includes an MLP and a recurrent model with shared weights. Read-only f64 views support arbitrary rank, signed strides, broadcasting, slicing, sums and rank-two matrix products without copying input values. The computation graph gathers views into matrices, accumulates gradients for repeated coordinates and accepts user-supplied Jacobians and elementwise derivatives. Inference graphs omit backward edges and gradient buffers. The streaming trainer can read ahead on one background thread. Multi-worker loading and full performance acceptance remain incomplete.",
+        "Native f64 training includes an MLP and a recurrent model with shared weights. Read-only f64 views support arbitrary rank, signed strides, broadcasting, slicing, sums and rank-two matrix products without copying input values. The computation graph gathers views into matrices, accumulates gradients for repeated coordinates and accepts user-supplied Jacobians and elementwise derivatives. Inference graphs omit backward edges and gradient buffers. The streaming trainer reads one file in the background or interleaves two shards with independent workers. Comparative performance and wider workload acceptance remain incomplete.",
         "The six complete applications and comparative performance acceptance corpus remain incomplete."
       ]
     },

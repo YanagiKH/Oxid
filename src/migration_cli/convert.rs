@@ -1,4 +1,5 @@
-//! Translate only closed scalar functions. Unsupported syntax rejects the entire file.
+//! Translate closed scalar functions. Validate the entire result before emitting it.
+mod modules;
 use proc_macro2::{TokenStream, TokenTree};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 use syn::{visit::Visit, BinOp, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnOp};
@@ -6,7 +7,7 @@ use syn::{visit::Visit, BinOp, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Ty
 const MAX_BYTES: u64 = 64 * 1024;
 type Unsupported<T> = Result<T, &'static str>;
 
-pub(super) fn module(path: &Path, checked: bool) -> Result<String, String> {
+fn read_file(path: &Path) -> Result<syn::File, String> {
     if path.extension().is_none_or(|ext| ext != "rs") || !path.is_file() {
         return Err("expected a regular .rs file".into());
     }
@@ -30,6 +31,21 @@ pub(super) fn module(path: &Path, checked: bool) -> Result<String, String> {
             "line {line}: attributes and documentation comments require manual review"
         ));
     }
+    Ok(file)
+}
+
+pub(super) fn module(path: &Path, checked: bool, include_modules: bool) -> Result<String, String> {
+    let output = if include_modules {
+        modules::convert(path, checked)?
+    } else {
+        standalone(read_file(path)?, checked)?
+    };
+    crate::frontend::check_generated_module(&output)
+        .map_err(|e| format!("generated Oxid failed type checking\n{e}"))?;
+    Ok(output)
+}
+
+fn standalone(file: syn::File, checked: bool) -> Result<String, String> {
     if file.items.is_empty() {
         return Err("expected at least one function".into());
     }
@@ -59,11 +75,9 @@ pub(super) fn module(path: &Path, checked: bool) -> Result<String, String> {
         if !output.is_empty() {
             output.push('\n');
         }
-        emit_function(function, checked, &signatures, &mut output)
+        emit_function(function, checked, &signatures, None, &mut output)
             .map_err(|e| format!("line {}: function {name}: {e}", name.span().start().line))?;
     }
-    crate::frontend::check_generated_module(&output)
-        .map_err(|e| format!("generated Oxid failed type checking\n{e}"))?;
     Ok(output)
 }
 
@@ -128,6 +142,7 @@ fn binding(pat: &Pat) -> Unsupported<String> {
 struct Scope<'a> {
     checked: bool,
     functions: &'a BTreeMap<String, usize>,
+    context: Option<modules::Context<'a>>,
     locals: BTreeMap<String, bool>,
 }
 
@@ -135,11 +150,13 @@ fn emit_function(
     f: &syn::ItemFn,
     checked: bool,
     functions: &BTreeMap<String, usize>,
+    context: Option<modules::Context<'_>>,
     out: &mut String,
 ) -> Unsupported<()> {
     let mut scope = Scope {
         checked,
         functions,
+        context,
         locals: BTreeMap::new(),
     };
     let sig = &f.sig;
@@ -153,6 +170,7 @@ fn emit_function(
         return Err("generics, lifetimes and trait bounds require manual review");
     }
     let visibility = match f.vis {
+        syn::Visibility::Public(_) if context.is_some_and(|c| c.private_helper()) => "",
         syn::Visibility::Public(_) => "pub ",
         syn::Visibility::Inherited => "",
         _ => return Err("restricted visibility requires manual review"),
@@ -173,7 +191,10 @@ fn emit_function(
     };
     out.push_str(&format!(
         "{visibility}fn {}({}) -> {} {{\n",
-        name(&sig.ident)?,
+        match context {
+            Some(context) => context.emitted.to_owned(),
+            None => name(&sig.ident)?,
+        },
         params.join(", "),
         scalar(ty)?
     ));
@@ -468,14 +489,27 @@ fn expression(expr: &Expr, scope: &Scope<'_>) -> Unsupported<String> {
             let Expr::Path(path) = call.func.as_ref() else {
                 return Err("indirect calls require manual review");
             };
-            let ident = path
+            if path
                 .path
                 .get_ident()
-                .filter(|_| path.qself.is_none())
-                .ok_or("qualified calls, dependencies and synchronization require manual review")?;
-            let callee = name(ident)?;
-            if scope.locals.contains_key(&callee) {
+                .is_some_and(|id| scope.locals.contains_key(&id.to_string()))
+            {
                 return Err("calls through local bindings require manual review");
+            }
+            let callee = if let Some(context) = scope.context {
+                context.callee(path)?
+            } else {
+                let ident = path
+                    .path
+                    .get_ident()
+                    .filter(|_| path.qself.is_none())
+                    .ok_or(
+                        "qualified calls, dependencies and synchronization require manual review",
+                    )?;
+                name(ident)?
+            };
+            if scope.locals.contains_key(&callee) {
+                return Err("rename the local that shadows a qualified function");
             }
             let count = scope
                 .functions

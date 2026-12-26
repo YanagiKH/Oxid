@@ -540,7 +540,11 @@ fn compare_migrated_calls_with_rust_after_source_removal() {
         }
     }
     main.push_str("    return 42;\n}");
-    project.run(output, &main);
+    compare_deployed(project, output, &main, "native-deployment");
+}
+
+fn compare_deployed(project: Functions, output: std::process::Output, main: &str, name: &str) {
+    project.run(output, main);
     fs::write(
         project.0.join("oxid.toml"),
         r#"[project]
@@ -554,7 +558,7 @@ policy = "hosted"
 "#,
     )
     .unwrap();
-    let deployment = Functions::new("native-deployment");
+    let deployment = Functions::new(name);
     for profile in ["dev", "release"] {
         let built = Command::new(env!("CARGO_BIN_EXE_oxid"))
             .current_dir(&project.0)
@@ -590,4 +594,175 @@ policy = "hosted"
         assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
         assert_eq!(ran.stdout, b"42\n");
     }
+}
+
+#[test]
+fn private_modules_use_explicit_files_and_resolve_each_call_in_its_original_scope() {
+    let project = Functions::new("module-paths");
+    fs::create_dir_all(project.0.join("math/terms")).unwrap();
+    fs::write(
+        project.0.join("math.rs"),
+        r#"
+        mod terms;
+        use self::terms::twice as scale;
+        pub fn apply(x: i32) -> i32 { scale(x) }
+        fn add(x: i32, y: i32) -> i32 { x + y }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("math/terms/mod.rs"),
+        r#"
+        pub fn twice(x: i32) -> i32 { super::add(x, x) }
+    "#,
+    )
+    .unwrap();
+    let source = r#"
+        use crate::math::apply as double;
+        pub fn answer(math_apply: i32) -> i32 {
+            let math_apply_1 = math_apply;
+            self::double(math_apply_1)
+        }
+        mod math;
+        fn math_terms_twice(x: i32) -> i32 { x }
+    "#;
+    let single = project.convert(source, &["--checked-arithmetic"]);
+    assert!(!single.status.success() && single.stdout.is_empty());
+    let output = project.convert(source, &["--modules", "--checked-arithmetic"]);
+    let repeated = project.convert(source, &["--checked-arithmetic", "--modules"]);
+    assert!(repeated.status.success(), "{repeated:?}");
+    assert_eq!(output.stdout, repeated.stdout);
+    let module = project.run(output, "fn main() -> i32 { return answer(21); }");
+    assert_eq!(module.matches("pub fn ").count(), 1);
+    assert!(module.contains("pub fn answer("));
+    assert!(module.contains("fn math_apply_2("));
+    assert!(module.contains("fn math_terms_twice_1("));
+}
+
+#[test]
+fn inline_modules_can_load_children_and_reach_their_ancestors() {
+    let project = Functions::new("inline");
+    fs::create_dir(project.0.join("outer")).unwrap();
+    fs::write(
+        project.0.join("outer/leaf.rs"),
+        r#"
+        use super::super::value;
+        pub fn read() -> i32 { value() }
+    "#,
+    )
+    .unwrap();
+    let source = r#"
+        mod outer { pub mod leaf; }
+        pub fn answer() -> i32 { crate::outer::leaf::read() }
+        fn value() -> i32 { 42 }
+    "#;
+    project.run(
+        project.convert(source, &["--modules"]),
+        "fn main() -> i32 { return answer(); }",
+    );
+}
+
+#[test]
+fn unresolved_or_inaccessible_modules_never_emit_partial_results() {
+    let project = Functions::new("module-failures");
+    for (case, why) in [
+        ("mod missing;", "missing module"),
+        ("fn y(ok: i32) -> i32 { crate::ok() }", "shadows a qualified function"),
+        ("mod a {} mod a {}", "duplicate name"),
+        ("pub mod a {}", "public root modules"),
+        ("pub(crate) mod a {}", "restricted visibility"),
+        ("mod a { fn x() -> i32 { 1 } } fn y() -> i32 { a::x() }","private module"),
+        ("mod a { mod b { pub fn x() -> i32 { 1 } } } use crate::a::b::x;", "private module"),
+        ("mod a { pub fn x() -> i32 { 1 } } use self::a::x as ok;", "duplicate name"),
+        ("mod a { pub fn x() -> i32 { 1 } } pub use self::a::x;", "private import"),
+        ("use crate::missing::x;", "unknown module"),
+        ("use crate::a::*;", "single function"),
+        ("use super::f;", "crate root"),
+        ("fn y() -> i32 { crate::ok(1) }", "argument count"),
+        ("fn y() -> i32 { self::ok::<i32>() }", "generic calls"),
+        ("fn y() -> i32 { std::x() }", "unknown module"),
+        ("#[path = \"other.rs\"] mod a;", "attributes"),
+        ("mod a { mod b { mod c { mod d { mod e { mod f { mod g { mod h { mod i {} } } } } } } } }", "8 levels"),
+    ] {
+        let source = format!("fn ok() -> i32 {{ 42 }} {case}");
+        let result = project.convert(&source, &["--modules"]);
+        assert!(!result.status.success() && result.stdout.is_empty(), "{case}: {result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(why), "{case}: {result:?}");
+    }
+    let many: String = (0..33).map(|i| format!("mod a{i} {{}} ")).collect();
+    let limit = project.convert(&many, &["--modules"]);
+    assert!(String::from_utf8_lossy(&limit.stderr).contains("32 modules"));
+    fs::write(project.0.join("a.rs"), " ".repeat(65537)).unwrap();
+    let big = project.convert("mod a;", &["--modules"]);
+    assert!(String::from_utf8_lossy(&big.stderr).contains("64 KiB"));
+    fs::create_dir(project.0.join("a")).unwrap();
+    fs::write(project.0.join("a/mod.rs"), "pub fn ok() -> i32 { 42 }").unwrap();
+    let ambiguous = project.convert("mod a;", &["--modules"]);
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("ambiguous module"));
+    for options in [
+        vec!["--modules", "--modules"],
+        vec!["--modules", "--message-format=json"],
+    ] {
+        let invalid = project.convert("fn ok() -> i32 { 42 }", &options);
+        assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_modules_do_not_follow_file_or_directory_links() {
+    use std::os::unix::fs::symlink;
+    let project = Functions::new("module-links");
+    let other = Functions::new("module-external");
+    fs::write(other.0.join("mod.rs"), "pub fn secret() -> i32 { 42 }").unwrap();
+    symlink(other.0.join("mod.rs"), project.0.join("file.rs")).unwrap();
+    symlink(&other.0, project.0.join("dir")).unwrap();
+    for source in ["mod file;", "mod dir;", "mod dir { mod file; }"] {
+        let result = project.convert(source, &["--modules"]);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("symbolic links"));
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn compare_migrated_modules_with_rust_after_source_removal() {
+    macro_rules! reference {
+        ($($item:item)*) => {
+            $($item)*
+            const SOURCE: &str = stringify!($($item)*);
+        }
+    }
+    mod original {
+        reference! {
+            mod scale {
+                pub fn twice(v: i32) -> i32 { v + v }
+            }
+            mod compute {
+                use super::scale::twice as double;
+                pub fn total(n: i32) -> i32 {
+                    let mut value = 0;
+                    for i in 0..n {
+                        if i % 3 == 0 { continue; }
+                        value += double(i);
+                    }
+                    value
+                }
+            }
+            pub fn evaluate(v: i32) -> i32 { compute::total(v) }
+        }
+        pub const INPUT: &str = SOURCE;
+    }
+    use original::{evaluate, INPUT as SOURCE};
+    let project = Functions::new("module-native");
+    let output = project.convert(SOURCE, &["--modules", "--checked-arithmetic"]);
+    let mut main = String::from("fn main() -> i32 {\n");
+    for n in -3..=14 {
+        main.push_str(&format!(
+            "    if evaluate({n}) != {} {{ return 1; }}\n",
+            evaluate(n)
+        ));
+    }
+    main.push_str("    return 42;\n}");
+    compare_deployed(project, output, &main, "module-deployment");
 }
