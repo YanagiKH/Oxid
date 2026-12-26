@@ -209,16 +209,41 @@ fn is_slice_field(c: &Compiler, ty: i32, expected: i32, exclusive: bool) -> bool
     return element > 0 && expected == slice_type(element, exclusive);
 }
 fn slice_argument(c: &mut Compiler, expected: i32, depth: i32) -> Value {
+    return borrow_slice(&mut *c, expected, depth, false);
+}
+fn local_slice_element(c: &mut Compiler, ty: i32) -> i32 {
+    if is_slice(ty) { return slice_element(ty); }
+    if kind(&*c) != 51 { fail(&mut *c); return 0; }
+    if is_array(ty) { return array_element(ty); }
+    let element = collection_slice_element(&*c, record_value_type(ty));
+    if element == 0 { fail(&mut *c); return 0; }
+    if is_record(element) {
+        let row = c.records[record_index(element)];
+        if !row.copy { fail(&mut *c); return 0; }
+        c.uses_record_slices = true;
+    }
+    return element;
+}
+fn borrow_slice(c: &mut Compiler, annotation: i32, depth: i32, local_binding: bool) -> Value {
     expect(&mut *c, 65);
     let exclusive = kind(&*c) == 5;
     if exclusive { expect(&mut *c, 5); }
-    if exclusive != is_mutable_slice(expected) { fail(&mut *c); return invalid(); }
+    if annotation != 0 && (!is_slice(annotation) || exclusive != is_mutable_slice(annotation)) {
+        fail(&mut *c); return invalid();
+    }
     let reborrow = kind(&*c) == 31;
     if reborrow { expect(&mut *c, 31); }
     let position = local(&*c, c.cursor);
     expect(&mut *c, 1);
     if position < 0 || c.error != 0 { fail(&mut *c); return invalid(); }
     let binding = c.vars[position];
+    let mut expected = annotation;
+    if expected == 0 {
+        if !local_binding { fail(&mut *c); return invalid(); }
+        let element = local_slice_element(&mut *c, binding.ty);
+        if element == 0 { return invalid(); }
+        expected = slice_type(element, exclusive);
+    }
     let mut path = FieldPath { code: 1i64, depth: 0, ty: binding.ty, pointer: -1 };
     if kind(&*c) == 43 {
         let target = record_value_type(binding.ty);
@@ -236,6 +261,7 @@ fn slice_argument(c: &mut Compiler, expected: i32, depth: i32) -> Value {
         fail(&mut *c); return invalid();
     }
     let projected = kind(&*c) == 51;
+    if local_binding && projected && path.depth != 0 { fail(&mut *c); return invalid(); }
     let mut start = invalid();
     let mut end = invalid();
     if projected {
@@ -1033,7 +1059,14 @@ fn declared(c: &mut Compiler) -> () {
     }
     expect(&mut *c, 28);
     let initializer = c.cursor;
-    let value = expression(&mut *c, 1, 0);
+    let mut value = invalid();
+    if kind(&*c) == 65 {
+        if writable { fail(&mut *c); return; }
+        value = borrow_slice(&mut *c, expected, 0, true);
+        if c.error != 0 { return; }
+    } else {
+        value = expression(&mut *c, 1, 0);
+    }
     if expected != 0 && value.ty != expected {
         if c.error == 0 { c.cursor = initializer; }
         fail(&mut *c); return;
@@ -1049,7 +1082,7 @@ fn assigned(c: &mut Compiler) -> () {
     let position = local(&*c, name);
     if position < 0 { fail(&mut *c); return; }
     let binding = c.vars[position];
-    if !binding.writable { fail(&mut *c); return; }
+    if !binding.writable || !access_allowed(&*c, position, 1i64, 0, true) { fail(&mut *c); return; }
     c.cursor = c.cursor + 2;
     let initializer = c.cursor;
     let value = expression(&mut *c, 1, 0);
@@ -1449,11 +1482,13 @@ pub fn block(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> (
     if depth > 64 { c.error = 68; return; }
     expect(&mut *c, 22);
     let saved = len(&*c.vars);
+    let saved_loans = len(&*c.loans);
     while kind(&*c) != 23 && c.error == 0 {
         if kind(&*c) == 0 { fail(&mut *c); return; }
         statement(&mut *c, break_to, continue_to, depth);
     }
     expect(&mut *c, 23);
+    truncate(&mut *c.loans, saved_loans);
     drop_locals(&mut *c, saved);
     truncate(&mut *c.vars, saved);
     return;

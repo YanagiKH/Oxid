@@ -61,8 +61,8 @@ FIXTURE_INPUTS = (('compiler/native/tests/fixtures/comments.ox',
   51,
   '1ec8b81b351357a5b5597aad6cfa9fd31e56d949d97bb3bf7d3548313107af11'))
 CASES_JSON = ('compiler/native/tests/cases.json',
- 66878,
- '54f05170a73a566e8e988ae2d23f42b298ed2f783fbd3a74aa154e189baaeb95')
+ 72644,
+ '16300d02190f6c14910ea38ad3f7acae6eb249bcfbf75ddbd4bcbe4c61cabb4d')
 CASE_NAMES = ('forward',
  'control',
  'scopes',
@@ -328,6 +328,37 @@ CASE_NAMES = ('forward',
  'enum-move-branch-join',
  'enum-fallthrough-missing-return',
  'enum-branch-binding-scope',
+ 'local-slice-annotated',
+ 'local-slice-subrange',
+ 'local-slice-empty-at-end',
+ 'local-slice-wide',
+ 'local-slice-boolean',
+ 'local-slice-call-and-return',
+ 'local-slice-nested-write',
+ 'local-slice-loop-end',
+ 'local-slice-field',
+ 'local-slice-byte-buffer',
+ 'local-slice-vector',
+ 'local-slice-copy-record',
+ 'local-slice-replace-owner',
+ 'local-slice-grow-vector',
+ 'local-slice-replace-buffer',
+ 'local-slice-move-owner',
+ 'local-slice-write-owner',
+ 'local-slice-read-owner',
+ 'local-slice-read-parent',
+ 'local-slice-write-parent',
+ 'local-slice-escalate',
+ 'local-slice-missing-deref',
+ 'local-slice-wrong-type',
+ 'local-slice-bad-bound',
+ 'local-slice-mutable-binding',
+ 'local-slice-escape',
+ 'local-slice-stale-after-call',
+ 'local-slice-unused-reversed',
+ 'local-slice-unused-past-end',
+ 'local-slice-nested-past-end',
+ 'local-slice-negative',
  'slice-whole-array-length',
  'slice-wide-index',
  'slice-boolean-index',
@@ -498,11 +529,11 @@ def parse_cases(inputs):
         cases = json.loads(inputs[CASES_JSON[0]].decode("utf-8"), object_pairs_hook=unique_object)
     except (ValueError, UnicodeError) as error:
         raise RuntimeError("invalid scalar compiler case manifest: " + str(error)) from error
-    require(isinstance(cases, list) and len(cases) == 359
+    require(isinstance(cases, list) and len(cases) == 390
             and all(isinstance(case, dict) for case in cases),
-            "scalar compiler acceptance requires all 359 cases")
+            "scalar compiler acceptance requires all 390 cases")
     require(tuple(case.get("name") for case in cases) == CASE_NAMES
-            and len(set(CASE_NAMES)) == 359,
+            and len(set(CASE_NAMES)) == 390,
             "scalar compiler acceptance case names or order changed")
     sources, referenced = {}, []
     for case in cases:
@@ -532,7 +563,7 @@ def parse_cases(inputs):
     require(len(referenced) == 11 and set(referenced) == set(FIXTURE_FILES),
             "scalar compiler file fixtures must each be exercised once")
     require({kind: sum(case["kind"] == kind for case in cases) for kind in ("value", "reject", "runtime")}
-            == {"value": 147, "reject": 137, "runtime": 75},
+            == {"value": 159, "reject": 152, "runtime": 79},
             "scalar compiler positive, negative or runtime case census changed")
     return cases, sources
 
