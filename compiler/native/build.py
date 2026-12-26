@@ -305,12 +305,52 @@ def module_files(root: Path, entry_file: Path):
         yield from walk(directory, entry_file.parent, 0)
 
 
+def framed(value: bytes) -> bytes:
+    return len(value).to_bytes(8, "little") + value
+
+
+def library_checksum(files: dict[str, bytes]) -> str:
+    """Fingerprint the exact library sources staged for compilation."""
+    digest = hashlib.sha256()
+    digest.update(framed(b"oxid-typed-local-source-v1"))
+    digest.update(framed(b"src/lib.ox"))
+    digest.update(len(files).to_bytes(8, "little"))
+    for name, data in sorted(files.items()):
+        digest.update(b"F")
+        digest.update(framed(name.encode("ascii")))
+        digest.update(framed(data))
+    return "sha256:" + digest.hexdigest()
+
+
+def local_lock(packages: dict, edges: dict) -> bytes:
+    """Canonical typed-local-v1 format written by oxid lock."""
+    identifiers = {
+        alias: hashlib.sha256(framed(b"oxid-typed-local-package-v1")
+                              + framed(row["path"].encode("ascii"))).hexdigest()
+        for alias, row in packages.items()
+    }
+    lines = ["version = 2", 'kind = "typed-local-v1"', f'root = "{identifiers[""]}"']
+    for alias, identifier in sorted(identifiers.items(), key=lambda item: item[1]):
+        lines.extend(("", "[[package]]", f'id = "{identifier}"'))
+        row = packages[alias]
+        for field in ("path", "name", "version", "edition", "entry", "manifest", "sources"):
+            lines.append(f"{field} = {json.dumps(row[field])}")
+    dependencies = [(identifiers[owner], alias, identifiers[alias])
+                    for owner, children in edges.items() for alias in children]
+    for owner, alias, target in sorted(dependencies):
+        lines.extend(("", "[[dependency]]", f'owner = "{owner}"',
+                      f'alias = "{alias}"', f'package = "{target}"'))
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
 def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destination: Path,
                   profile: str | None = None, timeout: int = 120, evidence: Path | None = None,
-                  linker_environment: dict[str, str] | None = None, *, test_name: str | None = None) -> dict:
+                  linker_environment: dict[str, str] | None = None, *, test_name: str | None = None,
+                  locked: bool = False) -> dict:
     """Stage a process application or one declared test with its local libraries."""
     inputs = {}
     sources = {}
+    packages = {}
     names = set()
     remaining = PROJECT_SOURCE_LIMIT
 
@@ -322,8 +362,9 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
     def package(location: Path, alias: str) -> dict:
         nonlocal remaining
         manifest = location / "oxid.toml"
-        require(not os.path.lexists(root / location / "oxid.lock"),
-                f"{location}: locked projects require the full Oxid toolchain")
+        if alias:
+            require(not os.path.lexists(root / location / "oxid.lock"),
+                    f"{location}: nested lockfiles require the full Oxid toolchain")
         try:
             data = tomllib.loads(read(manifest, 65536).decode("utf-8"))
         except (ValueError, RecursionError) as error:
@@ -346,6 +387,9 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
         require(info.get("edition") == "typed-preview" and info.get("kind", kind) == kind
                 and info.get("entry", entry) == entry, f"expected a typed-preview {entry} in {manifest}")
         require(isinstance(data.get("dependencies", {}), dict), f"invalid dependencies in {manifest}")
+        packages[alias] = {"path": location.as_posix(), "name": name, "version": version,
+                           "edition": info["edition"], "entry": entry,
+                           "manifest": inputs[manifest.as_posix()], "sources": "root"}
         if not alias and test_name is not None:
             tests = data.get("tests")
             require(isinstance(tests, dict) and test_name in tests and test_name
@@ -360,6 +404,11 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
         sources[alias] = (entry_file, source)
         return data
 
+    try:
+        lock = read(Path("oxid.lock"), 2 * 1024 * 1024)
+    except FileNotFoundError:
+        require(not locked, "--locked requires oxid.lock")
+        lock = None
     app = package(Path(), "")
     settings = app.get("build")
     require(isinstance(settings, dict) and settings.keys() <= {"entry-mode", "profile", "backend", "reproducible"}
@@ -413,6 +462,7 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
             with path.open("xb") as output:
                 output.write(source)
             paths[path] = entry_file
+            files = {"src/lib.ox": source} if alias else {}
             for relative in module_files(root, entry_file):
                 module = relative.relative_to(entry_file.parent)
                 # The alias and its directory belong only to the library.
@@ -426,6 +476,13 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
                 with path.open("xb") as output:
                     output.write(data)
                 paths[path] = relative
+                if alias:
+                    files[(Path("src") / module).as_posix()] = data
+            if alias and lock is not None:
+                packages[alias]["sources"] = library_checksum(files)
+        if lock is not None:
+            require(lock == local_lock(packages, {"": aliases, **edges}),
+                    "oxid.lock does not match the local manifests, dependencies or library sources")
         try:
             result = build(compiler, entry, clang, runtime, destination, profile, timeout, evidence,
                            "process", linker_environment, package_graph=graph if aliases else None,
@@ -453,6 +510,8 @@ def main() -> int:
     parser.add_argument("--runtime", type=Path, default=DEFAULT_RUNTIME)
     parser.add_argument("--project", action="store_true",
                         help="read a local process project from a directory containing oxid.toml")
+    parser.add_argument("--locked", action="store_true",
+                        help="with --project, require a matching local oxid.lock")
     parser.add_argument("--test", metavar="NAME",
                         help="with --project, build a named test executable instead of the application")
     parser.add_argument("--profile", choices=("dev", "release"))
@@ -463,8 +522,9 @@ def main() -> int:
         if args.project:
             require(args.entry_mode in (None, "process"), "project entry mode must match the manifest")
             receipt = build_project(args.compiler, args.source, args.clang, args.runtime, args.output,
-                                    args.profile, evidence=args.evidence, test_name=args.test)
+                                    args.profile, evidence=args.evidence, test_name=args.test, locked=args.locked)
         else:
+            require(not args.locked, "--locked requires --project")
             require(args.test is None, "--test requires --project")
             receipt = build(args.compiler, args.source, args.clang, args.runtime, args.output,
                             args.profile or "dev", evidence=args.evidence, entry_mode=args.entry_mode or "result")

@@ -2304,6 +2304,67 @@ fn main() -> i32 {
     return rows
 
 
+def verify_kit_locks(installed_driver, compiler: Path, clang: Path, evidence: Path,
+                     environment: dict[str, str], timeout: int, mixed: Path, counts: Path, refuse) -> dict:
+    # These are the exact files produced by oxid lock --offline for the two
+    # projects. The installed kit verifies them without the reference frontend.
+    fixtures = ROOT / "tests"
+    receipts = {}
+    for name, origin, status in (("mixed", mixed, 42), ("byte-count", counts, 0)):
+        project = evidence / ("locked-" + name)
+        shutil.copytree(origin, project)
+        lock = project / "oxid.lock"
+        original = (fixtures / (name + ".oxid-lock")).read_bytes()
+        lock.write_bytes(original)
+        command = [sys.executable, "-I", "-B", installed_driver.__file__,
+                   "--compiler", str(compiler), "--clang", str(clang),
+                   "--project", str(project), "--locked", str(evidence / (name + "-program"))]
+        if name == "byte-count":
+            command.extend(["--test", "counts"])
+        else:
+            # Only dependency sources, not the root program, are locked.
+            with (project / "src/main.ox").open("ab") as stream:
+                stream.write(b"\n")
+        linked = installed_driver.invoke(command, timeout, project, environment=environment)
+        require(linked.returncode == 0 and not linked.stderr, name + ": locked build failed: "
+                + repr(linked.stderr))
+        receipt = json.loads(linked.stdout)
+        require(receipt["inputs"]["oxid.lock"] == hashlib.sha256(original).hexdigest()
+                and lock.read_bytes() == original, "locked build changed its inputs")
+        observed = run([receipt["output"]], evidence, timeout)
+        require((observed.returncode, observed.stdout, observed.stderr) == (status, b"", b""),
+                "locked executable used the wrong entry")
+        receipts[name] = receipt
+
+    refuse("lock-required", mixed, "--locked requires oxid.lock", locked=True)
+    original = (fixtures / "mixed.oxid-lock").read_bytes()
+    for key, name, data in (
+        ("locked-root-manifest", "oxid.toml", b"\n"),
+        ("locked-library-manifest", "packages/report/oxid.toml", b"\n"),
+        ("locked-library-entry", "packages/counts/src/lib.ox", b"\n"),
+        ("locked-nested-source", "packages/counts/src/api/raw.ox", b"\n"),
+        ("locked-unlisted-source", "packages/counts/src/unused.ox", b""),
+        ("locked-trailing-data", "oxid.lock", b"# unexpected\n"),
+        ("locked-edge", "oxid.lock", original.replace(b'alias = "counts"', b'alias = "unused"', 1)),
+        ("locked-link", "oxid.lock", None),
+    ):
+        project = evidence / ("invalid-" + key)
+        shutil.copytree(mixed, project)
+        lock = project / "oxid.lock"
+        if data is None:
+            lock.symlink_to(fixtures / "mixed.oxid-lock")
+        elif key == "locked-edge":
+            lock.write_bytes(data)
+        else:
+            lock.write_bytes(original)
+            with (project / name).open("ab") as stream:
+                stream.write(data)
+        before = lock.read_bytes()
+        refuse(key, project, None if data is None else "oxid.lock does not match")
+        require(before == lock.read_bytes(), "rejected lock was changed")
+    return receipts
+
+
 def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence: Path,
                         environment: dict[str, str], timeout: int) -> dict:
     sys.path.insert(0, str(ROOT.parents[1] / "scripts"))
@@ -2485,12 +2546,12 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
                 "a failing named test did not report its status")
         result["test_status"].append({"value": value, "exit_code": observed.returncode})
 
-    def refuse(key, root, expected, test_name=None):
+    def refuse(key, root, expected, test_name=None, locked=False):
         program = root / "rejected"
         try:
             installed_driver.build_project(compiler, root, clang, installed_driver.DEFAULT_RUNTIME,
                                            program, timeout=timeout, linker_environment=environment,
-                                           test_name=test_name)
+                                           test_name=test_name, locked=locked)
         except (OSError, installed_driver.BuildError) as error:
             if expected is not None:
                 require(expected in str(error), key + ": wrong project diagnostic: " + str(error))
@@ -2498,6 +2559,9 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
             raise RuntimeError(key + ": invalid project accepted")
         require(not os.path.lexists(program), key + ": rejected project published a program")
         result["rejections"].append(key)
+
+    result["locked"] = verify_kit_locks(installed_driver, compiler, clang, evidence, environment,
+                                        timeout, retained, valid, refuse)
 
     refuse("missing-test", tests, "test name declared", "unknown")
     for key, entry in (
@@ -2616,7 +2680,7 @@ fn main()->i32{
         ("alias", "oxid.toml", original.replace("counts =", '"counts;mod injected" =', 1), "invalid dependency alias"),
         ("case-fold", "oxid.toml", original.replace("[dependencies]", '[dependencies]\nCounts = "packages/other"'),
          "aliases must be distinct"),
-        ("lock", "oxid.lock", "", "locked projects"),
+        ("lock", "oxid.lock", "", "oxid.lock does not match"),
         ("unsupported-setting", "oxid.toml", original + '\n[execution]\nthreads=2\n', "unsupported execution settings"),
         ("link", report, None, None),
         ("directory-link", "packages/report/src", None, None),

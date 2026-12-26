@@ -43,7 +43,14 @@ python3 compiler/native/build.py --project apps/frame-filter ./codec-test --test
 The test uses its own `fn main() -> i32`, sibling modules under `tests/`
 and the application's dependencies. The command builds the executable.
 Run it separately and check for exit status zero. Use the full Oxid
-toolchain for compile-error tests, locked projects or registry dependencies.
+toolchain for compile-error tests, workspaces or registry dependencies.
+
+If the project contains an `oxid.lock` created by `oxid lock --offline`,
+the driver checks it before compiling. Add `--locked` to require the file.
+It checks the manifests, dependency paths, aliases and library source bytes.
+Application and test code can change without relocking. Keep only the
+modules used by each library under its `src/` directory. An extra source
+there also changes the checksum. The driver never rewrites the lockfile.
 
 The driver accepts up to 128 regular Oxid source files across the selected
 source directories, including entry files, with a total limit of 512 KiB.

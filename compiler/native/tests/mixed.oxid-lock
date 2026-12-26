@@ -1,0 +1,48 @@
+version = 2
+kind = "typed-local-v1"
+root = "5975ff551d0d4e6c50837c64c17fa5c7eeb86df5aec13f1992cffffd8ce85063"
+
+[[package]]
+id = "55c39e36898f850d76a4213eed99f21c8d6bf2e63913b572a3f397d13dc32734"
+path = "packages/counts"
+name = "byte-count-model"
+version = "0.1.0"
+edition = "typed-preview"
+entry = "src/lib.ox"
+manifest = "54fba6ced18ff568fecf14b3184b29ab73105d9199b13e4addc679d6fde478e6"
+sources = "sha256:78d3654fb693d889c8dc0ecccdc79b283475f452dfa2a85c023922f7a7b7ade8"
+
+[[package]]
+id = "5975ff551d0d4e6c50837c64c17fa5c7eeb86df5aec13f1992cffffd8ce85063"
+path = "."
+name = "byte-count"
+version = "0.1.0"
+edition = "typed-preview"
+entry = "src/main.ox"
+manifest = "0f9dd5435236601f9f6045917989c88386baf95f091733b930cdedba4c03bbe4"
+sources = "root"
+
+[[package]]
+id = "685cb15747f4cecda7b834c25f4f41000a280962967367e1487132bbd3ecfa7e"
+path = "packages/report"
+name = "byte-count-report"
+version = "0.1.0"
+edition = "typed-preview"
+entry = "src/lib.ox"
+manifest = "1554a0d8956bcd3251cb52ba8f17bf351347c0865cad959de17708b512d4fc23"
+sources = "sha256:a1fbcb2013f1f53053dd77fa94e27d25286b98bd6407eb410956c338522ed5e0"
+
+[[dependency]]
+owner = "5975ff551d0d4e6c50837c64c17fa5c7eeb86df5aec13f1992cffffd8ce85063"
+alias = "counts"
+package = "55c39e36898f850d76a4213eed99f21c8d6bf2e63913b572a3f397d13dc32734"
+
+[[dependency]]
+owner = "5975ff551d0d4e6c50837c64c17fa5c7eeb86df5aec13f1992cffffd8ce85063"
+alias = "report"
+package = "685cb15747f4cecda7b834c25f4f41000a280962967367e1487132bbd3ecfa7e"
+
+[[dependency]]
+owner = "685cb15747f4cecda7b834c25f4f41000a280962967367e1487132bbd3ecfa7e"
+alias = "counts"
+package = "55c39e36898f850d76a4213eed99f21c8d6bf2e63913b572a3f397d13dc32734"
