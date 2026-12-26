@@ -1213,6 +1213,30 @@ Type names at a call resolve in the caller's module. Generic functions work with
 `check`, `run`, tests and native builds. Recursive calls require the `hosted`
 execution policy for native builds. User-defined traits are not available yet.
 
+## Borrow a slice across statements
+
+Give a slice a name to read or edit several elements without copying the data.
+Use `&[T]` for shared access and `&mut [T]` for exclusive access.
+
+```oxid
+fn main() -> i32 {
+    let mut scores = [19, 22];
+    if true {
+        let values: &mut [i32] = &mut scores;
+        values[0] = values[0] + 1;
+    }
+    return scores[0] + scores[1];
+}
+```
+
+The result is `42`. The block releases the slice before the last line reads
+`scores`. You can also borrow a vector or a byte buffer this way. Finish using
+the slice in its block before resizing the original container.
+
+Inside a function that receives a slice `items`, use `let view = &*items;`
+to borrow it again. Use `&mut *items` to edit a mutable slice.
+[Slice rules](../spec/typed-preview.md#local-slice-bindings)
+
 ## Generic structs and enums
 
 Owned vectors can store finite user-defined enums with scalar or owned payloads,

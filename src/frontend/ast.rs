@@ -1611,8 +1611,24 @@ impl Program {
                         } => {
                             valid(*name)
                                 && annotation.is_none_or(|ty| {
-                                    !matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. })
-                                        && type_valid(ty, &mut valid)
+                                    if matches!(
+                                        ty.kind,
+                                        TypeSyntaxKind::GenericSliceReference { .. }
+                                    ) {
+                                        let Some(initializer) = self.expressions.get(init.0) else {
+                                            return false;
+                                        };
+                                        if !matches!(
+                                            initializer.kind,
+                                            ExprKind::Borrow { .. }
+                                                | ExprKind::BorrowElement { .. }
+                                        ) || ty.span.start < name.end
+                                            || ty.span.end > initializer.span.start
+                                        {
+                                            return false;
+                                        }
+                                    }
+                                    type_valid(ty, &mut valid)
                                 })
                                 && expr_valid(*init)
                         }

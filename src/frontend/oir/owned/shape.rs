@@ -595,9 +595,10 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
             if c.arguments.get(argument) != Some(&ArgumentSlot::Borrow(LoanId(id))) {
                 return Err(bad(Malformed::Binding, l.span));
             }
-        } else if !matches!(l.referent(), BorrowedTy::Exact(_)) {
-            return Err(bad(Malformed::Type, l.span));
         }
+        // A local loan may keep a complete slice view. Validate its element
+        // type against the resolved owner or parent with check_borrowed_view
+        // below, after authenticating the full projection and loan ancestry.
         let mut authority = l.authority;
         let mut depth = 0;
         while let AccessBase::Loan(parent) = authority {

@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = '819c91ea4709be2c79c3b060249ca9ba15d84e01'
-REVIEWED_PARENTS = ('ca6e364e9634f91dac505b841839f58a2ce95d30',)
-REVIEWED_TREE = '04edf9cd6625eccc3e880211ce1dfcea94a79a67'
+REVIEWED_SOURCE = '660eca83b3a1d1b77675c615841453ddbbf205e6'
+REVIEWED_PARENTS = ('819c91ea4709be2c79c3b060249ca9ba15d84e01',)
+REVIEWED_TREE = '646bee0d31e0a94ca0cb03bdb8986d54c3956346'
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
@@ -27,7 +27,10 @@ PUBLIC_TESTS = {
     "tests/typed_owned_record_element_loans.rs", "tests/typed_registry_ranges.rs",
     "tests/windows_file_io.rs", "tests/windows_file_runtime.c",
 }
-PUBLIC_TEST_UPDATES = {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
+# This integration test predates the reviewed source, but was outside
+# the retained test selection. Include its exact reviewed bytes as well.
+ADDITIONAL_TEST_INPUTS = {"tests/local_references.rs"}
+PUBLIC_TEST_UPDATES = ADDITIONAL_TEST_INPUTS | {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
                        "tests/typed_documentation.rs"}
 PUBLIC_VECTOR_UPDATES = {
     "examples/owned-vector-results/src/main.ox",
@@ -80,11 +83,11 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 443, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 445, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 60 and len(modified) == 161 and not added & modified,
+    require(len(added) == 60 and len(modified) == 162 and not added & modified,
             "wrong reviewed compiler delta membership")
     updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
     require(PUBLIC_TESTS <= added and updates <= modified
@@ -98,9 +101,9 @@ def capture_sources(repo, baseline, parent):
     added, modified = reviewed_delta(repo)
     require(set(parent) == set(baseline) | predecessor.PARENT_ADDED and len(parent) == 603,
             "wrong retained compiler membership")
-    require(modified <= parent.keys() and not added & parent.keys(),
+    require(modified - parent.keys() == ADDITIONAL_TEST_INPUTS and not added & parent.keys(),
             "reviewed delta does not apply to retained compiler inputs")
-    expected = set(parent) | added
+    expected = set(parent) | added | ADDITIONAL_TEST_INPUTS
     compiler = {name for name in expected if name.startswith(("src/", "native/"))}
     expected_dirs = {str(directory) for name in compiler for directory in PurePosixPath(name).parents
                      if str(directory) not in (".", *SOURCE_ROOTS)}
@@ -197,7 +200,7 @@ def run(args):
             retained = json.loads(body)
             require(retained.get("status") == ("prepared" if args.prepare_only else "passed")
                     and retained.get("semantic_pass") is (not args.prepare_only)
-                    and retained.get("current_input_members") == 663
+                    and retained.get("current_input_members") == 664
                     and retained.get("historical_results_apply_to_current") is False
                     and context.get("output") == delegated.output, "incomplete retained compiler results")
             if not args.prepare_only:

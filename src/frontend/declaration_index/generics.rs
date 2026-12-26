@@ -2225,10 +2225,24 @@ impl<'a, 's> Walker<'a, 's> {
                     } else if *mutable {
                         return Err(error("reference bindings cannot be reassigned", *name));
                     }
-                    if let Some(annotation) = annotation {
+                    let ty = if let Some(annotation) = annotation {
                         let expected = self.ty(*annotation)?;
                         self.expect(ty, expected, annotation.span)?;
-                    }
+                        if let Type::Slice { kind, .. } = expected {
+                            if !matches!(ty, Type::Reference { kind: actual, .. } | Type::Slice { kind: actual, .. } if actual == kind)
+                            {
+                                return Err(error(
+                                    "slice binding and initializer require the same borrow mode",
+                                    annotation.span,
+                                ));
+                            }
+                            expected
+                        } else {
+                            ty
+                        }
+                    } else {
+                        ty
+                    };
                     self.bind(*name, ty, *mutable)?;
                     Flow::FALL
                 }
@@ -2603,10 +2617,10 @@ impl<'a, 's> Walker<'a, 's> {
                             ValueTy::Scalar(_) | ValueTy::Owned(AggregateTy::Enum(_))
                         ),
                         ..
-                    } | Type::Slice { .. }
+                    }
                 ) {
                     return Err(error(
-                        "local references require a complete owned value",
+                        "local references require an aggregate or a slice",
                         expression.span,
                     ));
                 }
