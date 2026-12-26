@@ -1,5 +1,6 @@
 mod storage;
 mod http;
+mod db;
 
 use alloc::vec::Vec;
 use alloc::vec::GrowStatus;
@@ -15,10 +16,12 @@ use alloc::bytes::GrowStatus as ByteStatus;
 use alloc::bytes::try_resize;
 use std::net::listen_loopback;
 use std::net::try_accept;
+use std::net::enable_tls;
 use std::fs::File;
 use std::fs::FileStatus;
 use std::fs::OpenResult;
 use std::fs::try_open_locked;
+use std::sqlite::open as open_database;
 use std::fs::wait_readable;
 use std::fs::try_read_some;
 use std::fs::write_some;
@@ -96,7 +99,7 @@ fn send(client: &mut Client) -> Progress {
     }
 }
 
-fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State) -> Progress {
+fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool) -> Progress {
     let read = try_read_some(&mut *client.socket, &mut *bytes);
     match read {
         ReadSomeStatus::Eof => { return Progress::Finished; },
@@ -113,7 +116,11 @@ fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &m
                 code = request.status;
                 if code == 0 && size(&*client.input) < 4096 { return Progress::Advanced; }
                 if code == 0 { code = 413; }
-                if request.expected >= 0 {
+                if sql && code == 200 {
+                    code = crate::db::request(&mut *database, &mut *state, request.expected, request.value);
+                    if code < 0 { return Progress::StorageFailed; }
+                }
+                if !sql && request.expected >= 0 {
                     if request.expected != state.value { code = 409; }
                     else {
                         if !crate::storage::save(&mut *database, &mut *state, request.value) {
@@ -129,15 +136,15 @@ fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &m
     }
 }
 
-fn advance(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State) -> Progress {
+fn advance(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool) -> Progress {
     let now = monotonic_millis();
     if now < 0i64 || now >= client.deadline { return Progress::Finished; }
     if client.sent >= 0 { return send(&mut *client); }
     if termination_requested() { return Progress::Finished; }
-    return receive(&mut *client, &mut *bytes, &mut *database, &mut *state);
+    return receive(&mut *client, &mut *bytes, &mut *database, &mut *state, sql);
 }
 
-fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut State) -> i32 {
+fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool) -> i32 {
     let mut queue = new::<Client>();
     let mut next = new::<Client>();
     if !reserve(&mut queue) || !reserve(&mut next) { return 74; }
@@ -148,7 +155,7 @@ fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut
         let mut progress = false;
         while len(&queue) > 0 {
             let mut client = pop_last(&mut queue);
-            let result = advance(&mut client, &mut *bytes, &mut *database, &mut *state);
+            let result = advance(&mut client, &mut *bytes, &mut *database, &mut *state, sql);
             match result {
                 Progress::Pending => { push_reserved(&mut next, client); },
                 Progress::Advanced => { progress = true; push_reserved(&mut next, client); },
@@ -165,10 +172,15 @@ fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut
     return 0;
 }
 
-fn listen(port: i32, database: &mut File) -> i32 {
-    let mut state = crate::storage::load(&mut *database);
-    if state.revision < 0 { return 74; }
-    if state.revision == 0 && !crate::storage::save(&mut *database, &mut state, 0) { return 74; }
+fn listen(port: i32, database: &mut File, identity: &[u8], sql: bool) -> i32 {
+    let mut state = State { revision: 0, value: 0 };
+    if sql {
+        if !crate::db::initialize(&mut *database, &mut state) { return 74; }
+    } else {
+        state = crate::storage::load(&mut *database);
+        if state.revision < 0 { return 74; }
+        if state.revision == 0 && !crate::storage::save(&mut *database, &mut state, 0) { return 74; }
+    }
     let mut bytes = buffer();
     let allocated = try_resize(&mut bytes, 4096, 0u8);
     match allocated {
@@ -181,7 +193,14 @@ fn listen(port: i32, database: &mut File) -> i32 {
     match bound {
         OpenResult::Opened(handle) => {
             let mut listener = handle;
-            return serve(&mut listener, &mut bytes, &mut *database, &mut state);
+            if identity.len() > 0 {
+                let configured = enable_tls(&mut listener, &*identity);
+                match configured {
+                    FileStatus::Ok => {},
+                    FileStatus::Error(code) => { return 78; },
+                }
+            }
+            return serve(&mut listener, &mut bytes, &mut *database, &mut state, sql);
         },
         OpenResult::Error(code) => { return 69; },
         OpenResult::MemoryLimit => { return 74; },
@@ -191,7 +210,7 @@ fn listen(port: i32, database: &mut File) -> i32 {
 
 fn port_number() -> i32 {
     if arg_count() == 1 { return 7878; }
-    if arg_count() != 2 { return -1; }
+    if arg_count() > 5 { return -1; }
     let mut bytes = b"     ";
     let argument = arg_bytes(1, &mut bytes);
     match argument {
@@ -210,29 +229,91 @@ fn port_number() -> i32 {
     }
 }
 
-fn run(port: i32) -> i32 {
-    if !enable_termination_notifications() { return 74; }
+fn open_store(sql: bool) -> OpenResult {
+    if sql {
+        let name = b"counter.sqlite3";
+        return open_database(&name);
+    }
     let path = b"counter.db";
-    let opened = try_open_locked(&path);
+    return try_open_locked(&path);
+}
+
+fn run(port: i32, identity: &[u8], sql: bool) -> i32 {
+    if !enable_termination_notifications() { return 74; }
+    let opened = open_store(sql);
     match opened {
         OpenResult::Opened(handle) => {
             let mut database = handle;
-            return listen(port, &mut database);
+            return listen(port, &mut database, &*identity, sql);
         },
-        OpenResult::Error(code) => { return 73; },
+        OpenResult::Error(code) => {
+            if sql { return 75; }
+            return 73;
+        },
         OpenResult::MemoryLimit => { return 74; },
         OpenResult::AllocationFailed => { return 74; },
     }
 }
 
+fn option_matches(index: i32, expected: &[u8]) -> bool {
+    let mut flag = b"        ";
+    let option = arg_bytes(index, &mut flag);
+    match option {
+        ArgStatus::Copied(count) => {
+            if count != expected.len() { return false; }
+            for i in 0..count {
+                if flag[i] != expected[i] { return false; }
+            }
+            return true;
+        },
+        ArgStatus::Missing => { return false; },
+        ArgStatus::TooSmall(required) => { return false; },
+        ArgStatus::TooLong => { return false; },
+    }
+}
+
+fn identity_path(output: &mut [u8], sql: bool) -> i32 {
+    let mut index = 2;
+    if sql {
+        let backend = b"--sqlite";
+        if !option_matches(index, &backend) { return -1; }
+        index = index + 1;
+    }
+    if arg_count() <= index { return 0; }
+    let tls = b"--tls";
+    if !option_matches(index, &tls) { return -1; }
+    let path = arg_bytes(index + 1, &mut *output);
+    match path {
+        ArgStatus::Copied(length) => {
+            if length == 0 { return -1; }
+            return length;
+        },
+        ArgStatus::Missing => { return -1; },
+        ArgStatus::TooSmall(required) => { return -1; },
+        ArgStatus::TooLong => { return -1; },
+    }
+}
+
 fn main() -> i32 {
     let port = port_number();
-    if port < 1 || port > 65535 {
-        let usage = b"Usage: counter-service [PORT]\n";
+    let mut path = b"                                                                                                                                                                                                                                                                ";
+    let sql = arg_count() == 3 || arg_count() == 5;
+    let length = identity_path(&mut path, sql);
+    if port < 1 || port > 65535 || length < 0 {
+        let usage = b"Usage: counter-service [PORT [--sqlite] [--tls IDENTITY.pem]]\n";
         write_stderr(&usage);
         return 64;
     }
-    let result = run(port);
+    let result = run(port, &path[0..length], sql);
+    if result == 75 || (sql && result == 74) {
+        let failed = b"Cannot use counter.sqlite3. Check SQLite support, permissions and available resources.\n";
+        write_stderr(&failed);
+        return result;
+    }
+    if result == 78 {
+        let config = b"Cannot enable HTTPS. Check OpenSSL 3 and the PEM certificate and private key.\n";
+        write_stderr(&config);
+    }
     if result == 69 {
         let busy = b"Cannot listen on this port. Try a different port.\n";
         write_stderr(&busy);

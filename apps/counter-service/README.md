@@ -25,18 +25,82 @@ The first request returns `{"value":0}` on a new database. The update returns
 current value. Check that value before retrying. Both numbers must be integers
 from 0 to 2147483647.
 
+## Use SQLite on Linux
+
+Install the SQLite development headers before building the server. On Debian
+and Ubuntu install `libsqlite3-dev`. Run the server with `--sqlite` to store
+the counter in `counter.sqlite3` in the working directory.
+
+```sh
+.oxid/bin/counter-service 7878 --sqlite
+```
+
+You can start another instance on a different port in the same directory.
+Both read the same row. Each update checks the current value and saves the
+new value in one transaction. HTTP 409 means another update changed the
+value. HTTP 503 means the database is busy. Wait briefly, read the current
+value and decide whether to retry.
+
+The SQLite and default file stores are independent. Switching stores leaves
+the other file unchanged. Use SQLite's backup tools for a live database.
+
+## Use HTTPS on Linux
+
+Build with the OpenSSL 3 development headers installed. On Debian and Ubuntu,
+install `libssl-dev` and `openssl`. The server also needs `libssl.so.3` at runtime.
+
+Use a certificate valid for `127.0.0.1`. Put its PEM certificate chain and
+matching unencrypted private key in a single file outside the project.
+Allow only the service account to read it. Pass the file as the final
+argument (up to 256 bytes).
+
+```sh
+.oxid/bin/counter-service 8443 --tls "$HOME/certs/server.pem"
+```
+
+In another terminal, use the public CA certificate to verify the server.
+
+```sh
+curl --cacert "$HOME/certs/ca.pem" https://127.0.0.1:8443/counter
+```
+
+To combine HTTPS and SQLite, put `--sqlite` before `--tls`.
+
+```sh
+.oxid/bin/counter-service 8443 --sqlite --tls "$HOME/certs/server.pem"
+```
+
+The server accepts TLS 1.2 and 1.3. If it cannot load the identity, it exits
+without serving requests. HTTPS does not restrict which local users can update
+the counter.
+
 ## Running the service
 
 - Use a trusted machine. Anyone who can reach the local port can read and
-  change the counter. The service listens on IPv4 loopback and uses plain HTTP.
+  change the counter. The service listens on IPv4 loopback. Plain HTTP is the default.
 - Send one HTTP/1.1 request per connection. Include `Host` and, for updates,
   `Content-Length`. Keep the JSON body within 512 bytes and the entire
   request within 4096 bytes. Chunked uploads are unsupported.
 - Up to eight requests can be in progress. Each connection has five seconds
   after acceptance to complete. Press Ctrl+C to stop the service.
-- Only one process can open the database for updates. A successful write
+- Only one process can open `counter.db` for updates. A successful write
   syncs the new record before replying. If a connection drops, read the
   counter again to see whether the update took effect.
 - Stop the service before copying `counter.db` for backup. On restart it uses
   the newest intact record of the last two. If both records are unreadable,
   restore a backup before restarting. An empty file starts a new counter.
+
+## Measure local HTTPS updates
+
+With the Linux release binary built, run the following command from this
+directory. It starts a temporary server and uses a separate database. It
+requires Python 3.12 and the OpenSSL command-line tool.
+
+```sh
+python3 ../../scripts/load_counter_service.py .oxid/bin/counter-service \
+  --clients 8 --seconds 60 --output /tmp/counter-results.json
+```
+
+Pass `--sqlite` to measure the SQLite store. Each successful request adds one. The report records request latency,
+conflicts and successful updates. The test restarts the server and checks
+that the saved value equals the number of successful updates.

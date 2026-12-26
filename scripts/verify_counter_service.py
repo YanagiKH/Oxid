@@ -13,6 +13,9 @@ import resource
 import shutil
 import signal
 import socket
+import ssl
+import sqlite3
+import tempfile
 import subprocess
 import threading
 import time
@@ -58,8 +61,9 @@ def response(reply):
     return reply.status, json.loads(data)
 
 
-def exchange(port, body=None, path="/counter"):
-    conn = http.client.HTTPConnection(HOST, port, timeout=10)
+def exchange(port, body=None, path="/counter", context=None):
+    conn = (http.client.HTTPSConnection(HOST, port, timeout=10, context=context)
+            if context else http.client.HTTPConnection(HOST, port, timeout=10))
     try:
         if body is None:
             conn.request("GET", path)
@@ -70,12 +74,12 @@ def exchange(port, body=None, path="/counter"):
         conn.close()
 
 
-def update(port, expected, value):
-    return exchange(port, {"expected": expected, "value": value})
+def update(port, expected, value, context=None):
+    return exchange(port, {"expected": expected, "value": value}, context=context)
 
 
-def read_value(port, expected):
-    result = exchange(port)
+def read_value(port, expected, context=None):
+    result = exchange(port, context=context)
     require(result == (200, {"value": expected}), f"expected {expected}, got {result}")
 
 
@@ -87,9 +91,15 @@ def short_write():
 
 
 @contextmanager
-def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False):
+def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False, identity=None, context=None,
+            sqlite=False):
     port = free_port()
-    with subprocess.Popen([*command, str(port)], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+    args = [*command, str(port)]
+    if sqlite:
+        args.append("--sqlite")
+    if identity:
+        args += ["--tls", identity]
+    with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                           preexec_fn=short_write if limit else None,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
@@ -98,7 +108,7 @@ def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False):
                 if child.poll() is not None:
                     raise ValueError(f"service failed at startup ({child.returncode}): {child.stderr.read()!r}")
                 try:
-                    read_value(port, initial)
+                    read_value(port, initial, context)
                     break
                 except ConnectionRefusedError:
                     require(time.monotonic() < deadline, "server did not start")
@@ -117,12 +127,12 @@ def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False):
                 child.wait()
 
 
-def race(port, current):
+def race(port, current, context=None):
     gate = threading.Barrier(8, timeout=10)
 
     def submit(value):
         gate.wait()
-        return value, update(port, current, value)
+        return value, update(port, current, value, context)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(submit, range(101, 109)))
@@ -132,7 +142,7 @@ def race(port, current):
     for proposed, result in results:
         require(result == (200 if proposed == winner else 409, {"value": winner}),
                 f"incorrect concurrent update response: {results}")
-    read_value(port, winner)
+    read_value(port, winner, context)
     return winner
 
 
@@ -171,11 +181,126 @@ def connections(port, value):
     read_value(port, value)
 
 
+@contextmanager
+def test_identity():
+    # Never copy private keys into the source package or the uploaded evidence.
+    with tempfile.TemporaryDirectory(prefix="oxid-test-") as folder:
+        root = Path(folder)
+        cert = root / "cert.pem"
+        key = root / "key.pem"
+        identity = root / "server.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=30)
+        identity.write_bytes(cert.read_bytes() + key.read_bytes())
+        yield identity, cert, key
+
+
+def secure_requests(command, cwd, env):
+    with test_identity() as (identity, cert, key):
+        for invalid in (key, cert, cert.parent / "missing.pem"):
+            run([*command, str(free_port()), "--tls", invalid], cwd, env, 78,
+                b"Cannot enable HTTPS. Check OpenSSL 3 and the PEM certificate and private key.\n")
+        trust = ssl.create_default_context(cafile=str(cert))
+        with serving(command, cwd, env, 0, identity=identity, context=trust) as port:
+            # An unfinished handshake must not prevent other requests.
+            with socket.create_connection((HOST, port), timeout=10) as stalled:
+                stalled.sendall(b"\x16\x03")
+                for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                    exact = ssl.create_default_context(cafile=str(cert))
+                    exact.minimum_version = exact.maximum_version = version
+                    read_value(port, 0, exact)
+                try:
+                    exchange(port, context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+                except ssl.SSLCertVerificationError:
+                    pass
+                else:
+                    raise ValueError("an untrusted certificate was accepted")
+                try:
+                    exchange(port)
+                except (http.client.RemoteDisconnected, ConnectionResetError):
+                    pass
+                else:
+                    raise ValueError("TLS endpoint allowed a plaintext request")
+                require(update(port, 0, 100, trust) == (200, {"value": 100}), "HTTPS update failed")
+            winner = race(port, 100, trust)
+        with serving(command, cwd, env, winner, identity=identity, context=trust):
+            pass
+    (cwd / "counter.db").unlink()
+    return ["tls-invalid-identity", "tls-1.2", "tls-1.3", "tls-incomplete-handshake",
+            "tls-untrusted-certificate", "tls-reject-plaintext", "https-update",
+            "https-eight-simultaneous-updates", "https-restart"]
+
+
+def database_requests(command, cwd, env):
+    database = cwd / "counter.sqlite3"
+    with test_identity() as (identity, cert, _):
+        trust = ssl.create_default_context(cafile=str(cert))
+        options = {"identity": identity, "context": trust, "sqlite": True}
+        with serving(command, cwd, env, 0, **options) as first:
+            require(database.exists() and not (cwd / "counter.db").exists(), "wrong storage backend")
+            with serving(command, cwd, env, 0, **options) as second:
+                require(update(first, 0, 1, trust) == (200, {"value": 1}), "initial transaction failed")
+                read_value(second, 1, trust)
+                require(update(second, 0, 2, trust) == (409, {"value": 1}), "stale process update")
+                db = sqlite3.connect(database, isolation_level=None, timeout=2)
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("UPDATE counter SET value = 123")
+                    read_value(first, 1, trust)
+                    require(update(second, 1, 4, trust) == (503, {"error": True}), "writer lock ignored")
+                    db.execute("ROLLBACK")
+                    db.execute("BEGIN")
+                    require(db.execute("SELECT value FROM counter").fetchone() == (1,), "incorrect row")
+                    require(update(first, 1, 9, trust) == (503, {"error": True}), "commit lock ignored")
+                    db.execute("ROLLBACK")
+                    read_value(second, 1, trust)
+                    require(update(first, 1, 2147483647, trust) == (200, {"value": 2147483647}),
+                            "failed update after rollback")
+                    require(db.execute("SELECT value FROM counter").fetchone() == (2147483647,),
+                            "SQLite reader did not observe committed value")
+                finally:
+                    db.close()
+                gate = threading.Barrier(2, timeout=10)
+
+                def write(pair):
+                    port, value = pair
+                    gate.wait()
+                    return update(port, 2147483647, value, trust)
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    replies = list(pool.map(write, [(first, 12), (second, 34)]))
+                winners = [body["value"] for code, body in replies if code == 200]
+                require(len(winners) == 1 and winners[0] in (12, 34), f"lost update: {replies}")
+                for reply in replies:
+                    require(reply in [(200, {"value": winners[0]}), (409, {"value": winners[0]}),
+                                      (503, {"error": True})], f"invalid concurrent response: {reply}")
+                read_value(first, winners[0], trust)
+                read_value(second, winners[0], trust)
+        with serving(command, cwd, env, winners[0], **options) as port:
+            require(update(port, winners[0], 0, trust) == (200, {"value": 0}), "reset failed")
+    db = sqlite3.connect(database)
+    try:
+        require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "database integrity failed")
+        require(db.execute("SELECT id,value FROM counter").fetchall() == [(1, 0)], "unexpected rows")
+    finally:
+        db.close()
+    database.write_bytes(b"not an SQLite database")
+    run([*command, str(free_port()), "--sqlite"], cwd, env, 74,
+        b"Cannot use counter.sqlite3. Check SQLite support, permissions and available resources.\n")
+    require(database.read_bytes() == b"not an SQLite database", "damaged database was overwritten")
+    database.unlink()
+    return ["sqlite-https", "sqlite-isolation", "sqlite-conflict", "sqlite-busy-writer",
+            "sqlite-commit-rollback", "sqlite-second-reader", "sqlite-two-process-writers",
+            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database"]
+
+
 def exercise(command, cwd, env, native):
     cases = []
     db = cwd / "counter.db"
-    for args in (["0"], ["65536"], ["abc"], ["1", "2"]):
-        run([*command, *args], cwd, env, 64, b"Usage: counter-service [PORT]\n")
+    for args in (["0"], ["65536"], ["abc"], ["1", "2"], ["1", "--tls", ""], ["1", "--ssl", "unknown"]):
+        run([*command, *args], cwd, env, 64, b"Usage: counter-service [PORT [--sqlite] [--tls IDENTITY.pem]]\n")
     require(not db.exists(), "invalid arguments created a database")
     cases.append("invalid-ports")
     with ExitStack() as shutdown:
@@ -243,6 +368,9 @@ def exercise(command, cwd, env, native):
             pass
         cases += ["short-write-recovery", "restart-after-kill"]
         db.unlink()
+    if platform.system() == "Linux":
+        cases += secure_requests(command, cwd, env)
+        cases += database_requests(command, cwd, env)
     return cases
 
 
@@ -255,7 +383,7 @@ def verify(compiler, llvm, output):
     for relative in (PROJECT, Path("packages/file_io"), Path("packages/json"),
                      Path("packages/utf8_text"), Path("packages/core_types")):
         shutil.copytree(ROOT / relative, source / relative,
-                        ignore=shutil.ignore_patterns(".oxid", "oxid.lock", "counter.db"))
+                        ignore=shutil.ignore_patterns(".oxid", "oxid.lock", "counter.db", "counter.sqlite3*"))
     environment = dict(os.environ, OXID_LLVM_BIN=str(llvm), OXID_CACHE_DIR=str(output / "cache"))
     environment.pop("OXID_PATH", None)
     run([compiler, "check"], project, environment)

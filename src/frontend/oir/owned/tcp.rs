@@ -2,8 +2,19 @@
 use super::*;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 
+#[cfg(target_os = "linux")]
+#[path = "tls.rs"]
+pub(super) mod tls;
+
+#[cfg(target_os = "linux")]
+type Identity = std::cell::OnceCell<tls::Context>;
+#[cfg(not(target_os = "linux"))]
+type Identity = ();
+
 pub(super) enum Endpoint {
-    Listener(TcpListener),
+    Listener(TcpListener, Identity),
+    #[cfg(target_os = "linux")]
+    Encrypted(std::rc::Rc<tls::Session>),
     Stream(TcpStream),
 }
 
@@ -29,10 +40,10 @@ impl Endpoint {
     fn listen(port: u16) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
-        Ok(Self::Listener(listener))
+        Ok(Self::Listener(listener, Default::default()))
     }
 
-    fn accept(listener: &TcpListener) -> std::io::Result<Self> {
+    fn accept(listener: &TcpListener, _identity: &Identity) -> std::io::Result<Self> {
         let (socket, _) = listener.accept()?;
         socket.set_nonblocking(true)?;
         #[cfg(target_os = "macos")]
@@ -53,6 +64,10 @@ impl Endpoint {
                 return Err(std::io::Error::last_os_error());
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(context) = _identity.get() {
+            return Ok(Self::Encrypted(std::rc::Rc::new(context.accept(socket)?)));
+        }
         Ok(Self::Stream(socket))
     }
 
@@ -70,7 +85,9 @@ impl Endpoint {
             Handle(0)
         }
         match self {
-            Self::Listener(value) => FileKind::Listening(raw(value)),
+            Self::Listener(value, _) => FileKind::Listening(raw(value)),
+            #[cfg(target_os = "linux")]
+            Self::Encrypted(session) => FileKind::Encrypted(std::rc::Rc::clone(session)),
             Self::Stream(value) => FileKind::Stream(raw(value)),
         }
     }
@@ -99,16 +116,50 @@ impl Heap {
         };
         // SAFETY: This live, registered tail has been initialized with an Endpoint.
         // Reserving another header never reallocates any existing payload.
-        let listener = unsafe {
+        let (listener, identity) = unsafe {
             if node.as_ref().capacity != TCP_NODE {
                 return Ok(OpenValue::Error(22));
             }
-            let Endpoint::Listener(listener) = &*node.as_ptr().add(1).cast::<Endpoint>() else {
+            let Endpoint::Listener(listener, identity) = &*node.as_ptr().add(1).cast::<Endpoint>()
+            else {
                 return Ok(OpenValue::Error(22));
             };
-            listener
+            (listener, identity)
         };
-        self.open_endpoint(|| Endpoint::accept(listener))
+        self.open_endpoint(|| Endpoint::accept(listener, identity))
+    }
+
+    pub(in crate::frontend::oir::owned) fn enable_tls(
+        &self,
+        file: &FileDescriptor,
+        path: &[u8],
+    ) -> Result<std::result::Result<(), i32>> {
+        let Some(node) = self.locate_file(file)? else {
+            return Ok(Err(9));
+        };
+        // SAFETY: a live TCP node owns an initialized endpoint. The shared
+        // borrow ends before any following operation can release the node.
+        let endpoint = unsafe {
+            if node.as_ref().capacity != TCP_NODE {
+                return Ok(Err(22));
+            }
+            &*node.as_ptr().add(1).cast::<Endpoint>()
+        };
+        let Endpoint::Listener(_, identity) = endpoint else {
+            return Ok(Err(22));
+        };
+        #[cfg(target_os = "linux")]
+        {
+            if identity.get().is_some() {
+                return Ok(Err(22));
+            }
+            Ok(tls::Context::load(path).and_then(|ctx| identity.set(ctx).map_err(|_| 22)))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (identity, path);
+            Ok(Err(38))
+        }
     }
 
     fn open_endpoint(

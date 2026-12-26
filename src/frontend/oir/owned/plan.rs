@@ -417,6 +417,10 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .witness
                 .experimental_function(Function::TryAccept)
                 .is_some()
+            || self
+                .witness
+                .experimental_function(Function::EnableTls)
+                .is_some()
     }
     pub(super) fn has_file_wait(&self) -> bool {
         self.witness
