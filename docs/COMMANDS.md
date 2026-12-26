@@ -53,6 +53,7 @@ oxid build
 | `oxid build` | Build `.oxid/bin/NAME` as a native executable. |
 | `oxid build --profile dev` | Build without native optimization; used when no profile is set. |
 | `oxid build --profile release` | Enable native optimization for the program and runtime. |
+| `oxid profile .oxid/bin/hello` | [Measure elapsed time, CPU time and peak memory](TYPED_PROJECTS.md#measure-a-native-program). |
 | `oxid build --incremental` | Reuse a matching native object when available. |
 | `oxid build --reproducible` | Use stable relative paths in native runtime errors. |
 | `oxid fmt FILE` | Print formatted source without modifying the file. |

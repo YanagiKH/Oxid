@@ -12,6 +12,7 @@ mod frontend;
 mod https;
 mod lsp_cli;
 mod migration_cli;
+mod profile_cli;
 mod program_arguments;
 mod program_environment;
 mod program_termination;
@@ -22,7 +23,11 @@ mod project_registry;
 mod project_vendor;
 
 fn main() {
-    let mut invocation = match program_arguments::Invocation::parse(std::env::args_os().collect()) {
+    let arguments: Vec<_> = std::env::args_os().collect();
+    if arguments.get(1).is_some_and(|arg| arg == "profile") {
+        std::process::exit(profile_cli::dispatch(&arguments[2..]));
+    }
+    let mut invocation = match program_arguments::Invocation::parse(arguments) {
         Ok(invocation) => invocation,
         Err(message) => argument_error(message),
     };

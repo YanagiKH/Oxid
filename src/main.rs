@@ -3242,6 +3242,7 @@ fn help() {
     println!("  oxid fmt <file.ox>                Print formatted source");
     println!("  oxid fmt --check [--workspace]   Check project formatting");
     println!("  oxid fmt --write [--workspace]   Format project source files");
+    println!("  oxid profile EXECUTABLE         Measure runtime, CPU time and peak resident memory");
     println!("  oxid build --timings            Show build times by stage");
     println!("  oxid lsp --stdio                 Start editor diagnostics and formatting");
     println!("  oxid doctor --native              Check native build tools");

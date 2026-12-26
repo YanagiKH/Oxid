@@ -113,6 +113,53 @@ rustc --edition=2021 client.rs -L native=dist\pricing-v1 -o dist\pricing-v1\rust
 dist\pricing-v1\rust-client.exe
 ```
 
+### Generate Rust bindings
+
+Add `--rust` to create `oxid_library.rs` beside the C header. For example,
+build the pricing function as a static library:
+
+```sh
+oxid --edition typed-preview library --rust --kind static \
+  --export crate::line_total --profile release --output dist/pricing-rust pricing.ox
+```
+
+Save as `total.rs`:
+
+```rust
+#[path = "dist/pricing-rust/oxid_library.rs"]
+mod pricing;
+
+fn main() {
+    // Link the archive built alongside this module.
+    let pricing = unsafe { pricing::Library::linked() };
+    assert_eq!(pricing.call([1250, 3, 2]), Ok(1875));
+    assert_eq!(pricing.call([1250, 3, 0]), Err(2));
+}
+```
+
+```sh
+rustc --edition=2021 total.rs -L native=dist/pricing-rust
+```
+
+Use one matching Oxid library per executable. Libraries share symbol names
+even when argument types differ. Before calling `Library::linked()`, ensure
+that the linker and, for shared libraries, the loader select the trusted
+library built with this module. Keep it loaded for the lifetime of all handle
+copies. The file hashes in `metadata.json` help check the pair.
+
+The module fixes the argument count at compile time. Pass `[]` for a function
+with no arguments. The build flags select the method:
+
+| Flags | Example | Result |
+|---|---|---|
+| `--rust` | `pricing.call([1250, 3, 2])` | An integer or Boolean, or the error status |
+| `--rust --callback` | `pricing.visit([1250, 3, 2], \|total\| println!("{total}"))` | Calls the closure once on success. A Rust panic that unwinds resumes after the native call returns. |
+| `--rust --batch` | `pricing.batch(&[[1250, 3, 2]], &mut totals)` | Writes one `i32` per row. On failure, `BatchError` gives the status and completed row count. |
+
+Batch inputs and outputs stay owned by Rust. Pass an output slice with one
+slot per input row. A length mismatch leaves the output untouched. Boolean
+rows produce `0` or `1`.
+
 ## Python
 
 Save as `client.py` and run `python3 client.py`:

@@ -16,6 +16,7 @@ pub struct Options {
     pub export: String,
     pub release: bool,
     pub linkage: Linkage,
+    pub rust: bool,
     pub fuel: usize,
     pub(super) delivery: Delivery,
     pub json: bool,
@@ -233,12 +234,20 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     let mut profile = None;
     let mut linkage = None;
     let mut fuel = None;
+    let mut rust = false;
     let mut delivery = Delivery::Output;
     let mut separated = false;
     let mut words = arguments.into_iter().skip(1);
     while let Some(word) = words.next() {
         if word == "--" && !separated {
             separated = true;
+            continue;
+        }
+        if !separated && word == "--rust" {
+            if rust {
+                return invalid("use --rust only once", json);
+            }
+            rust = true;
             continue;
         }
         if !separated && matches!(word.as_str(), "--callback" | "--batch") {
@@ -357,6 +366,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
         export,
         release,
         linkage,
+        rust,
         delivery,
         fuel,
         json,
@@ -606,7 +616,19 @@ mod tests {
             panic!("expected callback library");
         };
         assert_eq!(request[0].delivery, Delivery::Callback);
-        for invalid in ["--callback", "--callback=true", "--batch"] {
+        assert!(!request[0].rust);
+        words.push("--rust".into());
+        let Route::TypedLibrary { request } = super::super::options::route(&words) else {
+            panic!("expected Rust bindings");
+        };
+        assert!(request[0].rust);
+        for invalid in [
+            "--callback",
+            "--callback=true",
+            "--batch",
+            "--rust",
+            "--rust=true",
+        ] {
             words.push(invalid.into());
             assert!(matches!(
                 super::super::options::route(&words),
@@ -703,6 +725,7 @@ mod tests {
             export: "crate::answer".into(),
             release: false,
             linkage: Linkage::Shared,
+            rust: false,
             fuel: MAX_FUEL,
             delivery: Delivery::Output,
             json: false,

@@ -105,6 +105,43 @@ Both project formatting commands cover the entry, its modules and the tests
 declared in `oxid.toml`. Add `--workspace` to select every member or `-p NAME`
 to select one.
 
+## Measure a native program
+
+Build the program first. Use `oxid build --timings` to see how long compilation
+takes. Then run the executable with `oxid profile` to measure its runtime.
+
+```sh
+oxid build --profile release
+oxid profile .oxid/bin/hello
+oxid profile --json hello.json .oxid/bin/hello
+```
+
+On Windows, use `.oxid\bin\hello.exe`. Supply the path to an executable you
+trust. Relative paths start in the working directory. Pass the program's
+arguments after `--`, for example `oxid profile .oxid/bin/reader -- "input file.txt"`.
+
+The program runs once with the current working directory, environment and
+standard streams. Its exit code is returned to the caller. On Linux and macOS,
+a program terminated by a signal returns 128 plus the signal number.
+
+The summary goes to standard error. Use `--json` with a new file name to keep
+the report separate from program output. An existing file stops the command
+before the program starts. The report omits arguments and environment values.
+
+| JSON field | Meaning |
+|---|---|
+| `elapsed_us` | Elapsed microseconds including process startup and time spent waiting. |
+| `user_cpu_us` | CPU microseconds spent running user code. |
+| `system_cpu_us` | CPU microseconds spent in the operating system. |
+| `peak_resident_bytes` | Peak resident memory reported by the OS, or peak working set on Windows. |
+| `exit_code` | Exit code, or `null` when a signal ended the program. |
+| `signal` | Unix signal number, or `null` for a normal exit. |
+
+CPU time includes all threads and can exceed elapsed time. Peak memory
+includes startup overhead. On Linux and macOS the OS may include work done by
+children the program waited for. Windows reports the launched process alone.
+Repeat runs with identical inputs on the same machine when comparing builds.
+
 ## Edit with live diagnostics
 
 Configure your editor's language server command as `oxid lsp --stdio` and use
