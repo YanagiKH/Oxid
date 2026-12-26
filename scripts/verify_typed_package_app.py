@@ -3,13 +3,14 @@
 
 The optional native mode also rebuilds edited dependencies, preserves a previous
 executable on a failed build, and runs a deployed executable after deleting the
-copied source tree. This is R1 regression evidence, not v1 acceptance.
+copied source tree.
 """
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
 import subprocess
 import sys
@@ -87,6 +88,121 @@ class Runner:
             require(result.stdout == expected(payload, multiplier) and not result.stderr,
                     prefix + "-" + name + ": byte oracle mismatch")
 
+    def session(self, original, changed):
+        project = self.output / "byte-count"
+        self.command("session-new", [self.compiler, "new", project.name, "--edition", "typed-preview"], self.output)
+        self.command("session-smoke", [self.compiler, "test"], project)
+        for directory in ("src", "tests", "packages"):
+            shutil.copytree(APPLICATION / directory, project / directory, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".oxid", "oxid.lock"))
+        manifest = project / "oxid.toml"
+        template = manifest.read_text()
+        smoke = 'smoke = "tests/smoke.ox"'
+        require(template.count(smoke) == 1, "new project must declare its smoke test")
+        manifest.write_text(template.replace(smoke, 'counts = "tests/counts.ox"') +
+                            '\n[dependencies]\ncounts = "packages/counts"\nreport = "packages/report"\n')
+        self.cases("session-run", [self.compiler, "run"], project)
+        dependency = project / "packages/counts/src/lib.ox"
+        executable = project / ".oxid/bin/byte-count"
+        command = [self.compiler, "build", "--session", "--reproducible", "--message-format=json"]
+        log = self.report["build_session"] = []
+        stderr = self.output / "session.stderr"
+        with stderr.open("wb") as errors, subprocess.Popen(
+                command, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as child:
+            try:
+                def response(parsed, reused, cache):
+                    # Use the pipe directly so a buffered reader cannot hide a
+                    # complete event from the timeout check.
+                    deadline = time.monotonic() + 180
+                    payload = bytearray()
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(child.stdout, selectors.EVENT_READ)
+                        while True:
+                            remaining = deadline - time.monotonic()
+                            require(remaining > 0 and selector.select(remaining), "session build timed out")
+                            block = os.read(child.stdout.fileno(), 65536)
+                            require(block and len(payload) + len(block) <= 1024 * 1024,
+                                    "incomplete or excessive build output")
+                            payload.extend(block)
+                            if payload.endswith(b"\n"):
+                                rows = [json.loads(line) for line in payload.splitlines()]
+                                if rows[-1].get("kind") == "build-session":
+                                    break
+                    log.append(rows)
+                    save(self.output / "session.json", log)
+                    require(rows[-1] == {"schema_version": 1, "edition": "typed-preview",
+                            "kind": "build-session", "success": cache is not None,
+                            "parsed_modules": parsed, "reused_modules": reused},
+                            "unexpected parsed module counts or session status")
+                    events = [row["status"] for row in rows if row.get("kind") == "build-cache"]
+                    require(events == ([] if cache is None else [cache]), "unexpected native object reuse")
+                    if cache is None:
+                        require(any(row.get("kind") == "diagnostic" and row.get("severity") == "error"
+                                    for row in rows), "edited private API was not rejected")
+                    return digest(executable)
+
+                def rebuild(source, parsed, reused, cache):
+                    dependency.write_text(source)
+                    child.stdin.write(b"\n")
+                    child.stdin.flush()
+                    return response(parsed, reused, cache)
+
+                first = response(3, 0, "miss")
+                require(rebuild(original, 0, 3, "hit") == first, "warm build changed executable")
+                updated = rebuild(changed, 1, 2, "miss")
+                require(updated != first, "same-size dependency edit was ignored")
+                private = changed.replace("pub fn observe(", "fn observe(")
+                require(private != changed, "visibility edit location changed")
+                require(rebuild(private, 1, 2, None) == updated, "failed build replaced executable")
+                require(rebuild(changed, 1, 2, "hit") == updated, "restored source changed executable")
+                child.stdin.close()
+                require(child.wait(timeout=10) == 0 and not child.stdout.read() and not stderr.read_bytes(),
+                        "unclean session exit")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+        # The changed counting rule must fail the original test, then pass
+        # when the declared test uses the new expected line counts.
+        test = project / "tests/counts.ox"
+        check = [self.compiler, "test", "--message-format=json"]
+        failure = self.command("session-original-test", check, project, failure=True)
+        results = [json.loads(line) for line in failure.stdout.splitlines()]
+        require(any(row.get("kind") == "test-result" and row.get("name") == "counts"
+                    and row.get("exit_status") == 2 and row.get("success") is False for row in results),
+                "the original test missed the change to line counting")
+        original_test = test.read_text()
+        expected_lines = "line_count(&totals) != 2"
+        require(original_test.count(expected_lines) == 3, "line count expectations changed")
+        test.write_text(original_test.replace(expected_lines, "line_count(&totals) != 4"))
+        passed = self.command("session-updated-test", check, project)
+        results = [json.loads(line) for line in passed.stdout.splitlines()]
+        require(any(row.get("kind") == "test-result" and row.get("name") == "counts"
+                    and row.get("exit_status") == 0 and row.get("success") is True for row in results),
+                "the updated test failed after rebuilding")
+        deploy = self.output / "session-deployment"
+        deploy.mkdir()
+        published = deploy / "byte-count"
+        shutil.copy2(executable, published)
+        shutil.rmtree(project / ".oxid")
+        self.command("session-clean", [self.compiler, "build", "--reproducible"], project)
+        require(digest(executable) == digest(published) == updated, "incremental and clean executable bytes differ")
+        self.command("session-lock", [self.compiler, "lock", "--offline"], project)
+        archive = self.output / "byte-count.oxpkg.tar"
+        self.command("session-package", [self.compiler, "package", "--frozen", "--output", archive], project)
+        checksum = self.report["session_package_sha256"] = digest(archive)
+        shutil.rmtree(project)
+        restored = self.output / "session-restored"
+        self.command("session-extract", [self.compiler, "package", "--extract", archive,
+                                         "--sha256", checksum, "--output", restored], self.output)
+        self.command("session-offline-test", [self.compiler, "test", "--frozen"], restored / "source")
+        self.command("session-offline-build", [self.compiler, "build", "--frozen", "--reproducible"],
+                     restored / "source")
+        require(digest(restored / "source/.oxid/bin/byte-count") == updated, "offline rebuild changed executable")
+        shutil.rmtree(restored)
+        self.cases("session-deployed", [published], deploy, multiplier=2, env={"PATH": ""})
+        self.report["session_executable_sha256"] = digest(published)
+
     def check(self, native):
         project = self.output / "application"
         shutil.copytree(APPLICATION, project, ignore=shutil.ignore_patterns(".oxid", "oxid.lock"))
@@ -116,6 +232,7 @@ class Runner:
         old = "totals.lines = totals.lines + 1;"
         require(original.count(old) == 1, "dependency edit location changed")
         changed = original.replace(old, "totals.lines = totals.lines + 2;")
+        self.session(original, changed)
         dependency.write_text(changed)
         self.cases("edited-interpreted", [self.compiler, "run"], project, multiplier=2)
         self.command("rebuild", [self.compiler, "build"], project)
@@ -159,7 +276,7 @@ def verify(args):
                for path in sorted(APPLICATION.rglob("*"))
                if path.is_file() and ".oxid" not in path.parts and path.name != "oxid.lock"}
     report = {"schema": "oxid-typed-package-application-v1", "status": "running",
-              "scope": "R1 application regression; not v1 acceptance", "native": args.native,
+              "scope": "byte-count project and deployment", "native": args.native,
               "source_sha256": sources, "controller_sha256": digest(Path(__file__)),
               "cases_per_execution": len(CASES), "compilers": []}
     try:

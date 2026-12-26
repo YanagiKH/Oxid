@@ -1132,6 +1132,26 @@ moving an unchanged relative source layout preserves executable bytes.
 still checked, and the runtime and executable are rebuilt. The cache reports
 `hit`, `miss` or `unavailable`. [Build details](../rfcs/0039-reproducible-native-builds.md).
 
+For a series of edits, keep the compiler running in your terminal.
+
+```sh
+oxid build --session --profile release
+```
+
+The first build starts immediately. Save your edits and press Enter to rebuild.
+Close standard input to exit with the last build's status. The same command
+works with `--workspace` or `--package NAME` and enables native object reuse.
+
+Each build reloads the manifests, dependency graph, lock and sources. Within
+each graph the compiler reuses a parsed module only when its path, position
+and bytes still match. It checks visibility, types and ownership again.
+Closing the session discards the parsed modules.
+
+For scripts, add `--message-format=json`. Wait for a `build-session` record
+with `success`, `parsed_modules` and `reused_modules` before sending a blank
+line (LF or CRLF). Counts include each copy of a shared dependency in the
+graphs checked for the workspace lock.
+
 ## Share source packages
 
 Use Linux or macOS on x86_64 or ARM64 to create and extract source packages.

@@ -5,7 +5,9 @@ use super::{
     diagnostic::{json_string, Diagnostic},
     oir,
     options::{self, EntryPolicy, Operation, Route},
-    project::{budget::Allocator, ProjectLimits, ProjectSources, SyntaxFlavor},
+    project::{
+        budget::Allocator, incremental::ModuleCache, ProjectLimits, ProjectSources, SyntaxFlavor,
+    },
     source::SourceMap,
 };
 use sha2::{Digest, Sha256};
@@ -185,11 +187,58 @@ fn prepare_package_with_limits<'a>(
     prepare_package_with_editor(packages, entry_override, limits, None)
 }
 
+/// A session owns at most one previous set of parsed files. No package
+/// capabilities, dependency fingerprints or semantic results survive a build.
+#[derive(Default)]
+pub(crate) struct BuildSession {
+    cache: ModuleCache,
+}
+impl BuildSession {
+    pub(crate) fn begin(&mut self) {
+        self.cache.begin();
+    }
+
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        self.cache.counts()
+    }
+
+    pub(crate) fn prepare<'a>(
+        &mut self,
+        packages: &'a [PackageSpec],
+    ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
+        prepare_package_with_cache(
+            packages,
+            None,
+            ProjectLimits::default(),
+            None,
+            Some(&mut self.cache),
+        )
+    }
+
+    pub(crate) fn retain(&mut self, prepared: PreparedPackageProject<'_>) {
+        let project = match prepared.sources {
+            PreparedSources::Single(project) => project,
+            PreparedSources::Packages(packages) => packages.project,
+        };
+        self.cache.retain(project);
+    }
+}
+
 fn prepare_package_with_editor<'a>(
     packages: &'a [PackageSpec],
     entry_override: Option<&Path>,
     limits: ProjectLimits,
     overlay: Option<&super::project::editor_sources::SourceOverlay<'_>>,
+) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
+    prepare_package_with_cache(packages, entry_override, limits, overlay, None)
+}
+
+fn prepare_package_with_cache<'a>(
+    packages: &'a [PackageSpec],
+    entry_override: Option<&Path>,
+    limits: ProjectLimits,
+    overlay: Option<&super::project::editor_sources::SourceOverlay<'_>>,
+    cache: Option<&mut ModuleCache>,
 ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
     packages::validate_graph(packages, entry_override).map_err(|error| {
         PackagePreparationError {
@@ -203,24 +252,29 @@ fn prepare_package_with_editor<'a>(
             .to_str()
             .expect("validated UTF-8 entry");
         #[cfg(not(windows))]
-        let project = if let Some(overlay) = overlay {
+        let project = if let Some(cache) = cache {
+            ProjectSources::load_typed_incremental(entry, limits, cache)?
+        } else if let Some(overlay) = overlay {
             ProjectSources::load_typed_editor(entry, limits, overlay)?
         } else {
             ProjectSources::load_typed(entry, limits)?
         };
         #[cfg(windows)]
-        let project = ProjectSources::load_local_package_entry(
+        let project = ProjectSources::load_local_package_cached(
             &packages[0],
             Path::new(entry),
             limits,
             overlay,
+            cache,
         )?;
         return Ok(PreparedPackageProject {
             sources: PreparedSources::Single(project),
             dependencies: Vec::new(),
         });
     }
-    let sources = if overlay.is_some() {
+    let sources = if let Some(cache) = cache {
+        PackageSources::load_syntax_cached(packages, entry_override, limits, None, Some(cache))?
+    } else if overlay.is_some() {
         PackageSources::load_with_editor(packages, entry_override, limits, overlay)?
     } else {
         PackageSources::load(packages, entry_override, limits)?

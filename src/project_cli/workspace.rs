@@ -517,7 +517,11 @@ impl Workspace {
             .map_or_else(|| self.defaults.clone(), |index| vec![index]))
     }
 
-    pub(super) fn execute(&self, options: &Options) -> Result<i32, String> {
+    pub(super) fn execute(
+        &self,
+        options: &Options,
+        mut sessions: Option<&mut Vec<frontend::BuildSession>>,
+    ) -> Result<i32, String> {
         options.validate_lock_options()?;
         let mut selected = self.selected(options)?;
         if options.command() == "fmt" {
@@ -655,6 +659,9 @@ impl Workspace {
         if let Some(timings) = &mut timings {
             timings.record("Resolve dependencies");
         }
+        if let Some(caches) = sessions.as_mut() {
+            caches.resize_with(scope.len(), frontend::BuildSession::default);
+        }
         let mut prepared = Vec::new();
         let mut files = 0usize;
         let mut bytes = 0usize;
@@ -693,22 +700,25 @@ impl Workspace {
                 } else {
                     None
                 };
-            let session =
-                match frontend::prepare_package_project(&graphs[slot].specs, entry.as_deref()) {
-                    Ok(session) => session,
-                    Err(error) if options.command() == "lock" => return Err(error.message()),
-                    Err(error) => {
-                        return Ok(error.report(
-                            if options.command() == "run" {
-                                frontend::PackageCommand::Run
-                            } else {
-                                frontend::PackageCommand::Check
-                            },
-                            options.json(),
-                            process,
-                        ))
-                    }
-                };
+            let preparation = match sessions.as_mut() {
+                Some(caches) => caches[slot].prepare(&graphs[slot].specs),
+                None => frontend::prepare_package_project(&graphs[slot].specs, entry.as_deref()),
+            };
+            let session = match preparation {
+                Ok(session) => session,
+                Err(error) if options.command() == "lock" => return Err(error.message()),
+                Err(error) => {
+                    return Ok(error.report(
+                        if options.command() == "run" {
+                            frontend::PackageCommand::Run
+                        } else {
+                            frontend::PackageCommand::Check
+                        },
+                        options.json(),
+                        process,
+                    ))
+                }
+            };
             add_usage(&session, &mut files, &mut bytes)?;
             prepared.push(session);
         }
@@ -811,6 +821,14 @@ impl Workspace {
                 bytes,
             );
         }
+        let incremental = build_options.incremental || sessions.is_some();
+        let retain = |projects: Vec<frontend::PreparedPackageProject<'_>>| {
+            if let Some(caches) = sessions {
+                for (cache, project) in caches.iter_mut().zip(projects) {
+                    cache.retain(project);
+                }
+            }
+        };
         if options.command() != "check" {
             for (selection, &index) in selected.iter().enumerate() {
                 let slot = scope
@@ -830,6 +848,7 @@ impl Workspace {
                     prepared[slot].workspace_preflight(options.json(), process, false, process)
                 };
                 if status != 0 {
+                    retain(prepared);
                     return Ok(status);
                 }
             }
@@ -874,7 +893,7 @@ impl Workspace {
                         .to_str()
                         .ok_or("workspace output path must be UTF-8")?,
                     managed: true,
-                    incremental: build_options.incremental,
+                    incremental,
                 }
             } else {
                 frontend::PackageCommand::Check
@@ -900,6 +919,7 @@ impl Workspace {
             };
             output(options, &format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"workspace-member\",\"member\":{},\"status\":{}}}", json_string(&member.path), json_string(state)), &format!("{}: {state}", member.path))?;
         }
+        retain(prepared);
         if failed == 0 {
             if let Some(mut timings) = timings {
                 timings.record("Build selected members");
