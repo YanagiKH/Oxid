@@ -379,6 +379,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::SqliteOpen
             | Function::Spawn
             | Function::ConnectIpv4
+            | Function::ConnectTlsIpv4
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
@@ -390,6 +391,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Function::OpenAsync => FileOpenMode::Async,
                     Function::Spawn => FileOpenMode::Child,
                     Function::ConnectIpv4 => FileOpenMode::Connect,
+                    Function::ConnectTlsIpv4 => FileOpenMode::ConnectTls,
                     Function::SqliteOpen => FileOpenMode::Sqlite,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),
@@ -439,19 +441,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                             .range(&value, start, end)
                             .map_err(|failure| heap_failure(failure, span))?;
                         if bytes.len() >= copied.len() {
-                            Ok(byte_buffer::OpenValue::Error(
-                                if cfg!(all(
-                                    target_os = "windows",
-                                    target_env = "msvc",
-                                    target_arch = "x86_64",
-                                    target_pointer_width = "64",
-                                    target_endian = "little"
-                                )) {
-                                    38
-                                } else {
-                                    36
-                                },
-                            ))
+                            Ok(byte_buffer::OpenValue::too_long())
                         } else {
                             let length = bytes.len();
                             copied[..length].copy_from_slice(bytes);
@@ -464,19 +454,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                             .vector_range(&value, byte_buffer::VectorElement::U8, start, end)
                             .map_err(|failure| heap_failure(failure, span))?;
                         if bytes.len() >= copied.len() {
-                            Ok(byte_buffer::OpenValue::Error(
-                                if cfg!(all(
-                                    target_os = "windows",
-                                    target_env = "msvc",
-                                    target_arch = "x86_64",
-                                    target_pointer_width = "64",
-                                    target_endian = "little"
-                                )) {
-                                    38
-                                } else {
-                                    36
-                                },
-                            ))
+                            Ok(byte_buffer::OpenValue::too_long())
                         } else {
                             let length = bytes.len();
                             copied[..length].copy_from_slice(bytes);

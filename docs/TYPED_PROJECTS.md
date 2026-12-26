@@ -580,6 +580,21 @@ Use a numeric IPv4 address and a port from 1 to 65535. This client sends
 [plain TCP](../spec/typed-preview.md#outbound-tcp) traffic. Keep passwords
 and other private data off the connection.
 
+### Verify a TLS server on Linux
+
+For an encrypted connection, replace both uses of `connect_ipv4` in the
+client above with `connect_tls_ipv4`. Set the address to a TLS server whose
+certificate lists that IP address. For example, use `b"127.0.0.1:8443"`
+with the [HTTPS counter](../apps/counter-service/README.md#use-https-on-linux)
+if its certificate includes `IP:127.0.0.1`.
+
+Install the OpenSSL 3 development headers before building the client.
+OpenSSL checks the system trust store. For a private server, set
+`SSL_CERT_FILE` to a PEM file containing the trusted CA certificate.
+Wait for `poll_connect` to succeed before sending data. Error 71 means the
+handshake failed. Check the certificate chain, expiration and IP address.
+See [TLS client behavior](../spec/typed-preview.md#tls-clients-on-linux).
+
 ## Accept local TCP connections
 
 Use `std::net::listen_loopback(port)` to listen on `127.0.0.1`. Choose a

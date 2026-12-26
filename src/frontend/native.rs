@@ -552,10 +552,10 @@ fn compile_inner(
         } else {
             ""
         };
-        let tcp = if uses_file_op(&[13, 14, 15, 26, 27]) {
+        let tcp = if uses_file_op(&[13, 14, 15, 26, 27, 28]) {
             fs::write(workspace.0.join("experimental_connect.c"), CONNECT_CORE).map_err(io)?;
             fs::write(workspace.0.join("experimental_tcp.c"), TCP_CORE).map_err(io)?;
-            if uses_file_op(&[15]) {
+            if uses_file_op(&[15, 28]) {
                 fs::write(workspace.0.join("experimental_tls.c"), TLS_CORE).map_err(io)?;
                 "#define OXID_TCP_RUNTIME 1\n#define OXID_TLS_RUNTIME 1\n"
             } else {

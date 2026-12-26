@@ -8,7 +8,7 @@
 use super::{Inventory, Item};
 
 const FIRST_EXTENSION: usize = 64 + EXTRA.len();
-pub(super) const LOGICAL_BITS: usize = FIRST_EXTENSION + 2;
+pub(super) const LOGICAL_BITS: usize = FIRST_EXTENSION + 3;
 const _: () = assert!(LOGICAL_BITS - FIRST_EXTENSION <= 4);
 type Groups = [[u64; 4]; 3];
 

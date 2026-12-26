@@ -845,9 +845,10 @@ fn file_operation<W: PlanWitness>(
         Function::Terminate => 25,
         Function::ConnectIpv4 => 26,
         Function::PollConnect => 27,
+        Function::ConnectTlsIpv4 => 28,
         _ => unreachable!("closed file primitive"),
     };
-    let opening = matches!(code, 0 | 1 | 6..=10 | 13 | 16 | 23 | 26);
+    let opening = matches!(code, 0 | 1 | 6..=10 | 13 | 16 | 23 | 26 | 28);
     let file = if opening {
         "null".to_owned()
     } else {

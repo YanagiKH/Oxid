@@ -12,9 +12,14 @@ type Identity = std::cell::OnceCell<tls::Context>;
 type Identity = ();
 
 unsafe extern "C" {
-    fn oxid_connect_open(bytes: *const u8, length: i32, socket: *mut usize, state: *mut i32)
-        -> i32;
-    fn oxid_connect_poll(socket: usize) -> i32;
+    fn oxid_connect_open(
+        bytes: *const u8,
+        length: i32,
+        socket: *mut usize,
+        state: *mut i32,
+        tls: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    fn oxid_connect_poll(socket: usize, tls: *mut std::ffi::c_void, state: *mut i32) -> i32;
     fn oxid_connect_close(socket: usize);
 }
 
@@ -108,32 +113,48 @@ impl Endpoint {
             },
             Self::Listener(value, _) => FileKind::Listening(raw(value)),
             #[cfg(target_os = "linux")]
-            Self::Encrypted(session) => FileKind::Encrypted(std::rc::Rc::clone(session)),
+            Self::Encrypted(session) => match session.status() {
+                0 => FileKind::Encrypted(std::rc::Rc::clone(session)),
+                code => FileKind::SocketError(code),
+            },
             Self::Stream(value) => FileKind::Stream(raw(value)),
         }
     }
 }
 
 impl Heap {
-    pub(super) fn connect_ipv4(&mut self, address: &[u8]) -> Result<OpenValue> {
+    pub(super) fn connect_ipv4(&mut self, address: &[u8], secure: bool) -> Result<OpenValue> {
         if !supported_host() {
             return Ok(OpenValue::Error(38));
         }
         self.open_endpoint(|| {
             let mut socket = 0;
             let mut state = 0;
-            // SAFETY: open_file checked the length. Neither the address nor
-            // the two stack outputs are retained beyond this call.
+            let mut session = std::ptr::null_mut();
+            // SAFETY: file_open_mode checked the length. Neither the address
+            // nor the stack output pointers are retained beyond this call.
             let error = unsafe {
                 oxid_connect_open(
                     address.as_ptr(),
                     address.len() as i32,
                     &mut socket,
                     &mut state,
+                    if secure {
+                        &mut session
+                    } else {
+                        std::ptr::null_mut()
+                    },
                 )
             };
             if error != 0 {
                 return Err(std::io::Error::from_raw_os_error(error));
+            }
+            #[cfg(target_os = "linux")]
+            if secure {
+                // SAFETY: Successful secure open transfers one live descriptor
+                // and an SSL session borrowing that descriptor.
+                let stream = unsafe { tls::Session::client(session, socket, state) };
+                return Ok(Endpoint::Encrypted(std::rc::Rc::new(stream)));
             }
             Ok(Endpoint::Client(
                 Client(socket),
@@ -156,15 +177,17 @@ impl Heap {
             }
             &*node.as_ptr().add(1).cast::<Endpoint>()
         };
-        let Endpoint::Client(socket, state) = endpoint else {
-            return Ok(Err(22));
+        let status = match endpoint {
+            Endpoint::Client(socket, state) => {
+                // SAFETY: The registry owns this socket throughout the poll.
+                // The state cell is exclusively updated by this call.
+                unsafe { oxid_connect_poll(socket.0, std::ptr::null_mut(), state.as_ptr()) }
+            }
+            #[cfg(target_os = "linux")]
+            Endpoint::Encrypted(session) => session.poll_connect(),
+            _ => return Ok(Err(22)),
         };
-        if state.get() == 11 {
-            // SAFETY: The registry owns this socket throughout the poll.
-            // Reading SO_ERROR clears it. Keep the final result for later calls.
-            state.set(unsafe { oxid_connect_poll(socket.0) });
-        }
-        Ok(match state.get() {
+        Ok(match status {
             0 => Ok(()),
             code => Err(code),
         })

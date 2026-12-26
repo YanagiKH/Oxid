@@ -1,4 +1,4 @@
-/* OpenSSL 3 server transport shared by the interpreter and native executables.
+/* OpenSSL 3 transport shared by the interpreter and native executables.
  * Load the library only for an explicit TLS request. No plaintext fallback.
  * Each listener owns one SSL_CTX, each accepted stream owns one SSL. */
 #ifndef _POSIX_C_SOURCE
@@ -27,7 +27,9 @@
     X(SSL_CTX_use_PrivateKey_file) X(SSL_CTX_check_private_key) \
     X(SSL_new) X(SSL_free) X(SSL_set_fd) X(SSL_set_accept_state) X(SSL_ctrl) \
     X(SSL_pending) X(SSL_read) X(SSL_write) X(SSL_get_error) X(SSL_shutdown) \
-    X(ERR_clear_error)
+    X(TLS_client_method) X(SSL_CTX_set_verify) X(SSL_CTX_set_default_verify_paths) \
+    X(SSL_get0_param) X(X509_VERIFY_PARAM_set1_ip) X(SSL_set_connect_state) \
+    X(SSL_do_handshake) X(SSL_get_verify_result) X(ERR_clear_error)
 
 #define OXID_TLS_DECL(name) __typeof__(name) *p_##name;
 static struct { OXID_TLS_SYMBOLS(OXID_TLS_DECL) int ready; } oxid_ssl;
@@ -93,6 +95,34 @@ void *oxid_tls_session(void *ctx, int fd) {
     return session;
 }
 
+/* The same four network-order bytes select the peer and its required
+ * certificate IP address. OpenSSL retains its own copy of the address. */
+int32_t oxid_tls_client(int fd, const uint8_t *ip, void **out) {
+    if (pthread_once(&oxid_ssl_once, oxid_load_ssl) || !oxid_ssl.ready) return ENOSYS;
+    oxid_ssl.p_ERR_clear_error();
+    SSL_CTX *ctx = oxid_ssl.p_SSL_CTX_new(oxid_ssl.p_TLS_client_method());
+    if (!ctx) return EIO;
+    oxid_ssl.p_SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    if (oxid_ssl.p_SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL) != 1 ||
+        oxid_ssl.p_SSL_CTX_set_default_verify_paths(ctx) != 1) {
+        oxid_ssl.p_SSL_CTX_free(ctx);
+        return EIO;
+    }
+    SSL *client = oxid_ssl.p_SSL_new(ctx);
+    oxid_ssl.p_SSL_CTX_free(ctx);
+    if (!client) return EIO;
+    X509_VERIFY_PARAM *param = oxid_ssl.p_SSL_get0_param(client);
+    if (!param || oxid_ssl.p_X509_VERIFY_PARAM_set1_ip(param, ip, 4) != 1 ||
+        oxid_ssl.p_SSL_set_fd(client, fd) != 1) {
+        oxid_ssl.p_SSL_free(client);
+        return EIO;
+    }
+    oxid_ssl.p_SSL_ctrl(client, SSL_CTRL_MODE, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER, NULL);
+    oxid_ssl.p_SSL_set_connect_state(client);
+    *out = client;
+    return 0;
+}
+
 int32_t oxid_tls_pending(void *session) {
     return oxid_ssl.p_SSL_pending(session);
 }
@@ -112,6 +142,7 @@ static int32_t oxid_tls_call(void *session, int operation, void *bytes, int32_t 
     errno = 0;
     int n = operation == 0 ? oxid_ssl.p_SSL_read(session, bytes, length)
         : operation == 1 ? oxid_ssl.p_SSL_write(session, bytes, length)
+        : operation == 3 ? oxid_ssl.p_SSL_do_handshake(session)
         : oxid_ssl.p_SSL_shutdown(session);
     if (n <= 0 && operation != 2) {
         int system_error = errno;
@@ -129,6 +160,13 @@ static int32_t oxid_tls_call(void *session, int operation, void *bytes, int32_t 
     return n;
 }
 
+int32_t oxid_tls_handshake(void *session) {
+    int32_t result = oxid_tls_call(session, 3, NULL, 0);
+    if (result == -11 || result == -EINTR) return 11;
+    if (result != 1 || oxid_ssl.p_SSL_get_verify_result(session) != X509_V_OK) return EPROTO;
+    return 0;
+}
+
 int32_t oxid_tls_read(void *session, uint8_t *bytes, int32_t length) {
     return length > 0 ? oxid_tls_call(session, 0, bytes, length) : 0;
 }
@@ -144,6 +182,10 @@ int32_t oxid_tls_identity(const uint8_t *bytes, int32_t length, void **out) {
     (void)bytes; (void)length; (void)out;
     return 38;
 }
+int32_t oxid_tls_client(int fd, const uint8_t *ip, void **out) {
+    (void)fd; (void)ip; (void)out; return 38;
+}
+int32_t oxid_tls_handshake(void *session) { (void)session; return 38; }
 void oxid_tls_free_identity(void *ctx) { (void)ctx; }
 void *oxid_tls_session(void *ctx, int fd) { (void)ctx; (void)fd; return NULL; }
 int32_t oxid_tls_pending(void *session) { (void)session; return 0; }

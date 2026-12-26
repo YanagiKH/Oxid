@@ -6,7 +6,7 @@
 #include "experimental_tls.c"
 #define OXID_TLS_ENDPOINT 1
 #endif
-/* Outbound state is the poll result. A positive result prevents I/O. */
+/* Client state holds TCP progress, TLS handshake progress or a final result. */
 enum { OXID_LISTENING = -2, OXID_ACCEPTED = -1 };
 typedef struct {
     oxid_socket handle;
@@ -120,20 +120,24 @@ static int32_t open_endpoint(oxid_byte_heap *heap, oxid_file *file, int32_t port
 }
 
 static int32_t connect_endpoint(oxid_byte_heap *heap, const uint8_t *bytes,
-    int32_t length, oxid_file_open_result *result) {
+    int32_t length, int secure, oxid_file_open_result *result) {
     if (length >= 4096) { result->tag = 1; result->value.error = ENAMETOOLONG; return 0; }
     oxid_allocation *node = NULL;
     int32_t status = reserve_file_node(heap, OXID_TCP_NODE, result, &node);
     if (status || !node) return status;
     uintptr_t raw;
     int32_t state;
-    int32_t error = oxid_connect_open(bytes, length, &raw, &state);
+    void *session = NULL;
+    int32_t error = oxid_connect_open(bytes, length, &raw, &state, secure ? &session : NULL);
     if (error) {
         unlink_node(heap, node);
         result->tag = 1; result->value.error = error;
         return 0;
     }
     *endpoint_for(node) = (oxid_endpoint){ .handle = (oxid_socket)raw, .state = state };
+#ifdef OXID_TLS_ENDPOINT
+    endpoint_for(node)->tls = session;
+#endif
     node->initialized = 0;
     result->tag = 0;
     result->value.file = (oxid_file){ node->identity, 0 };
@@ -141,9 +145,13 @@ static int32_t connect_endpoint(oxid_byte_heap *heap, const uint8_t *bytes,
 }
 
 static int32_t poll_connection(oxid_endpoint *endpoint) {
-    if (!endpoint || endpoint->state < 0) return 22;
-    if (endpoint->state == 11) endpoint->state = oxid_connect_poll((uintptr_t)endpoint->handle);
-    return endpoint->state;
+    if (!endpoint || endpoint->state == OXID_LISTENING || endpoint->state == OXID_ACCEPTED)
+        return 22;
+    void *tls = NULL;
+#ifdef OXID_TLS_ENDPOINT
+    tls = endpoint->tls;
+#endif
+    return oxid_connect_poll((uintptr_t)endpoint->handle, tls, &endpoint->state);
 }
 
 static int wait_endpoint(oxid_socket handle, int32_t milliseconds) {
@@ -162,9 +170,9 @@ static int wait_endpoint(oxid_socket handle, int32_t milliseconds) {
 
 static void socket_delivery(oxid_endpoint *endpoint, int operation, int reading,
     uint8_t *bytes, int32_t length, int32_t milliseconds, oxid_binary_result *result) {
-    if (operation != 4 && endpoint->state > 0) {
+    if (operation != 4 && (endpoint->state > 0 || endpoint->state == OXID_HANDSHAKING)) {
         result->tag = reading ? 2 : 1;
-        result->value = endpoint->state;
+        result->value = endpoint->state == OXID_HANDSHAKING ? 11 : endpoint->state;
     } else if (operation == 12) {
 #ifdef OXID_TLS_ENDPOINT
         if (milliseconds >= 0 && endpoint->tls && endpoint->state != OXID_LISTENING &&

@@ -67,9 +67,10 @@ pub(in crate::frontend) enum Item {
     Terminate,
     ConnectIpv4,
     PollConnect,
+    ConnectTlsIpv4,
 }
 impl Item {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 54] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -123,6 +124,7 @@ impl Item {
         Self::Terminate,
         Self::ConnectIpv4,
         Self::PollConnect,
+        Self::ConnectTlsIpv4,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -166,6 +168,7 @@ impl Item {
             Self::Terminate => "terminate",
             Self::ConnectIpv4 => "connect_ipv4",
             Self::PollConnect => "poll_connect",
+            Self::ConnectTlsIpv4 => "connect_tls_ipv4",
             Self::TryWait => "try_wait",
             Self::Spawn => "spawn",
             Self::AllocationId => "allocation_id",
@@ -214,6 +217,7 @@ impl Item {
             | Self::SqliteCancel
             | Self::Spawn
             | Self::ConnectIpv4
+            | Self::ConnectTlsIpv4
             | Self::TryWait
             | Self::Terminate
             | Self::PollConnect
@@ -244,6 +248,7 @@ impl Item {
                     | Self::TryAccept
                     | Self::EnableTls
                     | Self::ConnectIpv4
+                    | Self::ConnectTlsIpv4
                     | Self::PollConnect
             ) =>
             {
@@ -308,6 +313,7 @@ impl Item {
             Self::Terminate => Function::Terminate,
             Self::ConnectIpv4 => Function::ConnectIpv4,
             Self::PollConnect => Function::PollConnect,
+            Self::ConnectTlsIpv4 => Function::ConnectTlsIpv4,
             Self::TryWait => Function::TryWait,
             Self::Spawn => Function::Spawn,
             Self::AllocationId => Function::AllocationId,
@@ -456,6 +462,7 @@ pub(in crate::frontend) enum Function {
     Terminate,
     ConnectIpv4,
     PollConnect,
+    ConnectTlsIpv4,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -499,7 +506,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -545,6 +552,7 @@ impl Function {
         Self::Terminate,
         Self::ConnectIpv4,
         Self::PollConnect,
+        Self::ConnectTlsIpv4,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -581,6 +589,7 @@ impl Function {
             Self::Terminate => Item::Terminate,
             Self::ConnectIpv4 => Item::ConnectIpv4,
             Self::PollConnect => Item::PollConnect,
+            Self::ConnectTlsIpv4 => Item::ConnectTlsIpv4,
             Self::TryWait => Item::TryWait,
             Self::Spawn => Item::Spawn,
             Self::AllocationId => Item::AllocationId,
@@ -625,6 +634,7 @@ impl Function {
             | Self::SqliteOpen
             | Self::Spawn
             | Self::ConnectIpv4
+            | Self::ConnectTlsIpv4
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll
             | Self::Close
@@ -676,9 +686,8 @@ impl Function {
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
-            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn | ConnectIpv4 => {
-                ([bytes(BorrowKind::Shared), unit, unit], 1)
-            }
+            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn | ConnectIpv4
+            | ConnectTlsIpv4 => ([bytes(BorrowKind::Shared), unit, unit], 1),
             ReadVariable => (
                 [
                     bytes(BorrowKind::Shared),
@@ -802,6 +811,7 @@ impl Item {
             Self::Terminate => 70,
             Self::ConnectIpv4 => 71,
             Self::PollConnect => 72,
+            Self::ConnectTlsIpv4 => 73,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -1291,7 +1301,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 45));
+        assert_eq!((all.enums(), all.functions()), (6, 46));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

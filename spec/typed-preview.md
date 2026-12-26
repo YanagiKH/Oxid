@@ -575,8 +575,25 @@ error 9.
 Until connected, read, write and readiness operations return the pending
 or failed status. Connected streams use the same transfer and EOF rules
 as [accepted TCP streams](#loopback-tcp). Closing or dropping a pending
-handle cancels the attempt. Clients use plain TCP without name resolution
-or TLS.
+handle cancels the attempt. The plain TCP client performs no name resolution
+or encryption.
+
+### TLS clients on Linux
+
+`std::net::connect_tls_ipv4(address: &[u8])` accepts the same numeric address
+and returns the same result type. It requires OpenSSL 3 on Linux. An
+unavailable TLS adapter returns error 38. Trust store setup can perform
+local file I/O. The TCP connection and TLS handshake are nonblocking.
+
+The client requires TLS 1.2 or later. It verifies the peer's certificate
+chain against the OpenSSL default trust paths and matches the IPv4 address
+against an IP entry in the certificate's subject alternative names.
+`poll_connect` returns error 11 until both TCP and TLS are ready. A failed
+handshake, invalid certificate or address mismatch returns error 71.
+The stream never falls back to plaintext. Before successful authentication
+no application bytes can be sent or received. For a pending transfer retry
+the same bytes. The client has no hostname or server name indication (SNI)
+support.
 
 ## Loopback TCP
 

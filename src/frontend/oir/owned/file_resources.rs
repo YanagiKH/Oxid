@@ -75,6 +75,7 @@ pub(in crate::frontend::oir::owned) enum FileOpenMode {
     Sqlite,
     Child,
     Connect,
+    ConnectTls,
 }
 
 pub(in crate::frontend::oir::owned) enum OpenValue {
@@ -82,6 +83,18 @@ pub(in crate::frontend::oir::owned) enum OpenValue {
     Error(i32),
     MemoryLimit,
     AllocationFailed,
+}
+
+impl OpenValue {
+    pub(in crate::frontend::oir::owned) fn too_long() -> Self {
+        #[cfg(target_os = "macos")]
+        let code = libc::ENAMETOOLONG;
+        #[cfg(target_os = "windows")]
+        let code = 38;
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let code = 36;
+        Self::Error(code)
+    }
 }
 
 /// Synchronous helper family below FileDelivery. Path backing arrays are paid
@@ -351,28 +364,7 @@ impl Heap {
         fuel: &mut usize,
     ) -> Result<OpenValue> {
         if path.len() >= PATH_BYTES {
-            #[cfg(target_os = "macos")]
-            let code = libc::ENAMETOOLONG;
-            #[cfg(all(
-                target_os = "windows",
-                target_env = "msvc",
-                target_arch = "x86_64",
-                target_pointer_width = "64",
-                target_endian = "little"
-            ))]
-            let code = 38;
-            #[cfg(not(any(
-                target_os = "macos",
-                all(
-                    target_os = "windows",
-                    target_env = "msvc",
-                    target_arch = "x86_64",
-                    target_pointer_width = "64",
-                    target_endian = "little"
-                )
-            )))]
-            let code = 36;
-            return Ok(OpenValue::Error(code));
+            return Ok(OpenValue::too_long());
         }
         let work = path
             .len()
@@ -380,8 +372,8 @@ impl Heap {
             .and_then(|n| n.checked_add(1))
             .ok_or(Failure::Fuel)?;
         *fuel = fuel.checked_sub(work).ok_or(Failure::Fuel)?;
-        if matches!(mode, FileOpenMode::Connect) {
-            return self.connect_ipv4(path);
+        if matches!(mode, FileOpenMode::Connect | FileOpenMode::ConnectTls) {
+            return self.connect_ipv4(path, matches!(mode, FileOpenMode::ConnectTls));
         }
         if matches!(mode, FileOpenMode::Child) {
             return self.spawn_child(path);
@@ -467,7 +459,9 @@ impl Heap {
             let flags = libc::O_CLOEXEC
                 | libc::O_NOCTTY
                 | match mode {
-                    FileOpenMode::Connect => unreachable!("socket opened separately"),
+                    FileOpenMode::Connect | FileOpenMode::ConnectTls => {
+                        unreachable!("socket opened separately")
+                    }
                     FileOpenMode::Child => unreachable!("child spawned separately"),
                     FileOpenMode::Sqlite => unreachable!("database opened separately"),
                     FileOpenMode::Read => libc::O_RDONLY,

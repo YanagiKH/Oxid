@@ -52,6 +52,15 @@ static int configure_socket(oxid_socket handle) {
 }
 #endif
 
+/* Standalone plain TCP programs do not link the OpenSSL adapter.
+ * The interpreter builds both adapters as distinct translation units. */
+#if defined(__linux__) && (defined(OXID_TLS_RUNTIME) || !defined(OXID_TCP_RUNTIME))
+#define OXID_CLIENT_TLS 1
+int32_t oxid_tls_client(int fd, const uint8_t *ip, void **out);
+int32_t oxid_tls_handshake(void *session);
+void oxid_tls_free_session(void *session);
+#endif
+enum { OXID_HANDSHAKING = -3 };
 
 /* Accept exactly four canonical decimal octets and a nonzero decimal port.
  * Never pass untrusted input to a resolver. */
@@ -97,7 +106,7 @@ static int connect_status(int error) {
 }
 
 int32_t oxid_connect_open(const uint8_t *bytes, int32_t length,
-    uintptr_t *socket_out, int32_t *state) {
+    uintptr_t *socket_out, int32_t *state, void **tls) {
     struct sockaddr_in address;
     int error = parse_ipv4(bytes, length, &address);
     if (error) return error;
@@ -112,22 +121,36 @@ int32_t oxid_connect_open(const uint8_t *bytes, int32_t length,
         release_socket(handle);
         return error;
     }
+    if (tls) {
+#ifdef OXID_CLIENT_TLS
+        error = oxid_tls_client(handle, (const uint8_t *)&address.sin_addr, tls);
+#else
+        error = 38;
+#endif
+        if (error) {
+            release_socket(handle);
+            return error;
+        }
+    }
     if (connect(handle, (const struct sockaddr *)&address, sizeof(address)) != 0) {
         error = connect_status(socket_error());
         if (error == 4) error = 11;
     }
     if (error && error != 11) {
+#ifdef OXID_CLIENT_TLS
+        if (tls) oxid_tls_free_session(*tls);
+#endif
         release_socket(handle);
         return error;
     }
     *socket_out = (uintptr_t)handle;
-    *state = error;
+    *state = !error && tls ? OXID_HANDSHAKING : error;
     return 0;
 }
 
 /* Writable includes refused connections. SO_ERROR is consumed by the
  * query, so the owner must retain the first definitive result. */
-int32_t oxid_connect_poll(uintptr_t raw) {
+static int32_t poll_tcp(uintptr_t raw) {
     oxid_socket handle = (oxid_socket)raw;
     int error = 0;
 #if defined(_WIN32)
@@ -150,6 +173,25 @@ int32_t oxid_connect_poll(uintptr_t raw) {
         return error == 4 ? 11 : error;
     }
     return connect_status(error);
+}
+
+/* Only TCP completion reads SO_ERROR. Later polls drive the TLS handshake
+ * or return the stored result, never restarting either stage. */
+int32_t oxid_connect_poll(uintptr_t raw, void *tls, int32_t *state) {
+    if (*state == 11) {
+        *state = poll_tcp(raw);
+        if (!*state && tls) *state = OXID_HANDSHAKING;
+    }
+    if (*state == OXID_HANDSHAKING) {
+#ifdef OXID_CLIENT_TLS
+        int32_t result = oxid_tls_handshake(tls);
+        if (result == 11) return 11;
+        *state = result;
+#else
+        *state = 38;
+#endif
+    }
+    return *state;
 }
 
 void oxid_connect_close(uintptr_t raw) {
