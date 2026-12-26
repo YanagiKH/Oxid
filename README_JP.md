@@ -143,7 +143,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [バイトカウンター](apps/byte-count/README.md)では、コマンドラインツールをローカルパッケージに分割する方法を紹介しています。
 
-[JSON ライブラリ](packages/json/README.md)でオブジェクトのフィールドを読み取れます。
+[JSON ライブラリ](packages/json/README.md)でオブジェクトのフィールドを読み取ったり、[UTF-8 文字列マップ](packages/text_map/README.md)で名前から値を検索したりできます。
 
 [ファイル処理ワーカー](apps/file-worker/README.md)でキュー、再試行、キャンセルを試せます。
 

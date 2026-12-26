@@ -143,7 +143,7 @@ Licensed under [MIT](LICENSE) or [Apache-2.0](LICENSE-APACHE).
 
 The [byte counter](apps/byte-count/README.md) shows how to split a command-line tool into local packages.
 
-Read an object's fields with the [JSON library](packages/json/README.md).
+Read fields with the [JSON library](packages/json/README.md) or look up values by name in a [UTF-8 text map](packages/text_map/README.md).
 
 Use the [file worker](apps/file-worker/README.md) to try job queues, retries and cancellation.
 

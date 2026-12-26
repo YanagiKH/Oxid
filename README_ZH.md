@@ -143,7 +143,7 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 [位元組計數器](apps/byte-count/README.md) 示範如何把命令列工具拆成本地套件。
 
-用 [JSON 函式庫](packages/json/README.md) 讀取物件欄位。
+用 [JSON 函式庫](packages/json/README.md) 讀取物件欄位，或用 [UTF-8 字串對照表](packages/text_map/README.md) 依名稱查值。
 
 用[檔案工作程序](apps/file-worker/README.md) 試用工作佇列、重試和取消功能。
 
