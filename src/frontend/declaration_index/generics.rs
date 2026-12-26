@@ -1988,6 +1988,14 @@ impl<'a, 's> Walker<'a, 's> {
                 return Ok(id);
             }
         }
+        if self.index.owned_vector_builder().is_some() {
+            return Err(owned_diagnostic::diagnostic(
+                "E0200",
+                "resolve",
+                format_args!("unknown local `{}`", owned_diagnostic::name(spelling)),
+                Some(name),
+            ));
+        }
         Err(error("unknown local variable", name))
     }
     fn expect(&self, actual: Type, expected: Type, at: Span) -> Result<(), Box<Diagnostic>> {
