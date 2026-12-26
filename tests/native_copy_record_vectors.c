@@ -254,11 +254,72 @@ static void checked_views_preserve_outputs_on_failure(void) {
     assert(oxid_vector_release(&execution_heap, &other, POINT) == 0);
     assert(__oxid_bytebuf_finish() == 0);
 }
+static void indexed_vector_lifetime_and_collisions(void) {
+    __oxid_bytebuf_start();
+    uint64_t fuel = enough();
+    oxid_vector values[65];
+    for (size_t i = 0; i < 65; ++i) {
+        assert(oxid_vector_new(POINT, &values[i]) == 0);
+        assert(oxid_vector_push(&execution_heap, &values[i], POINT, dense, &fuel) == 0);
+    }
+    /* Both a colliding older entry and a newer entry must remain accessible. */
+    assert(values[64].identity == values[0].identity + 64);
+    expect_values(&values[0], 1);
+    expect_values(&values[64], 1);
+    oxid_vector forged = values[64];
+    forged.length = 0;
+    assert(__oxid_vector_valid(&forged, POINT) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_valid(&values[64], OTHER) == OXID_BUFFER_DESCRIPTOR);
+    oxid_vector stale = values[0];
+    assert(oxid_vector_release(&execution_heap, &values[0], POINT) == 0);
+    assert(__oxid_vector_valid(&stale, POINT) == OXID_BUFFER_DESCRIPTOR);
+    expect_values(&values[64], 1);
+
+    /* An independent heap can issue the same identity, with different data.
+     * In particular, the adapter must never dereference an evicted node. */
+    oxid_byte_heap heap;
+    oxid_heap_init(&heap);
+    oxid_vector local = {0};
+    assert(oxid_vector_push(&heap, &local, OTHER, dense, &fuel) == 0);
+    assert(local.identity == stale.identity);
+    assert(__oxid_vector_valid(&local, OTHER) == OXID_BUFFER_DESCRIPTOR);
+    assert(oxid_vector_validate(&heap, &local, OTHER) == 0);
+    oxid_heap_cleanup(&heap);
+
+    oxid_vector original = values[64];
+    execution_heap.fault_boundary = COMMIT;
+    assert(oxid_vector_reserve(&execution_heap, &values[64], POINT, 200, &fuel) == OXID_ALLOCATION_FAILED);
+    assert(!memcmp(&original, &values[64], sizeof original));
+    assert(oxid_vector_reserve(&execution_heap, &values[64], POINT, 200, &fuel) == 0);
+    assert(original.identity != values[64].identity);
+    assert(__oxid_vector_valid(&original, POINT) == OXID_BUFFER_DESCRIPTOR);
+    expect_values(&values[64], 1);
+
+    oxid_bytebuf bytes = {0};
+    assert(oxid_bytebuf_reserve(&execution_heap, &bytes, 128, &fuel) == 0);
+    oxid_allocation *head = execution_heap.head;
+    assert(head->identity == bytes.identity);
+    assert(vector_heap_overlap(head, 1));
+    assert(vector_heap_overlap(data(head) + 127, 1));
+    assert(vector_heap_overlap((const void *)((uintptr_t)head - 1), 2));
+    assert(vector_heap_overlap(&execution_index, 1));
+    int32_t count = -1;
+    assert(__oxid_vector_view(&values[64], POINT, 0, 1, 1, (uint8_t **)data(head), &count)
+        == OXID_BUFFER_DESCRIPTOR);
+    assert(count == -1);
+    assert(oxid_bytebuf_release(&execution_heap, &bytes) == 0);
+    for (size_t i = 1; i < 65; ++i)
+        assert(oxid_vector_release(&execution_heap, &values[i], POINT) == 0);
+    assert(__oxid_bytebuf_finish() == 0);
+    assert(__oxid_vector_valid(&original, POINT) == OXID_BUFFER_DESCRIPTOR);
+    for (size_t i = 0; i < OXID_VECTOR_SLOTS; ++i) assert(!execution_index.vectors[i]);
+}
 int main(void) {
     _Static_assert(sizeof(oxid_vector)==16,"descriptor remains16 bytes");
     _Static_assert(sizeof(oxid_vector_header)==48,"header remains48 bytes");
     _Static_assert(sizeof(oxid_vector_record_leaf)==12,"schema leaf bytes");
     _Static_assert(sizeof(oxid_vector_record_schema)==24,"schema row bytes");
+    indexed_vector_lifetime_and_collisions();
     checked_views_preserve_outputs_on_failure();
     all_operations_and_copy_padding();
     exact_fuel_and_peak_limits();
