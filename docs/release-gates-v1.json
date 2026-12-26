@@ -11,7 +11,7 @@
         "Versioned language specification, support matrix, compatibility and migration rules, and conformance tests covering the stable semantics."
       ],
       "remaining": [
-        "The typed edition is experimental; stable semantics and their complete conformance suite are not implemented."
+        "The typed edition is experimental. Selected examples check values, errors and source positions in the interpreter and native profiles. Stable semantics and complete conformance coverage remain unfinished."
       ]
     },
     {
@@ -47,7 +47,7 @@
         "A concurrent HTTPS/database service with load, timeout, cancellation, restart, connection exhaustion and graceful-shutdown acceptance results."
       ],
       "remaining": [
-        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 loopback listeners and streams, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. Linux listeners support TLS 1.2 and 1.3 through OpenSSL 3. Multiple counter service processes can share SQLite transactions. Each process pools three readers and one writer, supports cancellable SQLite statements and reports request and connection counts. General threads, remote network I/O, general task cancellation and sustained load acceptance remain incomplete."
+        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 clients and loopback listeners, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. Linux listeners and clients support TLS 1.2 and 1.3 through OpenSSL 3. Clients verify certificate chains and IPv4 addresses. Multiple counter service processes can share SQLite transactions. Each process pools three readers and one writer, supports cancellable SQLite statements and reports request and connection counts. General threads, DNS resolution, TLS hostname verification, general task cancellation and sustained load acceptance remain incomplete."
       ]
     },
     {

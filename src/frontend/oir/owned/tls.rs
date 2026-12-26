@@ -1,9 +1,10 @@
 //! Each listener owns a context. OpenSSL retains its own reference to that
 //! context in each session, so streams can outlive the original listener.
 use super::Handle;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::net::TcpStream;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::ptr::NonNull;
 
 unsafe extern "C" {
@@ -36,7 +37,11 @@ impl Context {
         let session = unsafe { oxid_tls_session(self.0.as_ptr(), stream.as_raw_fd()) };
         let handle =
             NonNull::new(session).ok_or_else(|| std::io::Error::from_raw_os_error(libc::EIO))?;
-        Ok(Session { handle, stream })
+        Ok(Session {
+            handle,
+            stream,
+            client: None,
+        })
     }
 }
 
@@ -50,6 +55,7 @@ impl Drop for Context {
 pub(in super::super) struct Session {
     handle: NonNull<c_void>,
     stream: TcpStream,
+    client: Option<Cell<i32>>,
 }
 
 impl Drop for Session {
@@ -60,6 +66,38 @@ impl Drop for Session {
 }
 
 impl Session {
+    // SAFETY: This constructor takes unique ownership of the socket and
+    // session returned together by a successful secure connection attempt.
+    pub(super) unsafe fn client(session: *mut c_void, socket: usize, state: i32) -> Self {
+        Self {
+            handle: NonNull::new(session).expect("secure open requires an SSL session"),
+            // SAFETY: On Linux the returned socket is a newly allocated fd.
+            stream: unsafe { TcpStream::from_raw_fd(socket as i32) },
+            client: Some(Cell::new(state)),
+        }
+    }
+
+    pub(super) fn status(&self) -> i32 {
+        match self.client.as_ref().map(Cell::get) {
+            None => 0,
+            Some(state) if state < 0 => 11, // TLS handshake in progress
+            Some(state) => state,
+        }
+    }
+
+    pub(super) fn poll_connect(&self) -> i32 {
+        let Some(state) = &self.client else { return 22 };
+        // SAFETY: We own the socket and session. No other poll or transfer
+        // can access them until this synchronous call returns.
+        unsafe {
+            super::oxid_connect_poll(
+                self.stream.as_raw_fd() as usize,
+                self.handle.as_ptr(),
+                state.as_ptr(),
+            )
+        }
+    }
+
     pub(in super::super) fn wait(&self, ms: i32) -> Result<(), i32> {
         if ms < 0 {
             return Err(libc::EINVAL);
