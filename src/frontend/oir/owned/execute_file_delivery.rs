@@ -80,6 +80,20 @@ pub(in super::super) fn control_bytes() -> usize {
 }
 
 #[allow(dead_code)]
+struct WaitCarriers<V> {
+    operand: Operand,
+    read: Result<V>,
+    value: V,
+    decoded: Option<Scalar>,
+    milliseconds: i32,
+    duration: std::time::Duration,
+    status: std::result::Result<(), i32>,
+}
+pub(in super::super) fn wait_control_bytes<V>() -> usize {
+    size_of::<WaitCarriers<V>>()
+}
+
+#[allow(dead_code)]
 struct SeekCarriers<V> {
     operand: Operand,
     read: Result<V>,
@@ -545,6 +559,24 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Ok(0) if reading && !empty => Value::status(1, None, 0),
                     Ok(count) => Value::status(0, Some(count as i32), 4),
                     Err(code) => Value::status(if reading { 2 } else { 1 }, Some(code), 4),
+                }
+            }
+            Function::WaitReadable => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                let operand = Operand {
+                    local: LocalId(0),
+                    span,
+                };
+                let Some(Scalar::I32(milliseconds)) = self.read(frame, operand)?.narrow() else {
+                    return Err(bad("file wait duration type", span));
+                };
+                let access = self
+                    .heap
+                    .file_access(&file)
+                    .map_err(|failure| heap_failure(failure, span))?;
+                match access.wait_readable(milliseconds) {
+                    Ok(()) => Value::status(0, None, 0),
+                    Err(code) => Value::status(1, Some(code), 4),
                 }
             }
             Function::SeekAbsolute => {

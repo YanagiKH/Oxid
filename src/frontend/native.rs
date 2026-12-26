@@ -571,7 +571,7 @@ fn compile_inner(
         };
         fs::write(
             workspace.0.join("runtime.c"),
-            format!("{record_schemas}{owned_vectors}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
+            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{record_schemas}{owned_vectors}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
         )
         .map_err(io)?;
     }
@@ -767,7 +767,9 @@ fn compile_inner(
             "executable",
         ])
     };
-    if cfg!(target_os = "linux") && module.contains("declare void @__oxid_bytebuf_start()") {
+    if cfg!(target_os = "linux")
+        && (termination || module.contains("declare void @__oxid_bytebuf_start()"))
+    {
         link.push(OsString::from("-pthread"));
     }
     if cfg!(target_os = "macos") && settings.reproducible() {

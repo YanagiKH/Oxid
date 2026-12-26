@@ -4771,6 +4771,10 @@ fn execute_plan_policy<V: StoredValue, W: PlanWitness>(
                     byte_buffer::file_regular_control_bytes()
                 } else {
                     0
+                } + if plan.has_file_wait() {
+                    experimental::file_wait_control_bytes::<V>()
+                } else {
+                    0
                 } + if plan.has_file_seek() {
                     experimental::file_seek_control_bytes::<V>()
                 } else {
@@ -5008,6 +5012,10 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
                     0
                 } + if plan.has_regular_file_open() {
                     byte_buffer::file_regular_control_bytes()
+                } else {
+                    0
+                } + if plan.has_file_wait() {
+                    experimental::file_wait_control_bytes::<V>()
                 } else {
                     0
                 } + if plan.has_file_seek() {

@@ -55,6 +55,30 @@ impl Worker {
 }
 
 impl Reader {
+    pub(super) fn wait(&self, milliseconds: i32) -> Result<(), i32> {
+        let timeout =
+            std::time::Duration::from_millis(u64::try_from(milliseconds).map_err(|_| 22)?);
+        let state = self.state.lock().map_err(|_| 5)?;
+        let pending = |state: &mut State| {
+            !state.stopping
+                && state
+                    .ready
+                    .as_ref()
+                    .is_none_or(|block| matches!(block.result, Ok(n) if n > 0 && block.start == n))
+        };
+        let (mut state, _) = self
+            .changed
+            .wait_timeout_while(state, timeout, pending)
+            .map_err(|_| 5)?;
+        if state.stopping {
+            Err(9)
+        } else if pending(&mut state) {
+            Err(11)
+        } else {
+            Ok(())
+        }
+    }
+
     fn run(&self, fd: i32, mut bytes: Vec<u8>) {
         loop {
             if self.state.lock().unwrap().stopping {
@@ -127,5 +151,38 @@ impl Reader {
             }
             state = self.changed.wait(state).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn waiting_does_not_consume_bytes_or_treat_an_exhausted_block_as_readable() {
+        let reader = Reader::default();
+        assert_eq!(reader.wait(-1), Err(22));
+        assert_eq!(reader.wait(0), Err(11));
+        let start = Instant::now();
+        assert_eq!(reader.wait(5), Err(11));
+        assert!(start.elapsed() >= Duration::from_millis(5));
+        reader.state.lock().unwrap().ready = Some(Block {
+            bytes: vec![0, 42],
+            start: 0,
+            result: Ok(2),
+        });
+        assert_eq!(reader.wait(0), Ok(()));
+        let mut output = [0; 2];
+        assert_eq!(reader.read(&mut output[..1], true), Ok(1));
+        assert_eq!(reader.wait(i32::MAX), Ok(()));
+        assert_eq!(reader.read(&mut output[1..], true), Ok(1));
+        assert_eq!(output, [0, 42]);
+        assert_eq!(reader.wait(0), Err(11));
+        reader.state.lock().unwrap().ready.as_mut().unwrap().result = Ok(0);
+        assert_eq!(reader.wait(0), Ok(()));
+        reader.state.lock().unwrap().ready.as_mut().unwrap().result = Err(4);
+        assert_eq!(reader.wait(0), Ok(()));
+        assert_eq!(reader.read(&mut output, true), Err(4));
     }
 }
