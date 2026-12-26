@@ -187,8 +187,11 @@ Type `point.` to complete fields of a record parameter (`Point`, `&Point`, or
 follow unsaved declarations and module visibility. Partial names replace the
 whole identifier, including when the cursor is in its middle.
 
-Field completion supports records without type parameters. Use a local name,
-an imported name or alias, or a full path such as `crate::model::Point`.
+For generic records, specify the scalar type arguments. For example, type
+`point.` after declaring a parameter `point: &Point<i32>` or a local such as
+`let point = Point::<i32> { x: 20, y: 22 };`. Local names, imports, aliases
+and full paths such as `crate::model::Point<i32>` all work. The editor skips
+field suggestions when it would have to infer type arguments.
 
 Workspace checks include every member and declared test entry. Dependencies are
 resolved offline; prepare Git dependencies with ordinary project commands first.

@@ -70,7 +70,7 @@
         "LSP, formatter, test runner, debugger integration, versioned documentation and profiling support the same ordinary project workflow."
       ],
       "remaining": [
-        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and monomorphic record-field completion use unsaved editor buffers. GDB inspection includes flat numeric Copy records. Definitions for typed record reads and assignments link to the original field declarations. General receiver completion, navigation for other member uses, general aggregate debugging, publication of versioned language documentation and function-level profiling remain incomplete. The process profiler reports elapsed time, CPU time and peak resident memory. Projects can generate separate API pages for each package version."
+        "Typed project/workspace API generation uses checked sources, manifests and locks; live cross-file diagnostics, formatting, visible-name, qualified-module and record-field completion (including explicit scalar type arguments) use unsaved editor buffers. GDB inspection includes flat numeric Copy records. Definitions for typed record reads and assignments link to the original field declarations. General receiver completion, navigation for other member uses, general aggregate debugging, publication of versioned language documentation and function-level profiling remain incomplete. The process profiler reports elapsed time, CPU time and peak resident memory. Projects can generate separate API pages for each package version."
       ]
     },
     {

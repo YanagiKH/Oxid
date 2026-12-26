@@ -222,9 +222,10 @@ impl<'a, 's> Namespace<'a, 's> {
     pub(in crate::frontend) fn member_fields<'n>(
         &'n self,
         record: Record<'_, '_>,
+        arity: usize,
     ) -> Result<Option<Fields<'n>>, Box<Diagnostic>> {
         let (file, source) = self.member_file(record)?;
-        file.member_fields(source, record.name(), self.work)
+        file.member_fields(source, record.name(), arity, self.work)
     }
     pub(in crate::frontend) fn member_private_visible(
         &self,
