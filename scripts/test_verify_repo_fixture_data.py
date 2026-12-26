@@ -453,6 +453,11 @@ LIBRARY_PROJECTS = {
     "examples/typed-random": (
         "examples/typed-random/src/main.ox", "examples/typed-random/tests/stream.ox",
     ),
+    "packages/text_map": ("packages/text_map/src/lib.ox",),
+    "examples/typed-text-map": (
+        "examples/typed-text-map/src/main.ox",
+        "examples/typed-text-map/tests/map.ox",
+    ),
     "packages/utf8_stream": ("packages/utf8_stream/src/lib.ox",),
     "examples/typed-utf8-stream": (
         "examples/typed-utf8-stream/src/main.ox",
@@ -476,9 +481,9 @@ def compiler_and_library_predecessor_report(text):
     if len(data) != 1 or len(report) != 1:
         raise AssertionError("expected one complete repository summary and DATA summary")
     changes = ((data[0], {"data": 11}),
-               (report[0], {"language": 23 + len(FILE_WORKER_MEMBERS), "checks": 13,
-                            "members": 23 + len(FILE_WORKER_MEMBERS), "projects": 13,
-                            "runs": 5, "entries": 5, "project_runs": 5, "project_tests": 5}))
+               (report[0], {"language": 26 + len(FILE_WORKER_MEMBERS), "checks": 15,
+                            "members": 26 + len(FILE_WORKER_MEMBERS), "projects": 15,
+                            "runs": 6, "entries": 6, "project_runs": 6, "project_tests": 6}))
     edits = []
     for match, deltas in changes:
         for name, delta in deltas.items():
@@ -566,6 +571,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         library_members = {root / name for members in LIBRARY_PROJECTS.values() for name in members}
         library_examples = [root / "examples/typed-int-map", root / "examples/typed-json",
                             root / "examples/typed-logging", root / "examples/typed-random",
+                            root / "examples/typed-text-map",
                             root / "examples/typed-utf8-stream"]
         self.assertEqual({name: verify_repo.TYPED_MANIFEST_PROJECTS[name] for name in LIBRARY_PROJECTS},
                          LIBRARY_PROJECTS)
@@ -605,10 +611,12 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertEqual(len(verify_repo.TYPED_MANIFEST_PROJECTS.keys() - GENERIC_OWNED_VECTOR_PROJECTS.keys()
                              - CORE_TYPE_PROJECTS.keys() - LIBRARY_PROJECTS.keys()
                              - {"compiler/native", FILE_IO_PROJECT, FILE_WORKER}), 19 + len(CPU_PROJECTS))
-        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 15)
+        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 16)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-option-result"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-int-map"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/int_map"), 1)
+        self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-text-map"), 1)
+        self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/text_map"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-json"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/json"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-random"), 1)
@@ -1056,6 +1064,8 @@ class PublishedRegistrationTests(unittest.TestCase):
                                   ("examples/typed-option-result", ("check", "run", "test")),
                                   ("packages/int_map", ("check",)),
                                   ("examples/typed-int-map", ("check", "run", "test")),
+                                  ("packages/text_map", ("check",)),
+                                  ("examples/typed-text-map", ("check", "run", "test")),
                                   ("packages/json", ("check",)),
                                   ("examples/typed-json", ("check", "run", "test")),
                                   ("packages/random", ("check",)),
