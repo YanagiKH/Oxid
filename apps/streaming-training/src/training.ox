@@ -68,7 +68,7 @@ fn measure(path: &[u8], size: i32, start: i32, expected_rows: i32, model: &Model
                 let loaded = next(&mut reader);
                 match loaded {
                     StreamResult::Ok(batch) => {
-                        let measured = crate::tensor::model::loss(&*model, &batch.inputs, &batch.targets);
+                        let measured = crate::tensor::model::streaming_loss(&*model, &batch.inputs, &batch.targets);
                         match measured {
                             TensorResult::Ok(loss) => {
                                 let count = crate::tensor::row_count(&batch.inputs);
@@ -102,7 +102,7 @@ pub fn evaluate_saved(options: &Evaluation) -> TensorResult<EvaluationSummary> {
     }
 }
 fn train_batch(model: &mut Model, batch: &Batch) -> TensorResult<()>{
-    let trained = crate::tensor::model::train_step(&mut *model, &*batch.inputs, &*batch.targets, 0.05);
+    let trained = crate::tensor::model::train_streaming_step(&mut *model, &*batch.inputs, &*batch.targets, 0.05);
     match trained {
         TensorResult::Ok(loss) => { return TensorResult::Ok(()); },
         TensorResult::Err(error) => { return TensorResult::<()>:: Err(error); },

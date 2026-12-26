@@ -98,6 +98,12 @@ Use `detach(&mut graph, &variable)` to copy the forward values into a new leaf. 
 
 `model::initialize(inputs, hidden, outputs, seed)` creates a two-layer ReLU network with deterministic initialization. `predict`, `loss` and `train_step` run inference, compute mean squared error and perform one full-batch SGD update. `parameter` exports a parameter tensor and `update_count` reports successful updates.
 
+For large batches, call `model::streaming_loss(&model, &inputs, &targets)` or
+`model::train_streaming_step(&mut model, &inputs, &targets, rate)`. Both work
+one row at a time. The training step stores one gradient per parameter and
+two rows of hidden values. It applies a single SGD update after checking all
+the candidate parameters. The input and target tensors still hold the batch.
+
 `model::checkpoint::encode` and `decode` preserve parameter bits, RNG state and the update count. The decoder checks the format, exact size, dimensions, checksum and finite parameters before allocating a model. File I/O lives in the separate `checkpoint` package.
 
 ## Optimizers
