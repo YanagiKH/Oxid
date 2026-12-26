@@ -840,9 +840,12 @@ fn file_operation<W: PlanWitness>(
         Function::SqliteStartQueryI32 => 20,
         Function::SqlitePoll => 21,
         Function::SqliteCancel => 22,
+        Function::Spawn => 23,
+        Function::TryWait => 24,
+        Function::Terminate => 25,
         _ => unreachable!("closed file primitive"),
     };
-    let opening = matches!(code, 0 | 1 | 6..=10 | 13 | 16);
+    let opening = matches!(code, 0 | 1 | 6..=10 | 13 | 16 | 23);
     let file = if opening {
         "null".to_owned()
     } else {

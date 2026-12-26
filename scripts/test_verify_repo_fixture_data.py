@@ -165,7 +165,10 @@ FILE_WORKER_MEMBERS = tuple(f"{FILE_WORKER}/src/{name}.ox"
 COUNTER_SERVICE = "apps/counter-service"
 COUNTER_SERVICE_MEMBERS = tuple(f"{COUNTER_SERVICE}/src/{name}.ox"
                                 for name in ("main", "http", "storage", "db", "requests_test"))
-SERVICE_PROJECTS = {FILE_WORKER: FILE_WORKER_MEMBERS, COUNTER_SERVICE: COUNTER_SERVICE_MEMBERS}
+RETRY = "apps/retry"
+RETRY_MEMBERS = tuple(f"{RETRY}/src/{name}.ox" for name in ("main", "options", "output", "options_test"))
+SERVICE_PROJECTS = {FILE_WORKER: FILE_WORKER_MEMBERS, COUNTER_SERVICE: COUNTER_SERVICE_MEMBERS,
+                    RETRY: RETRY_MEMBERS}
 SERVICE_MEMBER_COUNT = sum(map(len, SERVICE_PROJECTS.values()))
 
 
@@ -491,8 +494,8 @@ def compiler_and_library_predecessor_report(text):
     if len(data) != 1 or len(report) != 1:
         raise AssertionError("expected one complete repository summary and DATA summary")
     changes = ((data[0], {"data": 11}),
-               (report[0], {"language": 29 + SERVICE_MEMBER_COUNT, "checks": 18,
-                            "members": 29 + SERVICE_MEMBER_COUNT, "projects": 18,
+               (report[0], {"language": 29 + SERVICE_MEMBER_COUNT, "checks": 16 + len(SERVICE_PROJECTS),
+                            "members": 29 + SERVICE_MEMBER_COUNT, "projects": 16 + len(SERVICE_PROJECTS),
                             "runs": 7, "entries": 7, "project_runs": 7, "project_tests": 7}))
     edits = []
     for match, deltas in changes:

@@ -391,6 +391,38 @@ The wait returns true when a read can proceed, including when the input closes. 
 or unavailable input returns false. Check `termination_requested()` to decide
 when to exit. Pass zero to check immediately.
 
+## Start and stop a child process
+
+On Linux with glibc 2.34 or newer, import `spawn`, `try_wait` and `terminate`
+from `std::process`. Pass an absolute executable path with arguments separated
+by zero bytes. A final separator adds an empty argument.
+
+```oxid
+let command = b"/usr/bin/printf\0%s\\n\0hello world";
+let started = spawn(&command);
+```
+
+Match `started` as `std::fs::OpenResult`. The `Opened` case contains an owned
+`File` representing the child. The program receives the current directory,
+environment and standard streams. It starts directly without a shell or
+a PATH search. The command can contain up to 64 arguments and 4,095 bytes
+including separators. Use a trusted executable and validate arguments
+before assembling the command. Reject embedded zero bytes in individual
+arguments.
+
+| Call | Result |
+| --- | --- |
+| `try_wait(&mut child)` | `ReadSomeStatus::Error(11)` while running. `Data(code)` after exit. Repeated calls return the same code. |
+| `terminate(&mut child)` | `FileStatus::Ok` after sending SIGTERM or if the child has already exited. |
+| `close(&mut child)` | Kills a still-running child with SIGKILL and waits for it. Dropping the handle does the same. |
+
+A child terminated by a signal returns 128 plus the signal number. Other
+errors carry the operating system error number. Error 38 means this build
+lacks child process support. The process must keep the default SIGCHLD
+disposition and leave child collection to Oxid. Only the direct child is
+managed. See [Retry a command](../apps/retry/README.md) for timeouts,
+graceful shutdown and cancellation.
+
 ## Reading environment variables
 
 In a process entry, import `std::env::read_variable` and

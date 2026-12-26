@@ -62,9 +62,12 @@ pub(in crate::frontend) enum Item {
     SqliteStartQueryI32,
     SqlitePoll,
     SqliteCancel,
+    Spawn,
+    TryWait,
+    Terminate,
 }
 impl Item {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 51] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -113,6 +116,9 @@ impl Item {
         Self::SqliteStartQueryI32,
         Self::SqlitePoll,
         Self::SqliteCancel,
+        Self::Spawn,
+        Self::TryWait,
+        Self::Terminate,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -153,6 +159,9 @@ impl Item {
             Self::SqliteStartQueryI32 => "start_query_i32",
             Self::SqlitePoll => "poll",
             Self::SqliteCancel => "cancel",
+            Self::Terminate => "terminate",
+            Self::TryWait => "try_wait",
+            Self::Spawn => "spawn",
             Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -197,6 +206,9 @@ impl Item {
             | Self::SqliteStartQueryI32
             | Self::SqlitePoll
             | Self::SqliteCancel
+            | Self::Spawn
+            | Self::TryWait
+            | Self::Terminate
             | Self::FileReadSome
             | Self::TryReadSome
             | Self::WaitReadable
@@ -238,6 +250,9 @@ impl Item {
             {
                 ["std", "sqlite", self.name()]
             }
+            3 if matches!(self, Self::Spawn | Self::TryWait | Self::Terminate) => {
+                ["std", "process", self.name()]
+            }
             3 => ["std", "fs", self.name()],
             4 => ["std", "env", self.name()],
             5 => ["std", "process", self.name()],
@@ -278,6 +293,9 @@ impl Item {
             Self::SqliteStartQueryI32 => Function::SqliteStartQueryI32,
             Self::SqlitePoll => Function::SqlitePoll,
             Self::SqliteCancel => Function::SqliteCancel,
+            Self::Terminate => Function::Terminate,
+            Self::TryWait => Function::TryWait,
+            Self::Spawn => Function::Spawn,
             Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -419,6 +437,9 @@ pub(in crate::frontend) enum Function {
     SqliteStartQueryI32,
     SqlitePoll,
     SqliteCancel,
+    Spawn,
+    TryWait,
+    Terminate,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -462,7 +483,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 43] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -503,6 +524,9 @@ impl Function {
         Self::SqliteStartQueryI32,
         Self::SqlitePoll,
         Self::SqliteCancel,
+        Self::Spawn,
+        Self::TryWait,
+        Self::Terminate,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -536,6 +560,9 @@ impl Function {
             Self::SqliteStartQueryI32 => Item::SqliteStartQueryI32,
             Self::SqlitePoll => Item::SqlitePoll,
             Self::SqliteCancel => Item::SqliteCancel,
+            Self::Terminate => Item::Terminate,
+            Self::TryWait => Item::TryWait,
+            Self::Spawn => Item::Spawn,
             Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -564,6 +591,7 @@ impl Function {
             | Self::TryReadSome
             | Self::SqliteQueryI32
             | Self::SqlitePoll
+            | Self::TryWait
             | Self::ReadVariable => Some(Enumeration::Read),
             Self::WriteSome | Self::WriteStderr | Self::FileWriteSome => Some(Enumeration::Write),
             Self::OpenRead
@@ -575,6 +603,7 @@ impl Function {
             | Self::ListenLoopback
             | Self::TryAccept
             | Self::SqliteOpen
+            | Self::Spawn
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll
             | Self::Close
@@ -584,6 +613,7 @@ impl Function {
             | Self::SqliteStartExecute
             | Self::SqliteStartQueryI32
             | Self::SqliteCancel
+            | Self::Terminate
             | Self::EnableTls => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
             _ => None,
@@ -624,7 +654,7 @@ impl Function {
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
-            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen => {
+            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn => {
                 ([bytes(BorrowKind::Shared), unit, unit], 1)
             }
             ReadVariable => (
@@ -638,7 +668,9 @@ impl Function {
             FileReadSome | TryReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
             FileWriteSome | EnableTls | SqliteExecute | SqliteQueryI32 | SqliteStartExecute
             | SqliteStartQueryI32 => ([file, bytes(BorrowKind::Shared), unit], 2),
-            TryAccept | SyncAll | Close | SqlitePoll | SqliteCancel => ([file, unit, unit], 1),
+            TryAccept | SyncAll | Close | SqlitePoll | SqliteCancel | TryWait | Terminate => {
+                ([file, unit, unit], 1)
+            }
             WaitReadable => ([file, scalar(Ty::I32), unit], 2),
             SeekAbsolute => ([file, scalar(Ty::I64), unit], 2),
             ArgBytes => ([scalar(Ty::I32), bytes(BorrowKind::Exclusive), unit], 2),
@@ -744,6 +776,9 @@ impl Item {
             Self::SqliteStartQueryI32 => 65,
             Self::SqlitePoll => 66,
             Self::SqliteCancel => 67,
+            Self::Spawn => 68,
+            Self::TryWait => 69,
+            Self::Terminate => 70,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -820,7 +855,13 @@ impl Inventory {
     // Only dependency-complete inventories reach this path.
     pub(super) fn pack(self, legacy: u8) -> [u8; 9] {
         const {
-            assert!(Item::ALL.len() + super::vector::Item::ALL.len() <= 60);
+            assert!(
+                Item::ALL.len()
+                    + super::vector::Item::ALL.len()
+                    + super::owned_vector::Item::ALL.len()
+                    + super::termination::Function::ALL.len()
+                    == encoding::LOGICAL_BITS
+            );
             assert!(VECTOR_ITEM_START + super::vector::Item::ALL.len() <= SEEK_ITEM_BIT);
             assert!(OWNED_VECTOR_ITEM_START + super::owned_vector::Item::ALL.len() <= 60);
             assert!(
@@ -1227,7 +1268,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 40));
+        assert_eq!((all.enums(), all.functions()), (6, 43));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

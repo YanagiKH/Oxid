@@ -285,6 +285,10 @@ static int32_t close_file(oxid_byte_heap *heap, oxid_file *value, int32_t *error
         /* One close attempt only; never retry a descriptor number that may
          * already have been released and reused, including on a final error. */
         if (node->capacity == OXID_ASYNC_FILE_NODE) stop_reader(node);
+#ifdef OXID_CHILD_RUNTIME
+        if (node->capacity == OXID_CHILD_NODE) *error = close_child(node);
+        else
+#endif
 #ifdef OXID_SQLITE_RUNTIME
         if (node->capacity == OXID_DB_NODE) close_database(node);
         else
@@ -371,6 +375,39 @@ static int32_t reserve_file_node(oxid_byte_heap *heap, uint32_t kind,
 
 #ifdef OXID_TCP_RUNTIME
 #include "experimental_tcp.c"
+#endif
+
+#ifdef OXID_CHILD_RUNTIME
+#include "experimental_child.c"
+_Static_assert(sizeof(oxid_child) == OXID_CHILD_STORAGE, "child control extent");
+_Static_assert(_Alignof(oxid_child) <= _Alignof(oxid_allocation), "child control alignment");
+static oxid_child *child_for(oxid_allocation *node) { return (oxid_child *)(node + 1); }
+static int32_t close_child(oxid_allocation *node) { return oxid_child_close(child_for(node)); }
+static int32_t spawn_child(oxid_byte_heap *heap, const uint8_t *bytes, int32_t length,
+                           oxid_file_open_result *result) {
+    result->tag = 1;
+    if (length >= 4096) {
+#if defined(_WIN32)
+        result->value.error = 38;
+#else
+        result->value.error = ENAMETOOLONG;
+#endif
+        return 0;
+    }
+    oxid_allocation *node = NULL;
+    int32_t status = reserve_file_node(heap, OXID_CHILD_NODE, result, &node);
+    if (status || !node) return status;
+    int32_t error = oxid_child_spawn(bytes, length, child_for(node));
+    if (error) {
+        unlink_node(heap, node);
+        result->value.error = error;
+        return 0;
+    }
+    node->initialized = 0;
+    result->tag = 0;
+    result->value.file = (oxid_file){ node->identity, 0 };
+    return 0;
+}
 #endif
 
 #ifdef OXID_SQLITE_RUNTIME
@@ -486,7 +523,8 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
  * 5=close, 6=open_append, 7=open_regular_read, 8=create_new, 9=try_open_locked,
  * 10=open_async, 11=try_read_some, 12=wait_readable (scalar milliseconds),
  * 13=listen_loopback, 14=try_accept, 15=enable_tls,
- * 16=sqlite open, 17=execute, 18=query_i32, 19/20=submit, 21=poll, 22=cancel. */
+ * 16=sqlite open, 17=execute, 18=query_i32, 19/20=submit, 21=poll, 22=cancel,
+ * 23=spawn, 24=try_wait, 25=terminate. */
 int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     int32_t length, uint64_t *fuel, void *result, uint64_t return_cost) {
     if (!fuel || !result) return OXID_BUFFER_DESCRIPTOR;
@@ -505,8 +543,11 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
 #ifdef OXID_SQLITE_RUNTIME
         && (operation < 16 || operation > 22)
 #endif
+#ifdef OXID_CHILD_RUNTIME
+        && (operation < 23 || operation > 25)
+#endif
     )) return OXID_BUFFER_DESCRIPTOR;
-    if (operation >= 21 && (bytes || length)) return OXID_BUFFER_DESCRIPTOR;
+    if (operation >= 21 && operation != 23 && (bytes || length)) return OXID_BUFFER_DESCRIPTOR;
     int32_t milliseconds = 0;
     if (operation == 12) {
         if (bytes) return OXID_BUFFER_DESCRIPTOR;
@@ -515,7 +556,7 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     }
     if (length < 0) return OXID_BUFFER_BOUNDS;
     if (length && !bytes) return OXID_BUFFER_DESCRIPTOR;
-    int opening = operation < 2 || (operation >= 6 && operation <= 10) || operation == 16;
+    int opening = operation < 2 || (operation >= 6 && operation <= 10) || operation == 16 || operation == 23;
     int reading = operation == 2 || operation == 11;
     size_t result_size = opening ? sizeof(oxid_file_open_result) : sizeof(oxid_binary_result);
     if (overlaps(bytes, (size_t)length, result, result_size) ||
@@ -532,6 +573,9 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     *fuel -= work + return_cost;
     /* No fallible admission, allocation or loan check after the OS attempt. */
     if (opening) {
+#ifdef OXID_CHILD_RUNTIME
+        if (operation == 23) return spawn_child(&execution_heap, bytes, length, result);
+#endif
 #ifdef OXID_SQLITE_RUNTIME
         if (operation == 16) return open_database(&execution_heap, bytes, length, result);
 #endif
@@ -544,7 +588,16 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
             (void)close_file(&execution_heap, file, &error);
             if (error) { status->tag = 1; status->value = error; }
         } else if (!node) {
-            status->tag = (reading || operation == 18 || operation == 21) ? 2 : 1; status->value = 9;
+            status->tag = (reading || operation == 18 || operation == 21 || operation == 24) ? 2 : 1; status->value = 9;
+#ifdef OXID_CHILD_RUNTIME
+        } else if (operation == 24 || operation == 25) {
+            int32_t rc = node->capacity == OXID_CHILD_NODE
+                ? oxid_child_poll(child_for(node), operation == 25, &status->value) : 22;
+            if (rc) {
+                status->tag = operation == 24 ? 2 : 1;
+                status->value = rc;
+            }
+#endif
 #ifdef OXID_SQLITE_RUNTIME
         } else if (operation >= 17 && operation <= 22) {
             int32_t query = operation == 18 || operation == 21;
@@ -566,7 +619,7 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
         } else if (node->capacity == OXID_TCP_NODE) {
             socket_delivery(endpoint_for(node), operation, reading, bytes, length, milliseconds, status);
 #endif
-        } else if (node->capacity == OXID_DB_NODE) {
+        } else if (node->capacity == OXID_DB_NODE || node->capacity == OXID_CHILD_NODE) {
             status->tag = reading ? 2 : 1; status->value = 9;
         } else if (operation == 12) {
             status->value = wait_readable(node, milliseconds);

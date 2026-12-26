@@ -240,6 +240,12 @@ TYPED_MANIFEST_PROJECTS = {
         "apps/counter-service/src/db.ox",
         "apps/counter-service/src/requests_test.ox",
     ),
+    "apps/retry": (
+        "apps/retry/src/main.ox",
+        "apps/retry/src/options.ox",
+        "apps/retry/src/output.ox",
+        "apps/retry/src/options_test.ox",
+    ),
     "apps/file-worker": (
         "apps/file-worker/src/main.ox",
         "apps/file-worker/src/jobs.ox",
@@ -323,6 +329,7 @@ TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
     # The dedicated verifier feeds jobs, exercises retries and sends signals.
     "apps/counter-service",
     "apps/file-worker",
+    "apps/retry",
     "packages/owned_vec",
     "packages/file_io",
     "packages/core_types",
