@@ -86,7 +86,7 @@ oxid test
 - **ローカル I/O** でテキストファイルの読み書き、ディレクトリ一覧の取得、時刻や環境変数の確認ができます。ネイティブプロジェクトではバイナリストリーム、バックグラウンドでの読み込み、[ファイルの排他ロック](docs/TYPED_PROJECTS.md#reading-and-writing-file-buffers)も使えます。
 - **外部プログラム：** プロセスの起動、終了コードや標準出力の取得、プロセスアダプターによる Python・Java・Go の呼び出し
 - **C/C++ とホストアダプター：** リンク済みの四つのネイティブ補助関数と、Oxid を起動する Python・Java・Go・C・C++ アダプターの生成
-- **ローカル HTTP と Discord ロジック：** [ローカル TCP 接続](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)やタイムアウト付きの HTTP ルートを使えます。Linux では [SQLite のクエリをバックグラウンドで実行](docs/TYPED_PROJECTS.md#run-a-query-in-the-background)したり、[HTTPS カウンター](apps/counter-service/README.md#use-https-on-linux)を試したりできます。Discord コマンドには別途ゲートウェイ接続が必要です。
+- **ローカル HTTP と Discord ロジック：** [IPv4 サーバーに接続](docs/TYPED_PROJECTS.md#connect-to-an-ipv4-server)したり、[ローカル接続を受け付けたり](docs/TYPED_PROJECTS.md#accept-local-tcp-connections)、HTTP ルートにタイムアウトを設定したりできます。Linux では [TLS 証明書を検証](docs/TYPED_PROJECTS.md#verify-a-tls-server-on-linux)したり、[SQLite のクエリをバックグラウンドで実行](docs/TYPED_PROJECTS.md#run-a-query-in-the-background)したり、[HTTPS カウンター](apps/counter-service/README.md#use-https-on-linux)を試したりできます。Discord コマンドには別途ゲートウェイ接続が必要です。
 
 [構文](docs/SYNTAX.md) · [ランタイム API](docs/API.md) · [パッケージ](docs/PACKAGES.md) · [プロジェクトツール](docs/COMMANDS.md) · [言語間連携](docs/INTEROP.md) · [HTTP / Discord](docs/WEB_AND_BOTS.md)
 
