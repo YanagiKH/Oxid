@@ -27,8 +27,11 @@ PUBLIC_TESTS = {
     "tests/typed_owned_record_element_loans.rs", "tests/typed_registry_ranges.rs",
     "tests/windows_file_io.rs", "tests/windows_file_runtime.c",
 }
-PUBLIC_TEST_UPDATES = {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
-                       "tests/typed_documentation.rs", "tests/local_references.rs"}
+# This integration test predates the reviewed source, but was outside
+# the retained test selection. Include its exact reviewed bytes as well.
+ADDITIONAL_TEST_INPUTS = {"tests/local_references.rs"}
+PUBLIC_TEST_UPDATES = ADDITIONAL_TEST_INPUTS | {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
+                       "tests/typed_documentation.rs"}
 PUBLIC_VECTOR_UPDATES = {
     "examples/owned-vector-results/src/main.ox",
     "packages/owned_vec/src/lib.ox",
@@ -98,9 +101,9 @@ def capture_sources(repo, baseline, parent):
     added, modified = reviewed_delta(repo)
     require(set(parent) == set(baseline) | predecessor.PARENT_ADDED and len(parent) == 603,
             "wrong retained compiler membership")
-    require(modified <= parent.keys() and not added & parent.keys(),
+    require(modified - parent.keys() == ADDITIONAL_TEST_INPUTS and not added & parent.keys(),
             "reviewed delta does not apply to retained compiler inputs")
-    expected = set(parent) | added
+    expected = set(parent) | added | ADDITIONAL_TEST_INPUTS
     compiler = {name for name in expected if name.startswith(("src/", "native/"))}
     expected_dirs = {str(directory) for name in compiler for directory in PurePosixPath(name).parents
                      if str(directory) not in (".", *SOURCE_ROOTS)}
@@ -197,7 +200,7 @@ def run(args):
             retained = json.loads(body)
             require(retained.get("status") == ("prepared" if args.prepare_only else "passed")
                     and retained.get("semantic_pass") is (not args.prepare_only)
-                    and retained.get("current_input_members") == 663
+                    and retained.get("current_input_members") == 664
                     and retained.get("historical_results_apply_to_current") is False
                     and context.get("output") == delegated.output, "incomplete retained compiler results")
             if not args.prepare_only:
