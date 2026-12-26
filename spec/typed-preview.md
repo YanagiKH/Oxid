@@ -251,7 +251,7 @@ from a call, return or replacement context. Length spellings may have leading
 zeros but not signs, separators, names or expressions. Nested/reference/record
 elements, repeated-element syntax, temporary or grouped
 index bases, element borrowing/moving and array equality/printing remain
-unavailable. Call-only scalar slices may borrow complete arrays or initialized
+unavailable. Scalar slices may borrow complete arrays or initialized
 ranges, as described below; owned unsized values remain unavailable.
 Existing source, ownership, runtime fuel and native admission limits
 are unchanged; native limits can reject a source-legal large program.
@@ -349,7 +349,7 @@ lengths and capacity arguments are i32 element counts. Reads and writes require
 an initialized element and obey the existing whole-owner loan rules.
 
 Shared or exclusive scalar slices borrow matching arrays, vectors or existing
-slices, including call-only ranges. Record slices borrow a vector of the exact
+slices, including half-open ranges. Record slices borrow a vector of the exact
 checked Copy record type or a matching existing record slice. Generic slice
 parameters with `T: Copy` specialize both scalar and checked record elements.
 An indexed record read initializes an independent owned Copy value; a whole
@@ -456,7 +456,7 @@ allocation. A move, including `take`, retains the ID. In-place updates retain
 it as well. A successful reallocation receives a fresh ID. Released IDs are
 never reused during the execution.
 
-Call-only byte views admit `&buffer[start..end]` and
+Byte slice arguments admit `&buffer[start..end]` and
 `&mut buffer[start..end]`, including byte arrays, named record fields and
 explicitly dereferenced parameters. Endpoints evaluate once in source order
 and must satisfy `0 <= start <= end <= len`. Views retain whole-root loans and
@@ -887,7 +887,8 @@ entire root record. Different fields therefore still conflict for exclusive
 borrows; shared/shared loans may coexist. Parent permissions restore on return.
 Array views cannot escape, grant field ownership, borrow scalar fields,
 supply an exact fixed-array formal, or enable element references. Scalar views
-also support call-only `start..end` ranges, including projected arrays.
+also support `start..end` arguments, including projected arrays. For a local
+range on a field, [name the field first](#local-slice-bindings).
 
 Runtime and native consumers preserve field offsets, actual lengths, argument
 staging, RHS/index/fuel/bounds/store order and neighboring fields. Retained view
@@ -1738,16 +1739,24 @@ A local reference can borrow all initialized elements of a fixed array or
 a vector with a matching element type. A `ByteBuf` permits a `u8` view.
 A slice of records requires a vector of the same nominal `Copy` record.
 An annotation such as `let values: &mut [i32] = &mut data;` selects the
-slice view. Without an annotation the binding retains the original reference
-type. A slice parameter or local slice can be reborrowed with `&*values` or
+slice view. Without an annotation a whole-value borrow retains its original
+reference type. A slice parameter or local slice can be reborrowed with `&*values` or
 `&mut *values`. A reborrow preserves the parent view's length and offset,
 including when the caller supplied a subrange. A local slice cannot restore
 the owner's type, resize its storage or acquire greater permissions.
 
-The borrow lasts through the declaring block. Disjoint fields remain
-independent. Returning, breaking and continuing release local references
-before their owners, in reverse order. Explicit `start..end` ranges remain
-call arguments. See [an example](../docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements).
+A range initializer such as `let tail = &data[1..end];` infers a slice.
+Use `let part = &mut *tail[start..end];` when `tail` is a mutable reference.
+The two `i32` bounds are evaluated once, left to right. They must satisfy
+`0 <= start <= end <= len` in the current view. Equal endpoints produce an
+empty slice. The first selected element has index zero. To select a range
+from a field, bind `let values = &row.data;` before `let part = &*values[1..3];`.
+
+The borrow lasts through the declaring block. A range reserves the same
+access as a borrow of the entire binding, even for disjoint index ranges.
+Disjoint fields remain independent. Returning, breaking and continuing
+release local references before their owners, in reverse order.
+See [an example](../docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements).
 
 ### Nominal owned structs and call-only borrowing
 

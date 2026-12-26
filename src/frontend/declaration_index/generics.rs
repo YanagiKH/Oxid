@@ -2543,11 +2543,26 @@ impl<'a, 's> Walker<'a, 's> {
                 name,
                 forwarded,
                 index,
+                range_end,
             } => {
                 let (mutable, name, forwarded, index, span) =
                     (*mutable, *name, *forwarded, *index, expression.span);
                 self.storage.enter_element_borrow(span)?;
                 let result = (|| {
+                    if let Some(end) = range_end {
+                        let kind = if mutable {
+                            BorrowKind::Exclusive
+                        } else {
+                            BorrowKind::Shared
+                        };
+                        return self.borrow_argument(
+                            name,
+                            forwarded,
+                            Some((index, *end)),
+                            kind,
+                            &span,
+                        );
+                    }
                     let (_, target) = self.place(name)?;
                     let element = match target {
                         Type::Value(Value::Vector(element))
@@ -3261,6 +3276,17 @@ impl<'a, 's> Walker<'a, 's> {
                 star,
             } => (*name, star.is_some(), Some((*start, *end))),
         };
+        self.borrow_argument(name, forwarded, range, kind, span)
+    }
+
+    fn borrow_argument(
+        &mut self,
+        name: Span,
+        forwarded: bool,
+        range: Option<(ExprId, ExprId)>,
+        kind: BorrowKind,
+        span: &Span,
+    ) -> Result<Type, Box<Diagnostic>> {
         let (position, ty) = self.place(name)?;
         let binding = self.bindings[position];
         if kind == BorrowKind::Exclusive

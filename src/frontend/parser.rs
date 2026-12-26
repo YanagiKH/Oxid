@@ -1922,6 +1922,13 @@ impl Parser<'_> {
             }
             self.bump();
             let index = self.expression(0, LiteralContext::Allowed)?;
+            let range_end = if self.double_dot() {
+                self.bump();
+                self.bump();
+                Some(self.expression(0, LiteralContext::Allowed)?)
+            } else {
+                None
+            };
             let end = self.array_close("element reference requires `]`")?;
             if self.peek().kind != Kind::Semi {
                 return Err(self.error("element reference must be a complete local initializer"));
@@ -1932,6 +1939,7 @@ impl Parser<'_> {
                     name,
                     forwarded,
                     index,
+                    range_end,
                 },
                 self.source.span(start, end),
             );
@@ -2282,9 +2290,10 @@ impl Parser<'_> {
                 .map(|element| self.heights[element.0])
                 .max()
                 .unwrap_or(0),
-            ExprKind::IndexRead { index, .. } | ExprKind::BorrowElement { index, .. } => {
-                self.heights[index.0]
-            }
+            ExprKind::IndexRead { index, .. } => self.heights[index.0],
+            ExprKind::BorrowElement {
+                index, range_end, ..
+            } => self.heights[index.0].max(range_end.map_or(0, |end| self.heights[end.0])),
             ExprKind::Bitwise { left, right, .. }
             | ExprKind::Arithmetic { left, right, .. }
             | ExprKind::Comparison { left, right, .. }

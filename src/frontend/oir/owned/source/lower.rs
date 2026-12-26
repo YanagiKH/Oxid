@@ -2469,6 +2469,13 @@ impl<'a, 'b> Walk<'a, 'b> {
             if let Some(root) = root {
                 self.expression(root, s)?;
             }
+            if let source::StmtKind::BorrowElementLet {
+                range_end: Some(end),
+                ..
+            } = statement.kind
+            {
+                self.expression(end, s)?;
+            }
             match statement.kind {
                 source::StmtKind::Match {
                     scrutinee,
@@ -2568,6 +2575,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                     kind,
                     place,
                     index,
+                    range_end,
                     borrow_span,
                     ..
                 } => {
@@ -2576,7 +2584,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                     };
                     let authority = self.base(root, borrow_span)?;
                     let ParameterTy::Reference {
-                        referent: BorrowedTy::Exact(AggregateTy::Record(record)),
+                        referent,
                         kind: granted,
                     } = self.view.binding_ty(binding)
                     else {
@@ -2584,6 +2592,17 @@ impl<'a, 'b> Walk<'a, 'b> {
                     };
                     require(kind == granted, s)?;
                     let ordinal = self.operand(index)?;
+                    let last = range_end.map(|last| self.operand(last)).transpose()?;
+                    require(
+                        matches!(
+                            (last, referent),
+                            (
+                                Some(_),
+                                BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_)
+                            ) | (None, BorrowedTy::Exact(AggregateTy::Record(_)))
+                        ),
+                        s,
+                    )?;
                     let loan = LoanId(self.counts.loans);
                     self.counts.loans = budget::add(self.counts.loans, 1)?;
                     self.counts.local_loan_depth_bound = self
@@ -2600,9 +2619,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                                 authority,
                                 projection: Vec::new(),
                                 kind,
-                                referent: BorrowedSlot::check(BorrowedTy::Exact(
-                                    AggregateTy::Record(record),
-                                ))?,
+                                referent: BorrowedSlot::check(referent)?,
                                 span: borrow_span,
                             },
                             out.expected.loans,
@@ -2612,9 +2629,16 @@ impl<'a, 'b> Walk<'a, 'b> {
                         out.bindings[binding.0] = Some(BindingLocation::LocalReference(loan));
                     }
                     self.statement(
-                        OwnedInstruction::AcquireLocalElementBorrow {
-                            loan,
-                            index: ordinal,
+                        match last {
+                            Some(end) => OwnedInstruction::AcquireLocalRange {
+                                loan,
+                                start: ordinal,
+                                end,
+                            },
+                            None => OwnedInstruction::AcquireLocalElementBorrow {
+                                loan,
+                                index: ordinal,
+                            },
                         },
                         borrow_span,
                         borrow_span,

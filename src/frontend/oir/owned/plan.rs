@@ -718,7 +718,8 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .iter()
                 .flat_map(|b| &b.statements)
                 .any(|s| match s.kind {
-                    OwnedInstruction::PrepareBorrowRange { loan, .. } => {
+                    OwnedInstruction::PrepareBorrowRange { loan, .. }
+                    | OwnedInstruction::AcquireLocalRange { loan, .. } => {
                         matches!(f.loans[loan.0].referent(),
                             BorrowedTy::ScalarSlice(ty) if ty != hir::Ty::U8)
                     }

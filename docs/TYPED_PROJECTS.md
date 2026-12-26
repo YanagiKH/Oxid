@@ -1233,8 +1233,20 @@ The result is `42`. The block releases the slice before the last line reads
 `scores`. You can also borrow a vector or a byte buffer this way. Finish using
 the slice in its block before resizing the original container.
 
+Select part of a collection with `start..end`. The end is excluded.
+
+```oxid
+fn main() -> i32 {
+    let scores = [7, 19, 23, 8];
+    let pair = &scores[1..3];
+    return pair[0] + pair[1];
+}
+```
+
+This also returns `42`. The first element of `pair` is `scores[1]`.
 Inside a function that receives a slice `items`, use `let view = &*items;`
-to borrow it again. Use `&mut *items` to edit a mutable slice.
+to borrow it again or `let first = &*items[0..1];` for just the first
+element of a nonempty slice. Use `&mut *items` to edit a mutable slice.
 [Slice rules](../spec/typed-preview.md#local-slice-bindings)
 
 ## Generic structs and enums

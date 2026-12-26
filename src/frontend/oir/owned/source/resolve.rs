@@ -2722,6 +2722,7 @@ impl<'a> Resolver<'_, 'a> {
                         name: target,
                         forwarded,
                         index,
+                        range_end,
                     } = &self.ast.expressions[init.0].kind
                     {
                         if *mutable {
@@ -2733,6 +2734,7 @@ impl<'a> Resolver<'_, 'a> {
                         }
                         let root = self.lookup(*target)?;
                         let index = self.expression(*index)?;
+                        let range_end = range_end.map(|last| self.expression(last)).transpose()?;
                         let annotation = annotation
                             .map(|ty| {
                                 self.index.instantiated_parameter(
@@ -2762,6 +2764,7 @@ impl<'a> Resolver<'_, 'a> {
                                 BorrowPlace::Owner(root)
                             },
                             index,
+                            range_end,
                             borrow_span: self.ast.expressions[init.0].span,
                             annotation,
                         }
