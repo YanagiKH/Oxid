@@ -142,7 +142,7 @@ Bug reports with a small runnable example, clearer diagnostics, tests, and docum
 
 Licensed under [MIT](LICENSE) or [Apache-2.0](LICENSE-APACHE).
 
-The [byte counter](apps/byte-count/README.md) shows how to split a command-line tool into local packages.
+The [byte counter](apps/byte-count/README.md) shows how to split a command-line tool into local packages. The [frame filter](apps/frame-filter/README.md) reads four bytes at a time, verifies each checksum and writes the filtered records to standard output.
 
 Read fields with the [JSON library](packages/json/README.md) or look up values by name in a [UTF-8 text map](packages/text_map/README.md).
 
