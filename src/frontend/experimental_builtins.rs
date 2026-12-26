@@ -1290,6 +1290,33 @@ mod tests {
         }
     }
     #[test]
+    fn asynchronous_host_lookup_has_a_distinct_import_and_preserves_the_other_slots() {
+        let selected = Inventory::default().admit(Item::ConnectTlsHostAsync);
+        for item in Item::ALL {
+            assert_eq!(
+                selected.contains(item),
+                matches!(
+                    item,
+                    Item::File | Item::OpenResult | Item::ConnectTlsHostAsync
+                ),
+                "{item:?}"
+            );
+        }
+        assert_eq!(selected.functions(), 1);
+        assert_eq!(
+            selected.function_rank(Function::ConnectTlsHostAsync),
+            Some(0)
+        );
+        assert_eq!(selected.function_rank(Function::ConnectTlsHost), None);
+        let combined = selected.admit(Item::ConnectTlsHost).admit(Item::Terminate);
+        assert_eq!(
+            combined.function_rank(Function::ConnectTlsHostAsync),
+            Some(2)
+        );
+        assert_eq!(Inventory::unpack(combined.pack(8)), (combined, 8));
+    }
+
+    #[test]
     fn experimental_catalog_dependencies_and_signatures() {
         for item in Item::ALL {
             let inventory = Inventory::default().admit(item);
@@ -1313,7 +1340,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 47));
+        assert_eq!((all.enums(), all.functions()), (6, 48));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }
