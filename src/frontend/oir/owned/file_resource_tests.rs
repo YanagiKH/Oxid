@@ -366,3 +366,84 @@ fn loopback_refusals_leave_the_connection_queued_and_cleanup_drops_both_handles(
     assert_eq!(heap.ledger.live_bytes, 0);
     assert_eq!(heap.ledger.allocations, heap.ledger.releases);
 }
+
+#[test]
+fn sqlite_lifetime_rollback_and_statement_errors_leave_a_reusable_connection() {
+    let path = Path::new();
+    let mut heap = Heap::default();
+    let open = |heap: &mut Heap| {
+        let mut fuel = usize::MAX;
+        heap.file_open_mode(path.bytes(), FileOpenMode::Sqlite, &mut fuel)
+    };
+    let charge = ALLOCATION_CHARGE + u64::from(DB_CONTROL);
+    heap.limit = charge - 1;
+    assert!(matches!(open(&mut heap), Ok(OpenValue::MemoryLimit)));
+    heap.limit = 2 * charge;
+    for boundary in [Boundary::Allocate, Boundary::Initialize, Boundary::Commit] {
+        heap.fault = Some((boundary, 0));
+        assert!(matches!(open(&mut heap), Ok(OpenValue::AllocationFailed)));
+        assert_eq!(heap.ledger.live_allocations, 0);
+        assert!(!path.0.exists());
+    }
+    let mut db = match open(&mut heap).unwrap() {
+        OpenValue::Opened(db) => db,
+        OpenValue::Error(38) => {
+            // Builds without SQLite headers still enforce admission before opening.
+            assert!(!path.0.exists());
+            assert_eq!(heap.ledger.live_bytes, 0);
+            return;
+        }
+        _ => panic!("cannot open temporary database"),
+    };
+    let OpenValue::Opened(other) = open(&mut heap).unwrap() else {
+        panic!("cannot open second connection");
+    };
+    assert_eq!(heap.ledger.live_bytes, 2 * charge);
+    assert_eq!(heap.file_sync(&db).unwrap(), Err(9));
+    assert_eq!(heap.file_seek_absolute(&db, 0).unwrap(), Err(9));
+    assert_eq!(heap.file_access(&db).unwrap().wait_readable(0), Err(9));
+    for sql in [
+        "CREATE TABLE t(n INTEGER)",
+        "BEGIN IMMEDIATE",
+        "INSERT INTO t VALUES(42)",
+    ] {
+        assert_eq!(heap.sqlite_run(&db, sql.as_bytes(), false), Ok(Ok(None)));
+    }
+    assert_eq!(
+        heap.sqlite_run(&other, b"BEGIN IMMEDIATE", false),
+        Ok(Err(5))
+    );
+    assert_eq!(
+        heap.sqlite_run(&other, b"SELECT n FROM t", true),
+        Ok(Ok(None))
+    );
+    assert_eq!(
+        heap.sqlite_run(&db, b"SELECT n FROM t", true),
+        Ok(Ok(Some(42)))
+    );
+    let stale = db.encoding();
+    assert_eq!(heap.file_close(&mut db), Ok(Ok(())));
+    assert_eq!(heap.sqlite_run(&db, b"SELECT 1", true), Ok(Err(9)));
+    assert!(heap.file_descriptor(&stale).is_err());
+    assert_eq!(
+        heap.sqlite_run(&other, b"SELECT COUNT(*) FROM t", true),
+        Ok(Ok(Some(0)))
+    );
+    for (sql, code) in [
+        ("SELECT -2147483649", 25),
+        ("SELECT ?", 21),
+        ("SELECT 2 UNION ALL SELECT 4", 18),
+        ("SELECT NULL", 20),
+        ("SELECT 1; SELECT 2", 21),
+    ] {
+        assert_eq!(heap.sqlite_run(&other, sql.as_bytes(), true), Ok(Err(code)));
+    }
+    assert_eq!(
+        heap.sqlite_run(&other, b"SELECT -2147483648", true),
+        Ok(Ok(Some(i32::MIN)))
+    );
+    heap.cleanup();
+    assert!(heap.file_descriptor(&other.encoding()).is_err());
+    assert_eq!(heap.ledger.live_bytes, 0);
+    assert_eq!(heap.ledger.allocations, heap.ledger.releases);
+}

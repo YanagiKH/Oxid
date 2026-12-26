@@ -376,6 +376,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::CreateNew
             | Function::TryOpenLocked
             | Function::OpenAsync
+            | Function::SqliteOpen
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
@@ -385,6 +386,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Function::CreateNew => FileOpenMode::CreateNew,
                     Function::TryOpenLocked => FileOpenMode::Locked,
                     Function::OpenAsync => FileOpenMode::Async,
+                    Function::SqliteOpen => FileOpenMode::Sqlite,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),
                 };
@@ -591,7 +593,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Err(code) => Value::status(if reading { 2 } else { 1 }, Some(code), 4),
                 }
             }
-            Function::EnableTls => {
+            Function::EnableTls | Function::SqliteExecute | Function::SqliteQueryI32 => {
                 let (_, file) = self.file_parameter(frame, span)?;
                 let region = self.byte_region(
                     frame,
@@ -599,7 +601,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Access::Read,
                     span,
                 )?;
-                let path = match region {
+                let bytes = match region {
                     ByteRegion::Activation { frame, bytes } => {
                         self.resource_bytes(&BufferPlace::Activation { frame, bytes })
                     }
@@ -613,14 +615,29 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                         .vector_range(&value, byte_buffer::VectorElement::U8, start, end)
                         .map_err(|failure| heap_failure(failure, span))?,
                 };
-                fuel = fuel.checked_sub(path.len()).ok_or(RunFailure::Fuel(span))?;
-                match self
-                    .heap
-                    .enable_tls(&file, path)
-                    .map_err(|failure| heap_failure(failure, span))?
-                {
-                    Ok(()) => Value::status(0, None, 0),
-                    Err(code) => Value::status(1, Some(code), 4),
+                fuel = fuel
+                    .checked_sub(bytes.len())
+                    .ok_or(RunFailure::Fuel(span))?;
+                if operation == Function::EnableTls {
+                    match self
+                        .heap
+                        .enable_tls(&file, bytes)
+                        .map_err(|failure| heap_failure(failure, span))?
+                    {
+                        Ok(()) => Value::status(0, None, 0),
+                        Err(code) => Value::status(1, Some(code), 4),
+                    }
+                } else {
+                    let query = operation == Function::SqliteQueryI32;
+                    match self
+                        .heap
+                        .sqlite_run(&file, bytes, query)
+                        .map_err(|failure| heap_failure(failure, span))?
+                    {
+                        Ok(Some(value)) => Value::status(0, Some(value), 4),
+                        Ok(None) => Value::status(u32::from(query), None, 0),
+                        Err(code) => Value::status(if query { 2 } else { 1 }, Some(code), 4),
+                    }
                 }
             }
             Function::WaitReadable => {

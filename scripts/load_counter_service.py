@@ -84,6 +84,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--seconds", type=int, default=60)
+    parser.add_argument("--sqlite", action="store_true")
     parser.add_argument("--clients", type=int, default=8, choices=range(1, 9))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -93,10 +94,11 @@ def main():
         parser.error("choose a new output file")
     binary = args.executable.resolve(strict=True)
     report = {"host": platform.platform(), "binary_sha256": digest(binary),
-              "started": datetime.now(timezone.utc).isoformat(), "client_tls": ssl.OPENSSL_VERSION}
+              "started": datetime.now(timezone.utc).isoformat(), "client_tls": ssl.OPENSSL_VERSION,
+              "storage": "sqlite" if args.sqlite else "file"}
     with tempfile.TemporaryDirectory() as directory, test_identity() as (identity, cert, _):
         context = ssl.create_default_context(cafile=str(cert))
-        options = {"identity": identity, "context": context}
+        options = {"identity": identity, "context": context, "sqlite": args.sqlite}
         with serving([binary], Path(directory), {}, 0, **options) as port:
             report.update(measure(port, context, args.seconds, args.clients))
         with serving([binary], Path(directory), {}, report["updates"], **options):

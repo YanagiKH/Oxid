@@ -14,6 +14,7 @@ import shutil
 import signal
 import socket
 import ssl
+import sqlite3
 import tempfile
 import subprocess
 import threading
@@ -90,9 +91,12 @@ def short_write():
 
 
 @contextmanager
-def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False, identity=None, context=None):
+def serving(command, cwd, env, initial, signum=signal.SIGTERM, limit=False, identity=None, context=None,
+            sqlite=False):
     port = free_port()
     args = [*command, str(port)]
+    if sqlite:
+        args.append("--sqlite")
     if identity:
         args += ["--tls", identity]
     with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -229,11 +233,74 @@ def secure_requests(command, cwd, env):
             "https-eight-simultaneous-updates", "https-restart"]
 
 
+def database_requests(command, cwd, env):
+    database = cwd / "counter.sqlite3"
+    with test_identity() as (identity, cert, _):
+        trust = ssl.create_default_context(cafile=str(cert))
+        options = {"identity": identity, "context": trust, "sqlite": True}
+        with serving(command, cwd, env, 0, **options) as first:
+            require(database.exists() and not (cwd / "counter.db").exists(), "wrong storage backend")
+            with serving(command, cwd, env, 0, **options) as second:
+                require(update(first, 0, 1, trust) == (200, {"value": 1}), "initial transaction failed")
+                read_value(second, 1, trust)
+                require(update(second, 0, 2, trust) == (409, {"value": 1}), "stale process update")
+                db = sqlite3.connect(database, isolation_level=None, timeout=2)
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("UPDATE counter SET value = 123")
+                    read_value(first, 1, trust)
+                    require(update(second, 1, 4, trust) == (503, {"error": True}), "writer lock ignored")
+                    db.execute("ROLLBACK")
+                    db.execute("BEGIN")
+                    require(db.execute("SELECT value FROM counter").fetchone() == (1,), "incorrect row")
+                    require(update(first, 1, 9, trust) == (503, {"error": True}), "commit lock ignored")
+                    db.execute("ROLLBACK")
+                    read_value(second, 1, trust)
+                    require(update(first, 1, 2147483647, trust) == (200, {"value": 2147483647}),
+                            "failed update after rollback")
+                    require(db.execute("SELECT value FROM counter").fetchone() == (2147483647,),
+                            "SQLite reader did not observe committed value")
+                finally:
+                    db.close()
+                gate = threading.Barrier(2, timeout=10)
+
+                def write(pair):
+                    port, value = pair
+                    gate.wait()
+                    return update(port, 2147483647, value, trust)
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    replies = list(pool.map(write, [(first, 12), (second, 34)]))
+                winners = [body["value"] for code, body in replies if code == 200]
+                require(len(winners) == 1 and winners[0] in (12, 34), f"lost update: {replies}")
+                for reply in replies:
+                    require(reply in [(200, {"value": winners[0]}), (409, {"value": winners[0]}),
+                                      (503, {"error": True})], f"invalid concurrent response: {reply}")
+                read_value(first, winners[0], trust)
+                read_value(second, winners[0], trust)
+        with serving(command, cwd, env, winners[0], **options) as port:
+            require(update(port, winners[0], 0, trust) == (200, {"value": 0}), "reset failed")
+    db = sqlite3.connect(database)
+    try:
+        require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "database integrity failed")
+        require(db.execute("SELECT id,value FROM counter").fetchall() == [(1, 0)], "unexpected rows")
+    finally:
+        db.close()
+    database.write_bytes(b"not an SQLite database")
+    run([*command, str(free_port()), "--sqlite"], cwd, env, 74,
+        b"Cannot use counter.sqlite3. Check SQLite support, permissions and available resources.\n")
+    require(database.read_bytes() == b"not an SQLite database", "damaged database was overwritten")
+    database.unlink()
+    return ["sqlite-https", "sqlite-isolation", "sqlite-conflict", "sqlite-busy-writer",
+            "sqlite-commit-rollback", "sqlite-second-reader", "sqlite-two-process-writers",
+            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database"]
+
+
 def exercise(command, cwd, env, native):
     cases = []
     db = cwd / "counter.db"
     for args in (["0"], ["65536"], ["abc"], ["1", "2"], ["1", "--tls", ""], ["1", "--ssl", "unknown"]):
-        run([*command, *args], cwd, env, 64, b"Usage: counter-service [PORT [--tls IDENTITY.pem]]\n")
+        run([*command, *args], cwd, env, 64, b"Usage: counter-service [PORT [--sqlite] [--tls IDENTITY.pem]]\n")
     require(not db.exists(), "invalid arguments created a database")
     cases.append("invalid-ports")
     with ExitStack() as shutdown:
@@ -303,6 +370,7 @@ def exercise(command, cwd, env, native):
         db.unlink()
     if platform.system() == "Linux":
         cases += secure_requests(command, cwd, env)
+        cases += database_requests(command, cwd, env)
     return cases
 
 
@@ -315,7 +383,7 @@ def verify(compiler, llvm, output):
     for relative in (PROJECT, Path("packages/file_io"), Path("packages/json"),
                      Path("packages/utf8_text"), Path("packages/core_types")):
         shutil.copytree(ROOT / relative, source / relative,
-                        ignore=shutil.ignore_patterns(".oxid", "oxid.lock", "counter.db"))
+                        ignore=shutil.ignore_patterns(".oxid", "oxid.lock", "counter.db", "counter.sqlite3*"))
     environment = dict(os.environ, OXID_LLVM_BIN=str(llvm), OXID_CACHE_DIR=str(output / "cache"))
     environment.pop("OXID_PATH", None)
     run([compiler, "check"], project, environment)

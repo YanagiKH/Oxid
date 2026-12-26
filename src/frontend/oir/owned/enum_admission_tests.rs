@@ -16,7 +16,7 @@ struct PreVectorRawHeader {
 #[repr(C)]
 #[allow(dead_code)]
 struct VectorRawHeader {
-    builtins: [u8; 10],
+    builtins: [u8; 9],
     vector_functions: Vec<crate::frontend::builtin_catalog::vector::Function>,
     enums: Vec<RawEnumDecl>,
     records: Vec<RawRecordDecl>,
@@ -38,22 +38,19 @@ fn vector_raw_header_growth_is_one_descriptor_header_and_catalog_padding() {
         size_of::<PreVectorRawHeader>(),
         3 * header + padded_catalog(5)
     );
-    assert_eq!(
-        size_of::<VectorRawHeader>(),
-        4 * header + padded_catalog(10)
-    );
-    assert_eq!(size_of::<BuiltinOrigins>(), 10);
+    assert_eq!(size_of::<VectorRawHeader>(), 4 * header + padded_catalog(9));
+    assert_eq!(size_of::<BuiltinOrigins>(), 9);
     assert_eq!(std::mem::align_of::<BuiltinOrigins>(), 1);
     assert_eq!(size_of::<RawOwnedProgram>(), size_of::<VectorRawHeader>());
     assert_eq!(
         VECTOR_RAW_HEADER_GROWTH,
-        header + padded_catalog(10) - padded_catalog(5)
+        header + padded_catalog(9) - padded_catalog(5)
     );
     #[cfg(target_pointer_width = "64")]
     {
         assert_eq!(header, 24);
         assert_eq!(padded_catalog(5), 8);
-        assert_eq!(padded_catalog(10), 16);
+        assert_eq!(padded_catalog(9), 16);
         assert_eq!(size_of::<PreVectorRawHeader>(), 80);
         assert_eq!(size_of::<RawOwnedProgram>(), 112);
         assert_eq!(VECTOR_RAW_HEADER_GROWTH, 32);
