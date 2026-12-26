@@ -1568,9 +1568,15 @@ fn count_statement(
     match &statement.kind {
         ast::StmtKind::Let { init, .. } => {
             increment(&mut c.bindings, 1, at)?;
-            if let ast::ExprKind::BorrowElement { index, .. } = ast.expressions[init.0].kind {
+            if let ast::ExprKind::BorrowElement {
+                index, range_end, ..
+            } = ast.expressions[init.0].kind
+            {
                 visit(work, 1, at)?;
                 count_expression(ast, index, at, work, c)?;
+                if let Some(end) = range_end {
+                    count_expression(ast, end, at, work, c)?;
+                }
             } else if matches!(ast.expressions[init.0].kind, ast::ExprKind::Borrow { .. }) {
                 visit(work, 1, at)?;
             } else {
@@ -1689,10 +1695,14 @@ fn count_expression(
                 | ast::ExprKind::BitNot { operand: inner, .. }
                 | ast::ExprKind::Negate { operand: inner, .. }
                 | ast::ExprKind::Not { operand: inner, .. }
-                | ast::ExprKind::IndexRead { index: inner, .. }
-                | ast::ExprKind::BorrowElement { index: inner, .. } => {
-                    (next == 0).then_some(*inner)
-                }
+                | ast::ExprKind::IndexRead { index: inner, .. } => (next == 0).then_some(*inner),
+                ast::ExprKind::BorrowElement {
+                    index, range_end, ..
+                } => match next {
+                    0 => Some(*index),
+                    1 => *range_end,
+                    _ => None,
+                },
                 ast::ExprKind::Bitwise { left, right, .. }
                 | ast::ExprKind::Arithmetic { left, right, .. }
                 | ast::ExprKind::Comparison { left, right, .. }

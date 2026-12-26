@@ -221,6 +221,7 @@ pub(super) enum StmtKind {
         kind: BorrowKind,
         place: BorrowPlace,
         index: ExprId,
+        range_end: Option<ExprId>,
         borrow_span: Span,
         annotation: Option<ParameterTy>,
     },
