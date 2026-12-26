@@ -117,7 +117,7 @@ oxid test
 [ネイティブプロジェクト](docs/TYPED_PROJECTS.md)は `oxid new hello --edition typed-preview` で作成し、`hello` ディレクトリに移動します。
 `oxid check`、`oxid run`、`oxid test` でプロジェクトをチェック、実行、テストできます。
 `oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。
-`oxid profile .oxid/bin/hello` で実行時間と最大メモリ使用量を確認できます。ネイティブビルドには LLVM 19.1.7 とシステムの開発ツールが必要です。
+`oxid profile .oxid/bin/hello` で実行時間と最大メモリ使用量を確認できます。Linux では `oxid profile --functions` で[関数ごとの実行時間](docs/TYPED_PROJECTS.md#find-where-time-is-spent)も確認できます。ネイティブビルドには LLVM 19.1.7 とシステムの開発ツールが必要です。
 インストールや以前のバージョンに戻す手順は[オフラインガイド](docs/OFFLINE.md)をご覧ください。
 
 安定版 Rust と C/C++ コンパイラが必要です。以下は Unix 系シェルで実行します。

@@ -117,7 +117,7 @@ Run only trusted programs and review dependencies. Generated C/C++ process adapt
 For a [native project](docs/TYPED_PROJECTS.md), run `oxid new hello --edition typed-preview` and enter the `hello` directory.
 Use `oxid check`, `oxid run` and `oxid test` to check, run and test the project.
 Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs.
-Use `oxid profile .oxid/bin/hello` to measure runtime and peak memory.
+Use `oxid profile .oxid/bin/hello` to measure runtime and peak memory. On Linux, [measure time spent in each function](docs/TYPED_PROJECTS.md#find-where-time-is-spent) with `oxid profile --functions`.
 Native builds require LLVM 19.1.7 and system development tools.
 See the [offline guide](docs/OFFLINE.md) for installation and rollback.
 

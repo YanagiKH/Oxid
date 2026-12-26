@@ -117,7 +117,7 @@ oxid test
 建立[原生專案](docs/TYPED_PROJECTS.md)時，執行 `oxid new hello --edition typed-preview`，再進入 `hello` 目錄。
 依序執行 `oxid check`、`oxid run`、`oxid test` 來檢查、執行與測試專案。
 用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。
-執行 `oxid profile .oxid/bin/hello` 可查看執行時間和記憶體用量峰值。建置原生程式需要 LLVM 19.1.7 和系統開發工具。
+執行 `oxid profile .oxid/bin/hello` 可查看執行時間和記憶體用量峰值。在 Linux 上，也可用 `oxid profile --functions` [查看各函式的耗時](docs/TYPED_PROJECTS.md#find-where-time-is-spent)。建置原生程式需要 LLVM 19.1.7 和系統開發工具。
 離線安裝與回退方式請看[離線指南](docs/OFFLINE.md)。
 
 需要穩定版 Rust 與 C/C++ 編譯器。以下指令適用於 Unix 類 shell：
