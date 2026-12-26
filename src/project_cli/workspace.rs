@@ -701,7 +701,7 @@ impl Workspace {
                     None
                 };
             let preparation = match sessions.as_mut() {
-                Some(caches) => caches[slot].prepare(&graphs[slot].specs),
+                Some(caches) => caches[slot].prepare(&graphs[slot].specs, scope.len()),
                 None => frontend::prepare_package_project(&graphs[slot].specs, entry.as_deref()),
             };
             let session = match preparation {

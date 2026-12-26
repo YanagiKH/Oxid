@@ -1529,7 +1529,7 @@ fn execute_project(
         && matches!(command, frontend::PackageCommand::Run)
         && options.project_test.is_some();
     let preparation = match session.as_deref_mut() {
-        Some(session) => session.prepare(&graph.specs),
+        Some(session) => session.prepare(&graph.specs, 1),
         None => frontend::prepare_package_project(&graph.specs, entry_override.as_deref()),
     };
     let prepared = match preparation {

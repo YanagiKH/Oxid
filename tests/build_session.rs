@@ -56,7 +56,11 @@ impl Project {
             .spawn()
             .unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Session { child, stdout }
+        Session {
+            child,
+            stdout,
+            reused_graphs: 0,
+        }
     }
     fn run(&self) -> Vec<u8> {
         let output = Command::new(
@@ -82,6 +86,7 @@ impl Drop for Project {
 struct Session {
     child: Child,
     stdout: BufReader<ChildStdout>,
+    reused_graphs: u64,
 }
 impl Session {
     fn request(&mut self, line: &[u8]) {
@@ -97,6 +102,12 @@ impl Session {
                 assert_eq!(value["success"], ok, "{records:?}");
                 assert_eq!(value["parsed_modules"], parsed, "{value:?}");
                 assert_eq!(value["reused_modules"], reused, "{value:?}");
+                self.reused_graphs = value["reused_graphs"]
+                    .as_u64()
+                    .expect("session graph count");
+                if reused == 0 {
+                    assert_eq!(self.reused_graphs, 0);
+                }
                 return records;
             }
             records.push(value);
@@ -205,6 +216,7 @@ fn rebuilds_recheck_source_bytes_lock_and_visibility_and_preserve_the_last_good_
     session.response(true, 2, 0);
     session.request(b"\n");
     session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 1);
     project.write("math/src/lib.ox", TWO);
     session.request(b"\n");
     let records = session.response(false, 1, 1);
@@ -297,6 +309,7 @@ fn workspace_sessions_validate_unselected_members_of_a_shared_lock() {
     session.request(b"\n");
     // A root can change, but its imported sources are covered by the shared lock.
     session.response(true, 1, 4);
+    assert_eq!(session.reused_graphs, 1);
     project.write("helper/src/lib.ox", TWO);
     session.request(b"\n");
     let records = session.response(false, 1, 4);
@@ -386,6 +399,13 @@ fn parallel_rebuilds_keep_a_later_semantic_failure_from_replacing_any_binary() {
             .collect::<Vec<_>>()
     };
     assert_eq!(order(&first), ["app", "extra", "math"]);
+    session.request(b"\n");
+    session.response(true, 0, 4);
+    assert_eq!(session.reused_graphs, 2);
+    project.write("extra/main.ox", "fn main()->i32{return 8;}");
+    session.request(b"\n");
+    session.response(true, 1, 3);
+    assert_eq!(session.reused_graphs, 1);
     assert_eq!(project.run(), b"41\n");
     project.write("math/src/lib.ox", TWO);
     project.write("extra/main.ox", "fn main()->i32{return false;}");
@@ -396,6 +416,43 @@ fn parallel_rebuilds_keep_a_later_semantic_failure_from_replacing_any_binary() {
     session.request(b"\n");
     let next = session.response(true, 1, 3);
     assert_eq!(order(&next), order(&first));
+    // The first graph was fully checked before the later member failed.
+    assert_eq!(session.reused_graphs, 1);
     assert_eq!(project.run(), b"42\n");
+    session.finish(true);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn unchanged_sources_still_require_the_same_namespace_and_execution_settings() {
+    let project = workspace();
+    let mut session = project.start(&["--package=sample"]);
+    session.response(true, 2, 0);
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 1);
+
+    let app = format!("{MANIFEST}[dependencies]\nmath=\"../math\"\n");
+    project.write("app/oxid.toml", &app.replace("math=", "other="));
+    session.request(b"\n");
+    session.response(false, 0, 2);
+    assert_eq!(session.reused_graphs, 0);
+    assert_eq!(project.run(), b"41\n");
+
+    project.write("app/oxid.toml", &app);
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 0);
+    project.write(
+        "app/oxid.toml",
+        &format!("{app}[execution]\npolicy=\"hosted\"\n"),
+    );
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 0);
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 1);
+    assert_eq!(project.run(), b"41\n");
     session.finish(true);
 }

@@ -1181,13 +1181,20 @@ works with `--workspace` or `--package NAME` and enables native object reuse.
 
 Each build reloads the manifests, dependency graph, lock and sources. Within
 each graph the compiler reuses a parsed module only when its path, position
-and bytes still match. It checks visibility, types and ownership again.
-Closing the session discards the parsed modules.
+and bytes still match. If all sources, dependency aliases and build settings
+for an executable are unchanged, Oxid can reuse its checked program. Editing
+a shared dependency rechecks each program that uses it, including visibility,
+types and ownership. Independent programs can still reuse their results.
+
+The session shares up to 64 MiB of generated code equally among the graphs.
+Larger programs still build and reuse parsed modules. Closing the session
+discards the in-memory results.
 
 For scripts, add `--message-format=json`. Wait for a `build-session` record
-with `success`, `parsed_modules` and `reused_modules` before sending a blank
-line (LF or CRLF). Counts include each copy of a shared dependency in the
-graphs checked for the workspace lock.
+with `success`, `parsed_modules`, `reused_modules` and `reused_graphs` before
+sending a blank line (LF or CRLF). Module counts include each copy of a shared
+dependency in the graphs checked for the workspace lock. `reused_graphs`
+counts complete programs reused from the previous request.
 
 ## Share source packages
 
