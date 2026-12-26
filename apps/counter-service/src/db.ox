@@ -76,11 +76,12 @@ pub struct Pool {
     pub primary: File,
     pub sql: bool,
     writer_busy: bool,
+    publishing: bool,
     readers: Vec<Reader>,
 }
 
 pub fn pool(primary: File, sql: bool) -> Pool {
-    return Pool { primary: primary, sql: sql, writer_busy: false, readers: new::<Reader>() };
+    return Pool { primary: primary, sql: sql, writer_busy: false, publishing: false, readers: new::<Reader>() };
 }
 
 pub fn connect(connections: &mut Pool) -> bool {
@@ -164,6 +165,17 @@ fn commit(file: &mut File, task: &mut Job) -> i32 {
     return 1;
 }
 
+// Other processes can still hold a lock. Back off for up to 16 ms
+// between attempts without blocking unrelated clients or repeating UPDATE.
+fn retry(task: &mut Job, now: i64, next: i32) -> i32 {
+    task.retries = task.retries + 1;
+    let mut delay = task.retries;
+    if delay > 16 { delay = 16; }
+    task.retry_at = now + delay.to_i64_checked();
+    task.step = next;
+    return 1;
+}
+
 // Return 0 when waiting, 1 after submitting work, or a final HTTP status.
 // The same connection stays with the request until COMMIT or ROLLBACK ends.
 fn step(file: &mut File, task: &mut Job, now: i64, expired: bool) -> i32 {
@@ -228,21 +240,14 @@ fn step(file: &mut File, task: &mut Job, now: i64, expired: bool) -> i32 {
             // a commit. Only an independent SELECT can be repeated here.
             if task.expected < 0 {
                 if expired { return 408; }
-                if task.retries >= 16 { return 503; }
-                task.retries = task.retries + 1;
-                let delay = task.retries;
-                task.retry_at = now + delay.to_i64_checked();
-                task.step = 7;
-                return 1;
+                if task.retries >= 32 { return 503; }
+                return retry(&mut *task, now, 7);
             }
             if task.step == 1 { return 503; }
             // A competing reader can hold a short shared lock. Only retry
             // COMMIT, never the update. Keep serving clients between attempts.
-            if !expired && task.step == 4 && task.retries < 8 {
-                task.step = 6;
-                task.retries = task.retries + 1;
-                task.retry_at = now + 1i64;
-                return 1;
+            if !expired && task.step == 4 && task.retries < 32 {
+                return retry(&mut *task, now, 6);
             }
             return rollback(&mut *file, &mut *task, 503);
         },
@@ -278,7 +283,17 @@ fn acquire(connections: &mut Pool, writing: bool) -> i32 {
         connections.writer_busy = true;
         return 0;
     }
+    if connections.publishing { return -1; }
     return acquire_reader(&mut *connections.readers);
+}
+
+fn readers_busy(readers: &mut Vec<Reader>) -> bool {
+    let count = len(&*readers);
+    for i in 0..count {
+        let reader = &mut *readers[i];
+        if reader.busy { return true; }
+    }
+    return false;
 }
 
 fn acquire_reader(readers: &mut Vec<Reader>) -> i32 {
@@ -315,8 +330,15 @@ pub fn advance(connections: &mut Pool, task: &mut Job, totals: &mut Metrics, now
     }
     let mut status = 0;
     if task.slot == 0 {
+        // Finish existing reads before COMMIT needs the exclusive SQLite
+        // lock. Leave new readers queued until the writer releases it.
+        if task.step == 3 && !expired && readers_busy(&mut *connections.readers) { return 0; }
         status = step(&mut *connections.primary, &mut *task, now, expired);
-        if status > 1 { connections.writer_busy = false; }
+        if task.step == 3 { connections.publishing = true; }
+        if status > 1 {
+            connections.writer_busy = false;
+            connections.publishing = false;
+        }
     } else {
         status = advance_reader(&mut *connections.readers, &mut *task, now, expired);
     }

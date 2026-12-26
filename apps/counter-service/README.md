@@ -37,9 +37,10 @@ the counter in `counter.sqlite3` in the working directory.
 
 You can start another instance on a different port in the same directory.
 Each instance shares the same row. It uses three read-only connections and
-one writer. Requests wait for a free connection in arrival order. While
-SQLite runs a statement in the background, the server can process other
-requests. Each update checks the current value and saves the new value
+one writer. When the writer is ready to commit, existing reads finish
+and new reads wait for the commit. If another process briefly holds a
+read lock, the service retries the commit without repeating the update.
+Each update checks the current value and saves the new value
 in one transaction. HTTP 409 means another update changed the
 value. HTTP 503 means the database is busy. Wait briefly, read the current
 value and decide whether to retry.
@@ -153,3 +154,23 @@ Omit `--rate` to run without a rate limit. Each sample includes service
 counters, resident memory in KiB, thread count and open file descriptors on
 Linux. The test prints samples as it runs and includes them in the final
 report. Use a new output path for each run.
+
+## Test interruption and recovery
+
+On Linux, use the following command to build and test the service, interrupt
+an SQLite transaction, restart the server and run a short HTTPS load test.
+Set `OXID_LLVM_BIN` to the directory containing the LLVM 19.1.7 tools.
+Choose an output directory that does not exist yet.
+
+```sh
+python3 ../../scripts/verify_counter_endurance.py "$(command -v oxid)" \
+  --llvm-bin "$OXID_LLVM_BIN" --output /tmp/counter-check --sample
+```
+
+Omit `--sample` to run the full 48-hour test. Both modes use three readers
+and five writers with a target of 120 requests per second. The tests use
+temporary databases. The output includes the package, native executables,
+failure tests in `result.json`, observations in `load.json` and a summary in
+`endurance.json`. The summary includes the largest observed memory use,
+thread count and file descriptor count. A short run always reports
+`completed_48_hours` as false.

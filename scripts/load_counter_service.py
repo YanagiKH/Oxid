@@ -63,7 +63,11 @@ def measure(port, context, duration, clients, readers, rate, interval, process):
                 else:
                     status, response = update(port, current, current + 1, context)
                 latency[(time.monotonic_ns() - began + 999999) // 1000000] += 1
-                require(status in (200, 409), f"unexpected HTTP {status}: {response}")
+                if status not in (200, 409):
+                    method = "GET" if reader else "PUT"
+                    stop.set()
+                    raise ValueError(f"{method} after {time.monotonic() - start:.3f}s: "
+                                     f"unexpected HTTP {status}: {response}")
                 value = response["value"]
                 require(type(value) is int, "invalid counter response")
                 if reader:
