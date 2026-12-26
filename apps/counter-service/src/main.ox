@@ -36,6 +36,8 @@ use std::env::arg_count;
 use std::env::arg_bytes;
 use std::env::ArgStatus;
 use crate::storage::State;
+use crate::http::Metrics;
+use crate::http::increment;
 
 struct Client {
     socket: File,
@@ -99,7 +101,7 @@ fn send(client: &mut Client) -> Progress {
     }
 }
 
-fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool) -> Progress {
+fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool, totals: &mut Metrics) -> Progress {
     let read = try_read_some(&mut *client.socket, &mut *bytes);
     match read {
         ReadSomeStatus::Eof => { return Progress::Finished; },
@@ -116,9 +118,15 @@ fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &m
                 code = request.status;
                 if code == 0 && size(&*client.input) < 4096 { return Progress::Advanced; }
                 if code == 0 { code = 413; }
+                if request.metrics {
+                    if !crate::http::report(&mut *client.output, &*totals) { return Progress::Finished; }
+                    client.sent = 0;
+                    return Progress::Advanced;
+                }
                 if sql && code == 200 {
                     code = crate::db::request(&mut *database, &mut *state, request.expected, request.value);
                     if code < 0 { return Progress::StorageFailed; }
+                    if code == 503 { totals.busy = increment(totals.busy); }
                 }
                 if !sql && request.expected >= 0 {
                     if request.expected != state.value { code = 409; }
@@ -128,6 +136,11 @@ fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &m
                         }
                     }
                 }
+                if code == 409 { totals.conflicts = increment(totals.conflicts); }
+                if code == 200 {
+                    if request.expected >= 0 { totals.updates = increment(totals.updates); }
+                    else { totals.reads = increment(totals.reads); }
+                }
             }
             if !crate::http::response(&mut *client.output, code, state.value) { return Progress::Finished; }
             client.sent = 0;
@@ -136,15 +149,20 @@ fn receive(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &m
     }
 }
 
-fn advance(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool) -> Progress {
+fn advance(client: &mut Client, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool, totals: &mut Metrics) -> Progress {
     let now = monotonic_millis();
-    if now < 0i64 || now >= client.deadline { return Progress::Finished; }
+    if now < 0i64 { return Progress::Finished; }
+    if now >= client.deadline {
+        totals.timeouts = increment(totals.timeouts);
+        return Progress::Finished;
+    }
     if client.sent >= 0 { return send(&mut *client); }
     if termination_requested() { return Progress::Finished; }
-    return receive(&mut *client, &mut *bytes, &mut *database, &mut *state, sql);
+    return receive(&mut *client, &mut *bytes, &mut *database, &mut *state, sql, &mut *totals);
 }
 
 fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut State, sql: bool) -> i32 {
+    let mut totals = crate::http::counters();
     let mut queue = new::<Client>();
     let mut next = new::<Client>();
     if !reserve(&mut queue) || !reserve(&mut next) { return 74; }
@@ -152,14 +170,16 @@ fn serve(listener: &mut File, bytes: &mut [u8], database: &mut File, state: &mut
         if !termination_requested() && len(&queue) < 8 {
             if !incoming(&mut *listener, &mut queue) { return 74; }
         }
+        totals.active = len(&queue);
+        if totals.active > totals.peak { totals.peak = totals.active; }
         let mut progress = false;
         while len(&queue) > 0 {
             let mut client = pop_last(&mut queue);
-            let result = advance(&mut client, &mut *bytes, &mut *database, &mut *state, sql);
+            let result = advance(&mut client, &mut *bytes, &mut *database, &mut *state, sql, &mut totals);
             match result {
                 Progress::Pending => { push_reserved(&mut next, client); },
                 Progress::Advanced => { progress = true; push_reserved(&mut next, client); },
-                Progress::Finished => { progress = true; },
+                Progress::Finished => { progress = true; totals.active = totals.active - 1; },
                 Progress::StorageFailed => { return 74; },
             }
         }

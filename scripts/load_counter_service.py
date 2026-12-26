@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from verify_counter_service import digest, read_value, require, serving, test_identity, update
+from verify_counter_service import digest, metrics, read_value, require, serving, test_identity, update
 
 
 def percentile(histogram, fraction):
@@ -68,10 +68,12 @@ def measure(port, context, duration, clients):
     conflicts = sum(row[1] for row in rows)
     require(elapsed >= duration and successes > 0, "workload did not finish")
     read_value(port, successes, context)
+    reported = metrics(port, context, updates=successes, conflicts=conflicts, reads=2, busy=0, timeouts=0)
     latencies = Counter()
     for _, _, bins in rows:
         latencies.update(bins)
     return {
+        "server_metrics": reported,
         "clients": clients, "requested_seconds": duration, "elapsed_seconds": elapsed,
         "updates": successes, "conflicts": conflicts, "requests": successes + conflicts,
         "requests_per_second": (successes + conflicts) / elapsed,
@@ -101,7 +103,8 @@ def main():
         options = {"identity": identity, "context": context, "sqlite": args.sqlite}
         with serving([binary], Path(directory), {}, 0, **options) as port:
             report.update(measure(port, context, args.seconds, args.clients))
-        with serving([binary], Path(directory), {}, report["updates"], **options):
+        with serving([binary], Path(directory), {}, report["updates"], **options) as port:
+            metrics(port, context, updates=0, conflicts=0, busy=0, timeouts=0, reads=1)
             report["verified_after_restart"] = report["updates"]
     require(digest(binary) == report["binary_sha256"], "executable changed during the run")
     report["finished"] = datetime.now(timezone.utc).isoformat()

@@ -104,6 +104,15 @@ fn records() -> i32 {
 }
 
 fn main() -> i32 {
+    let path = b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let request_metrics = request(&path);
+    if !request_metrics.metrics || request_metrics.status != 200 { return 50; }
+    let malformed = b"GET /metrics HTTP/1.1\r\nContent-Length: 4\r\nHost: x\r\n\r\nbody";
+    let rejected = request(&malformed);
+    if rejected.metrics || rejected.status != 400 { return 51; }
+    let write = b"PUT /metrics HTTP/1.1\r\nHost: x\r\n\r\n";
+    if !has_status(&write, 404) { return 52; }
+    if crate::http::increment(9223372036854775807i64) != 9223372036854775807i64 { return 53; }
     let result = requests();
     if result != 0 { return result; }
     return records();

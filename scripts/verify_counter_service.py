@@ -74,6 +74,18 @@ def exchange(port, body=None, path="/counter", context=None):
         conn.close()
 
 
+def metrics(port, context=None, **expected):
+    status, counts = exchange(port, path="/metrics", context=context)
+    require(status == 200 and set(counts) == {"reads", "updates", "conflicts", "busy",
+                                             "timeouts", "active", "peak"},
+            f"invalid metrics response: {counts}")
+    require(all(type(n) is int and n >= 0 for n in counts.values()), "invalid counter")
+    require(1 <= counts["active"] <= counts["peak"] <= 8, f"incorrect connection counts: {counts}")
+    for key, value in expected.items():
+        require(counts[key] == value, f"{key} expected {value}, got {counts[key]}")
+    return counts
+
+
 def update(port, expected, value, context=None):
     return exchange(port, {"expected": expected, "value": value}, context=context)
 
@@ -225,15 +237,16 @@ def secure_requests(command, cwd, env):
                     raise ValueError("TLS endpoint allowed a plaintext request")
                 require(update(port, 0, 100, trust) == (200, {"value": 100}), "HTTPS update failed")
             winner = race(port, 100, trust)
-        with serving(command, cwd, env, winner, identity=identity, context=trust):
-            pass
+            metrics(port, trust, updates=2, conflicts=7, busy=0)
+        with serving(command, cwd, env, winner, identity=identity, context=trust) as port:
+            metrics(port, trust, reads=1, updates=0, conflicts=0, busy=0)
     (cwd / "counter.db").unlink()
     return ["tls-invalid-identity", "tls-1.2", "tls-1.3", "tls-incomplete-handshake",
             "tls-untrusted-certificate", "tls-reject-plaintext", "https-update",
-            "https-eight-simultaneous-updates", "https-restart"]
+            "https-eight-simultaneous-updates", "https-restart", "https-metrics"]
 
 
-def database_requests(command, cwd, env):
+def database_requests(command, cwd, env, native):
     database = cwd / "counter.sqlite3"
     with test_identity() as (identity, cert, _):
         trust = ssl.create_default_context(cafile=str(cert))
@@ -262,24 +275,33 @@ def database_requests(command, cwd, env):
                             "SQLite reader did not observe committed value")
                 finally:
                     db.close()
+                metrics(first, trust, busy=1, conflicts=0, updates=2)
+                metrics(second, trust, busy=1, conflicts=1, updates=0)
                 gate = threading.Barrier(2, timeout=10)
 
-                def write(pair):
-                    port, value = pair
+                def write(arguments):
+                    port, expected, value = arguments
                     gate.wait()
-                    return update(port, 2147483647, value, trust)
+                    return update(port, expected, value, trust)
 
+                current = 2147483647
                 with ThreadPoolExecutor(max_workers=2) as pool:
-                    replies = list(pool.map(write, [(first, 12), (second, 34)]))
-                winners = [body["value"] for code, body in replies if code == 200]
-                require(len(winners) == 1 and winners[0] in (12, 34), f"lost update: {replies}")
-                for reply in replies:
-                    require(reply in [(200, {"value": winners[0]}), (409, {"value": winners[0]}),
-                                      (503, {"error": True})], f"invalid concurrent response: {reply}")
-                read_value(first, winners[0], trust)
-                read_value(second, winners[0], trust)
-        with serving(command, cwd, env, winners[0], **options) as port:
-            require(update(port, winners[0], 0, trust) == (200, {"value": 0}), "reset failed")
+                    for i in range(32 if native else 1):
+                        proposals = [(first, current, i * 2 + 1), (second, current, i * 2 + 2)]
+                        replies = list(pool.map(write, proposals))
+                        winners = [body["value"] for code, body in replies if code == 200]
+                        require(len(winners) == 1, f"lost update: {replies}")
+                        current = winners[0]
+                        for (_, _, proposed), reply in zip(proposals, replies):
+                            if reply[0] == 200:
+                                require(reply == (200, {"value": proposed}), f"wrong update: {reply}")
+                            else:
+                                require(reply in [(409, {"value": current}), (503, {"error": True})],
+                                        f"invalid concurrent response: {reply}")
+                read_value(first, current, trust)
+                read_value(second, current, trust)
+        with serving(command, cwd, env, current, **options) as port:
+            require(update(port, current, 0, trust) == (200, {"value": 0}), "reset failed")
     db = sqlite3.connect(database)
     try:
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "database integrity failed")
@@ -293,7 +315,7 @@ def database_requests(command, cwd, env):
     database.unlink()
     return ["sqlite-https", "sqlite-isolation", "sqlite-conflict", "sqlite-busy-writer",
             "sqlite-commit-rollback", "sqlite-second-reader", "sqlite-two-process-writers",
-            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database"]
+            "sqlite-restart", "sqlite-integrity", "sqlite-corrupt-database", "sqlite-process-metrics"]
 
 
 def exercise(command, cwd, env, native):
@@ -307,6 +329,7 @@ def exercise(command, cwd, env, native):
         with serving(command, cwd, env, 0) as port:
             run([*command, str(free_port())], cwd, env, 73,
                 b"Cannot open counter.db. Check permissions and stop other instances.\n")
+            metrics(port, reads=1, updates=0, conflicts=0, busy=0, timeouts=0)
             require(exchange(port, path="/missing") == (404, {"error": True}), "missing route")
             require(exchange(port, {"value": 7}) == (400, {"error": True}), "missing precondition")
             require(update(port, 0, -1) == (400, {"error": True}), "negative counter")
@@ -318,9 +341,12 @@ def exercise(command, cwd, env, native):
             version_two = db.read_bytes()
             cases += ["locked-database", "missing-route", "invalid-input", "update", "conflict"]
             winner = race(port, 37)
-            cases.append("eight-simultaneous-updates")
+            metrics(port, reads=3, updates=2, conflicts=8, busy=0)
+            cases += ["eight-simultaneous-updates", "metrics"]
             if native:
                 connections(port, winner)
+                metrics(port, peak=8, timeouts=1)
+                cases.append("metrics-timeout")
                 cases += ["eight-slots-and-backlog", "fragmented-requests", "timeout"]
             idle = shutdown.enter_context(socket.create_connection((HOST, port), timeout=10))
             idle.sendall(b"PUT /counter HTTP/1.1\r\nHost: localhost\r\nContent-Length: 28\r\n\r\n{")
@@ -370,7 +396,7 @@ def exercise(command, cwd, env, native):
         db.unlink()
     if platform.system() == "Linux":
         cases += secure_requests(command, cwd, env)
-        cases += database_requests(command, cwd, env)
+        cases += database_requests(command, cwd, env, native)
     return cases
 
 
