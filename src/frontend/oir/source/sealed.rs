@@ -9,6 +9,7 @@ use crate::frontend::{
     ast,
     build_config::NativeSourceNames,
     declaration_index::{self as index, IndexLimits, SourceOwner, WorkMeter},
+    editor::FieldSelection,
     native_library::{ScalarResult, Signature},
     project::{
         budget::{Allocator, ReserveFailure},
@@ -313,14 +314,23 @@ pub(in crate::frontend) fn check_source<'s>(
 enum CheckDepth {
     Types,
     Executable,
-    FieldDefinition { path: Span, offset: usize },
+    FieldDefinition {
+        path: Span,
+        offset: usize,
+    },
+    FieldReferences {
+        selection: FieldSelection,
+        include_declaration: bool,
+    },
 }
-// This allocation-free result contains the same already-accounted inline witness.
+// Compiler results retain the already-accounted inline witness. Only the
+// editor reference query collects a bounded list of source locations.
 #[allow(clippy::large_enum_variant)]
 enum Checked<'s> {
     Types(CheckedProjectTypes),
     Executable(CheckedSourceProgram<'s>),
     FieldDefinition(Option<Span>),
+    FieldReferences(Vec<Span>),
 }
 
 /// Failure-only routing owns no retained permit. All full return/carrier roles
@@ -494,9 +504,8 @@ fn owned_vector_fallback<'s>(
             if owned_imports_admitted
                 && !errors.is_empty()
                 && errors.iter().all(|error| {
-                    work.debit(1, at, "owned vector field loan diagnostic")
-                        .is_ok()
-                        && error.code == "E0311"
+                    work.debit(1, at, "owned vector source diagnostic").is_ok()
+                        && matches!(error.code, "E0200" | "E0207" | "E0311")
                 }) =>
         {
             return Err(errors);
@@ -523,6 +532,16 @@ fn owned_vector_fallback<'s>(
             candidate.record_count(),
             entry,
         )));
+    }
+    if let CheckDepth::FieldReferences {
+        selection,
+        include_declaration,
+    } = depth
+    {
+        return typed
+            .field_references(selection, include_declaration)
+            .map(Checked::FieldReferences)
+            .map_err(|error| vec![*error]);
     }
     if let CheckDepth::FieldDefinition { path, offset } = depth {
         return typed
@@ -624,6 +643,28 @@ pub(in crate::frontend) fn record_projection_definition(
     }
 }
 
+pub(in crate::frontend) fn record_field_references(
+    project: &ProjectSources,
+    sources: SourceOwner<'_>,
+    selection: FieldSelection,
+    include_declaration: bool,
+) -> Result<Vec<Span>, Vec<Diagnostic>> {
+    match check_project_owner(
+        project,
+        sources,
+        IndexLimits::default(),
+        &WorkMeter::default(),
+        &mut Allocator::default(),
+        CheckDepth::FieldReferences {
+            selection,
+            include_declaration,
+        },
+    )? {
+        Checked::FieldReferences(locations) => Ok(locations),
+        _ => Err(vec![*association::bad()]),
+    }
+}
+
 fn check_project_owner<'s>(
     project: &'s ProjectSources,
     sources: SourceOwner<'s>,
@@ -703,6 +744,9 @@ fn check_project_owner<'s>(
             if matches!(depth, CheckDepth::Types) {
                 return Ok(Checked::Types(summary()));
             }
+            if matches!(depth, CheckDepth::FieldReferences { .. }) {
+                return Ok(Checked::FieldReferences(Vec::new()));
+            }
             if matches!(depth, CheckDepth::FieldDefinition { .. }) {
                 return Ok(Checked::FieldDefinition(None));
             }
@@ -727,6 +771,16 @@ fn check_project_owner<'s>(
             };
             if matches!(depth, CheckDepth::Types) {
                 return Ok(Checked::Types(summary()));
+            }
+            if let CheckDepth::FieldReferences {
+                selection,
+                include_declaration,
+            } = depth
+            {
+                return typed
+                    .field_references(selection, include_declaration)
+                    .map(Checked::FieldReferences)
+                    .map_err(|error| vec![*error]);
             }
             if let CheckDepth::FieldDefinition { path, offset } = depth {
                 return typed

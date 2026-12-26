@@ -88,6 +88,20 @@ RUNTIME_EXPECTATIONS = {
     "array index": (b"array index out of bounds\n", "E0606", "array index out of bounds"),
     "shift count": (b"integer shift count must be nonnegative and below the bit width\n",
                     "E0611", "integer shift count must be nonnegative and below the bit width"),
+    "u64 overflow": (b"integer overflow\n", "E0604", "checked u64 arithmetic overflow"),
+    "u64 division by zero": (b"division by zero\n", "E0607", "checked u64 division by zero"),
+    "i32 to u64": (b"u64 conversion out of range\n", "E0610",
+                   "checked i32 to u64 conversion out of range"),
+    "i64 to u64": (b"u64 conversion out of range\n", "E0610",
+                   "checked i64 to u64 conversion out of range"),
+    "u64 to i32": (b"i32 conversion out of range\n", "E0610",
+                   "checked u64 to i32 conversion out of range"),
+    "u64 to i64": (b"i64 conversion out of range\n", "E0610",
+                   "checked u64 to i64 conversion out of range"),
+    "u64 to u8": (b"byte conversion out of range\n", "E0610",
+                  "checked u64 to u8 conversion out of range"),
+    "u64 to u32": (b"u32 conversion out of range\n", "E0610",
+                   "checked u64 to u32 conversion out of range"),
     "u32 overflow": (b"integer overflow\n", "E0604", "checked u32 arithmetic overflow"),
     "u32 division by zero": (b"division by zero\n", "E0607", "checked u32 division by zero"),
     "i32 to u32": (b"u32 conversion out of range\n", "E0610",
@@ -2077,6 +2091,54 @@ fn main() -> i32 {
     return rows
 
 
+def verify_kit_children(installed_driver, compiler: Path, clang: Path, evidence: Path,
+                        environment: dict[str, str], timeout: int) -> dict:
+    sys.path.insert(0, str(ROOT.parents[1] / "scripts"))
+    try:
+        import verify_retry
+    finally:
+        sys.path.pop(0)
+
+    evidence.mkdir()
+    source = evidence / "src"
+    shutil.copytree(verify_retry.PROJECT / "src", source)
+    builds = {}
+    for profile in ("dev", "release"):
+        program = evidence / profile
+        runs = evidence / (profile + "-run")
+        runs.mkdir()
+        builds[profile] = installed_driver.build(
+            compiler, source / "main.ox", clang, installed_driver.DEFAULT_RUNTIME,
+            program, profile, timeout, evidence / (profile + "-build"),
+            entry_mode="process", linker_environment=environment)
+        program.rename(runs / "retry")
+    source.rename(evidence / "retained-source")
+    for profile, build in builds.items():
+        runs = evidence / (profile + "-run")
+        binary = runs / "retry"
+        require(hashlib.sha256(binary.read_bytes()).hexdigest() == build["sha256"],
+                "relocated retry program changed")
+        build["output"] = str(binary)
+        build["cases"] = verify_retry.exercise([binary], runs, {})
+
+    rejected = []
+    for name, content in (
+        ("spawn-number", "use std::process::spawn; fn main() -> i32 { let x = spawn(1); return 0; }"),
+        ("poll-shared", "use std::fs::File; use std::process::try_wait; "
+                        "fn poll(f: &File) -> () { let x = try_wait(f); return; } "
+                        "fn main() -> i32 { return 0; }"),
+        ("terminate-without-owner", "use std::process::terminate; "
+                                    "fn main() -> i32 { let x = terminate(); return 0; }"),
+    ):
+        invalid = evidence / (name + ".ox")
+        invalid.write_text(content + "\n", encoding="ascii")
+        command = installed_driver.compiler_command(compiler, invalid, installed_driver.host_target(), "process")
+        result = installed_driver.invoke(command, timeout, evidence, environment={})
+        check_source_rejection(name, result, invalid)
+        rejected.append(record(evidence, name, command, result))
+    return {"builds": builds, "rejected": rejected}
+
+
 def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Path,
                             environment: dict[str, str], expected: dict, timeout: int) -> dict:
     target = driver.host_target()
@@ -2138,6 +2200,10 @@ def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Pat
                     and row["sha256"] == expected["sha256"] for row in generations)
                 and hashlib.sha256(executable.read_bytes()).hexdigest() == expected["sha256"],
                 "offline compiler kit command did not reproduce the expected compiler")
+        children = None
+        if system == "linux":
+            children = verify_kit_children(installed_driver, executable, clang, evidence / "retry",
+                                           environment, timeout)
         altered = project / "src/main.ox"
         altered.write_bytes(altered.read_bytes() + b"\n")
         command[3] = str(work / "rejected")
@@ -2146,7 +2212,7 @@ def verify_bootstrap_bundle(seed: Path, source: Path, clang: Path, evidence: Pat
         require(failed.returncode == 1 and not failed.stdout and b"checksum mismatch" in failed.stderr
                 and not os.path.lexists(command[3]), "modified compiler kit was not rejected")
     return {"archive": bundle, "rebuilt_sha256": rebuilt["sha256"],
-            "module_sha256": rebuilt["module_sha256"], "generations": generations}
+            "module_sha256": rebuilt["module_sha256"], "generations": generations, "retry": children}
 
 
 def verify_native_rebuild(compiler: Path, clang: Path, runtime: Path,

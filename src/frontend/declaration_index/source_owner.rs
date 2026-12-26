@@ -344,6 +344,7 @@ impl<'s> SourceOwner<'s> {
                             ast::StmtKind::DestructureRecord { .. }
                             | ast::StmtKind::FieldAssign { .. }
                             | ast::StmtKind::IndexAssign { .. }
+                            | ast::StmtKind::ForRange { .. }
                             | ast::StmtKind::Match { .. } => owned = true,
                             _ => (),
                         }

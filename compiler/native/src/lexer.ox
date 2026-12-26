@@ -72,6 +72,8 @@ fn keyword(source: &[u8], start: i32, end: i32) -> i32 {
     return pattern_keyword(&*source, start, end);
 }
 fn pattern_keyword(source: &[u8], start: i32, end: i32) -> i32 {
+    let unsigned_long = b"u64";
+    if word(&*source, start, end, &unsigned_long) { return 71; }
     let enum_word = b"enum";
     let match_word = b"match";
     if word(&*source, start, end, &enum_word) { return 62; }
@@ -118,14 +120,47 @@ fn suffix_end(c: &mut Compiler, start: i32, end: i32, size: i32) -> bool {
     }
     return true;
 }
+// Keep the token payload in the same i64 bit pattern as the LLVM constant.
+// Reading the last digit separately lets an older compiler build this lexer.
+fn unsigned_long_bits(c: &mut Compiler, start: i32, end: i32) -> i64 {
+    let mut prefix = 0i64;
+    for index in start..end - 1 {
+        let digit_code = code(&*c.source, index) - 48;
+        let d = digit_code.to_i64();
+        if prefix > 184467440737095516i64 || (prefix == 184467440737095516i64 && d > 1i64) {
+            c.error = 65; c.error_start = start; return 0i64;
+        }
+        prefix = prefix * 10i64 + d;
+    }
+    let last_code = code(&*c.source, end - 1) - 48;
+    let last = last_code.to_i64();
+    if prefix == 1844674407370955161i64 && last > 5i64 {
+        c.error = 65; c.error_start = start; return 0i64;
+    }
+    if prefix < 922337203685477580i64 || (prefix == 922337203685477580i64 && last < 8i64) {
+        return prefix * 10i64 + last;
+    }
+    // Subtract 2^64 as 1844674407370955160 * 10 + 16 without overflowing.
+    return (prefix - 1844674407370955160i64) * 10i64 + last - 16i64;
+}
 fn integer(c: &mut Compiler, start: i32, size: i32) -> i32 {
     let byte_suffix = b"u8";
     let long_suffix = b"i64";
     let unsigned_suffix = b"u32";
+    let unsigned_long = b"u64";
+    let mut limit = start;
+    while limit < size && digit(code(&*c.source, limit)) { limit = limit + 1; }
+    if limit + 3 <= size && word(&*c.source, limit, limit + 3, &unsigned_long) {
+        let end = limit + 3;
+        if !suffix_end(&mut *c, start, end, size) { return end; }
+        let bits = unsigned_long_bits(&mut *c, start, limit);
+        if c.error == 0 { push(&mut *c, 72, start, end, bits); }
+        return end;
+    }
     let mut i = start;
     // Accumulate a negative magnitude so the signed minimum can be represented.
     let mut value = 0i64;
-    while i < size && digit(code(&*c.source, i)) {
+    while i < limit {
         let digit_value = code(&*c.source, i) - 48;
         let d = digit_value.to_i64();
         if value < -922337203685477580i64 || (value == -922337203685477580i64 && d > 8i64) {

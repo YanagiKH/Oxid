@@ -352,6 +352,7 @@ mod files {
                 source: normalized_uri(&format!("file://{}", registry.display())).unwrap(),
                 name: "counts".into(),
                 version: "1.0.0".into(),
+                sha256: None,
             };
             Self {
                 root,
@@ -687,5 +688,79 @@ mod files {
         let mut no_registry = None;
         crate::project_lock::read_with_registry(&owner, true, false, &mut no_registry).unwrap();
         assert!(no_registry.is_none());
+    }
+}
+
+#[test]
+fn https_dependencies_bind_the_exact_origin_version_and_artifact() {
+    let hash = "f1".repeat(32);
+    let base = "https://registry.example:8443/team/lib-v1";
+    let raw = format!(
+        r#"{{ registry = "{base}", package = "math", version = "1.0.0", sha256 = "{hash}" }}"#
+    );
+    let mut budget = Budget::new().unwrap();
+    for origin in [base, "https://127.0.0.1:2345", "https://abc.def"] {
+        let descriptor = format!(
+            r#"{{sha256="{hash}",version="1.0.0",registry="{origin}",package="math"}} # pinned"#
+        );
+        let dependency = Dependency::parse(&descriptor).unwrap();
+        assert_eq!(dependency.encode(), raw.replace(base, origin));
+        let ranged = Dependency::parse(&descriptor.replace("1.0.0", "^1.0.0")).unwrap();
+        assert_eq!(
+            ranged.encode(),
+            raw.replace(base, origin).replace("1.0.0", "^1.0.0")
+        );
+        assert!(ranged.verify_hash(&"0".repeat(64)).is_err());
+        assert!(
+            Dependency::parse(&descriptor.replace("1.0.0", "^1.0.0").replace(&hash, "")).is_err()
+        );
+        assert_eq!(normalized_uri(origin).unwrap(), origin);
+        assert_eq!(budget.normalized_uri(origin).unwrap(), origin);
+        dependency.verify_hash(&hash).unwrap();
+        assert!(dependency.verify_hash(&"0".repeat(64)).is_err());
+    }
+    for origin in [
+        "https://",
+        "https://example/",
+        "https://example/..",
+        "https://Example",
+        "https://example/foo//bar",
+        "https://example/foo/./bar",
+        "https://user@host",
+        "https://host?query",
+        "https://host#frag",
+        "https://host:0",
+        "https://host:",
+        "https://host:65536",
+        "https://host:0443",
+        "https://host:443:not-port",
+        "https://127.1",
+        "https://0x7f000001",
+        "https://0x7f.0.0.1",
+        "https://host/%2f",
+        "https://-a.example",
+        "https://host..example",
+        "http://host",
+        &format!("https://example/{}", "a".repeat(1900)),
+    ] {
+        assert!(
+            Dependency::parse(&raw.replace(base, origin)).is_err(),
+            "{origin}"
+        );
+        assert!(normalized_uri(origin).is_err(), "{origin}");
+        assert!(budget.normalized_uri(origin).is_err(), "{origin}");
+    }
+    for invalid in [
+        raw.replace(base, "file:///tmp/test"),
+        raw.replace(base, "self"),
+        raw.replace("1.0.0", "^^1.0.0"),
+        raw.replace("1.0.0", "^1.0"),
+        raw.replace("1.0.0", "^01.0.0"),
+        raw.replace(&hash, &hash.to_uppercase()),
+        raw.replace(&hash, &hash[1..]),
+        raw.replace(&hash, ""),
+        raw.replace('}', &format!(r#", sha256 = "{hash}" }}"#)),
+    ] {
+        assert!(Dependency::parse(&invalid).is_err(), "{invalid}");
     }
 }

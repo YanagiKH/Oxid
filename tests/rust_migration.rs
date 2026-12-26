@@ -60,11 +60,12 @@ helper = { package = 'migration-derive', path = '../derive', optional = true, de
         .unwrap();
     }
     let sources = [
-        ("app/src/lib.rs", "mod nested;\n#[path = \"alternate.rs\"] mod alternate;\nmod inline { mod leaf; }\nmod safe;\n"),
+        ("app/src/lib.rs", "mod nested;\n#[path = \"alternate.rs\"] mod alternate;\nmod inline { mod leaf; }\nmod safe;\nmod shared;\n"),
         ("app/src/nested.rs", "// Header line\npub unsafe extern \"C\" fn read(value: *const u8) -> u8 { unsafe { *value } }\n#[path = \"sibling.rs\"] mod sibling;\n"),
         ("app/src/sibling.rs", "trait ProjectValue { fn value<'a>(&'a self) -> &'a str; }\n"),
         ("app/src/alternate.rs", "pub async fn load() {}\n"),
         ("app/src/inline/leaf.rs", "pub fn length<const N: usize>() -> usize { N }\n"),
+        ("app/src/shared.rs", "use std::{mem, sync as locks};\nstatic mut COUNT: i32 = 0;\ntype Run = unsafe fn();\nfn inspect<T: Send>(_: T) {}\n"),
         ("app/src/safe.rs", "// unsafe async trait\npub const WORDS: &str = \"unsafe async trait\";\n"),
     ];
     for (relative, content) in sources {
@@ -93,6 +94,10 @@ helper = { package = 'migration-derive', path = '../derive', optional = true, de
     assert_eq!(app["rust_version"], "1.80");
     let findings = app["source_review"].as_array().unwrap();
     for (path, line, kind) in [
+        ("shared.rs", 1, "Threads and synchronization"),
+        ("shared.rs", 2, "Mutable global state"),
+        ("shared.rs", 3, "Unsafe code"),
+        ("shared.rs", 4, "Trait bounds"),
         ("nested.rs", 2, "Unsafe code"),
         ("nested.rs", 2, "Raw pointers"),
         ("nested.rs", 2, "Foreign-function ABI"),
@@ -153,4 +158,611 @@ helper = { package = 'migration-derive', path = '../derive', optional = true, de
     for path in ["Cargo.lock", "target", ".oxid"] {
         assert!(!workspace.join(path).exists(), "inventory wrote {path}");
     }
+}
+
+struct Functions(std::path::PathBuf);
+
+impl Functions {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("oxid rust {name} {}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn convert(&self, source: &str, options: &[&str]) -> std::process::Output {
+        fs::write(self.0.join("input.rs"), source).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_oxid"))
+            .current_dir(&self.0)
+            .args(["migrate", "rust", "--emit-oxid", "input.rs"])
+            .args(options)
+            .env_remove("PATH")
+            .output()
+            .unwrap();
+        assert_eq!(fs::read_to_string(self.0.join("input.rs")).unwrap(), source);
+        result
+    }
+
+    fn run(&self, output: std::process::Output, main: &str) -> String {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let module = String::from_utf8(output.stdout).unwrap();
+        fs::write(self.0.join("generated.ox"), format!("{module}\n{main}\n")).unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_oxid"))
+            .current_dir(&self.0)
+            .args(["run", "generated.ox", "--edition=typed-preview"])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
+        module
+    }
+}
+
+impl Drop for Functions {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn converts_complete_functions_without_cargo_and_preserves_visibility_and_branches() {
+    let project = Functions::new("branches");
+    let output = project.convert(
+        r#"
+        pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
+            if x < lo { lo } else if x > hi { hi } else { x }
+        }
+        fn choose(x: i32, enabled: bool) -> bool {
+            let small: bool = x < 0x2a_i32;
+            return !small && enabled || x == -2147483648;
+        }
+        "#,
+        &[],
+    );
+    let module = project.run(
+        output,
+        r#"fn main() -> i32 {
+        if !choose(-2147483648, false) || choose(41, true) || choose(42, false) { return 1; }
+        if !choose(42, true) || clamp(0, 7, 9) != 7 || clamp(8, 7, 9) != 8 { return 2; }
+        return clamp(90, 5, 42);
+    }"#,
+    );
+    assert!(module.starts_with("pub fn clamp("));
+    assert!(module.contains("\nfn choose("));
+}
+
+#[test]
+fn requires_explicit_checked_arithmetic_and_preserves_precedence_and_short_circuiting() {
+    let project = Functions::new("arithmetic");
+    let rust = r#"
+        fn amount(x: i32, b: i32) -> i32 {
+            let a = (x + b) * 2;
+            if b == 0 || x % b == 0 { a } else { -x - 4 / b }
+        }"#;
+    let denied = project.convert(rust, &[]);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(denied.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--checked-arithmetic"));
+    let output = project.convert(rust, &["--checked-arithmetic"]);
+    project.run(
+        output,
+        r#"fn main() -> i32 {
+        if amount(9, 2) != -11 || amount(12, 3) != 30 { return 0; }
+        return amount(21, 0);
+    }"#,
+    );
+}
+
+#[test]
+fn unsupported_or_invalid_rust_never_emits_a_partial_module() {
+    let project = Functions::new("reject");
+    for (source, expected) in [
+        ("use std::sync::Mutex;", "standalone"),
+        ("struct Hidden;", "standalone"),
+        ("pub(crate) fn f() -> i32 { 1 }", "visibility"),
+        ("unsafe fn f() -> bool { true }", "unsafe"),
+        ("extern \"C\" fn f() -> bool { true }", "external"),
+        ("fn f() -> i32 { unsafe { 1 } }", "unsafe"),
+        ("fn f<'a>(x: &'a i32) -> i32 { *x }", "lifetimes"),
+        ("fn f<T: Copy>() -> i32 { 1 }", "trait bounds"),
+        ("fn f(x: i32) -> i32 where i32: Send { x }", "trait bounds"),
+        ("fn f(x: &bool) -> bool { *x }", "references"),
+        ("async fn f() -> bool { true }", "async"),
+        ("fn f() -> i32 { lock.lock() }", "synchronization"),
+        (
+            "fn f() -> i32 { std::thread::spawn(|| 2) }",
+            "synchronization",
+        ),
+        ("#[cfg(unix)] fn f() -> i32 { 1 }", "attributes"),
+        ("fn f(#[cfg(unix)] x: i32) -> i32 { x }", "attributes"),
+        ("fn f(mut x: i32) -> i32 { x }", "immutable"),
+        ("fn f() -> i32 { let x = 42; x; }", "semicolon"),
+        ("fn f() -> i32 { todo!() }", "scalar"),
+        ("fn f() -> i32 { 500u32 }", "literals"),
+        ("fn f() -> i32 { true }", "type checking"),
+        ("fn f() -> i32 { 2147483648 }", "type checking"),
+        ("fn f() -> bool { missing }", "type checking"),
+        ("fn f(x: i32) -> i32 { !x }", "type checking"),
+        ("fn f(x: bool) -> i32 {", "line"),
+    ] {
+        let result = project.convert(&format!("fn first() -> i32 {{ 42 }}\n{source}"), &[]);
+        assert_eq!(result.status.code(), Some(1), "{source}: {result:?}");
+        assert!(result.stdout.is_empty(), "{source}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("input.rs") && error.contains(expected),
+            "{source}: {error}"
+        );
+    }
+    assert_eq!(fs::read_dir(&project.0).unwrap().count(), 1);
+}
+
+#[test]
+fn bounds_conversion_and_rejects_ambiguous_output_options() {
+    let project = Functions::new("limits");
+    let exact: String = (0..32).map(|i| format!("fn f{i}()->i32{{1}}\n")).collect();
+    let accepted = project.convert(&exact, &[]);
+    assert!(accepted.status.success(), "{accepted:?}");
+    for (source, expected) in [
+        (" ".repeat(65537), "64 KiB"),
+        (format!("{exact};"), "256 tokens"),
+        (
+            format!("fn f()->i32{{{}1{}}}", "(".repeat(25), ")".repeat(25)),
+            "nested groups",
+        ),
+    ] {
+        let result = project.convert(&source, &[]);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(expected),
+            "{result:?}"
+        );
+    }
+    for flags in [
+        &["--emit-oxid"][..],
+        &["--message-format=json"],
+        &["--checked-arithmetic", "--checked-arithmetic"],
+    ] {
+        let result = project.convert("fn f()->i32{42}", flags);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Usage:"));
+    }
+}
+
+#[test]
+fn local_calls_preserve_forward_declarations_recursion_and_short_circuiting() {
+    let project = Functions::new("calls");
+    let output = project.convert(
+        r#"
+        pub fn total(n: i32, enabled: bool) -> i32 {
+            let present = enabled && divides(42, n);
+            if present { add(sum(n), sum(n)) } else { 0 }
+        }
+        fn add(x: i32, y: i32) -> i32 { x + y }
+        fn divides(x: i32, y: i32) -> bool { x % y == 0 }
+        fn sum(n: i32) -> i32 {
+            if n <= 0 { 0 } else { add(n, sum(n - 1)) }
+        }
+        "#,
+        &["--checked-arithmetic"],
+    );
+    let module = project.run(
+        output,
+        r#"fn main() -> i32 {
+            if total(0, false) != 0 || total(5, true) != 0 { return 1; }
+            return total(6, true);
+        }"#,
+    );
+    assert!(module.contains("return add(sum(n), sum(n));"));
+    fs::write(project.0.join("math.ox"), module).unwrap();
+    fs::write(
+        project.0.join("main.ox"),
+        "mod math; fn main() -> i32 { return crate::math::total(6, true); }",
+    )
+    .unwrap();
+    let actual = Command::new(env!("CARGO_BIN_EXE_oxid"))
+        .current_dir(&project.0)
+        .args(["run", "main.ox", "--edition=typed-preview"])
+        .output()
+        .unwrap();
+    assert!(actual.status.success(), "{actual:?}");
+    assert_eq!(actual.stdout, b"42\n");
+}
+
+#[test]
+fn calls_cannot_escape_the_file_or_bypass_types_and_shadowing() {
+    let project = Functions::new("call-errors");
+    for (function, expected) in [
+        ("fn f() -> i32 { external(42) }", "in this file"),
+        ("fn f() -> i32 { crate::local(42) }", "qualified calls"),
+        ("fn f() -> i32 { local::<i32>(42) }", "qualified calls"),
+        ("fn f() -> i32 { local() }", "argument count"),
+        ("fn f() -> i32 { local(true) }", "type checking"),
+        ("fn f() -> bool { local(1) }", "type checking"),
+        ("fn f(local: i32) -> i32 { local(1) }", "local bindings"),
+        (
+            "fn f() -> i32 { let local = 7; local(1) }",
+            "local bindings",
+        ),
+        ("fn f() -> i32 { let op = local; op(1) }", "local bindings"),
+        ("fn f() -> i32 { (local)(42) }", "indirect calls"),
+        ("fn f() -> i32 { local(40 + 2) }", "--checked-arithmetic"),
+        (
+            "fn f(x: i32, x: i32) -> i32 { local(x) }",
+            "duplicate parameter",
+        ),
+        ("fn local() -> i32 { 0 }", "duplicate function"),
+        ("fn f() -> i32 { local(unsafe { 42 }) }", "unsafe blocks"),
+    ] {
+        let rust = format!("fn local(n: i32) -> i32 {{ n }}\n{function}");
+        let result = project.convert(&rust, &[]);
+        assert_eq!(result.status.code(), Some(1), "{function}: {result:?}");
+        assert!(result.stdout.is_empty());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("line 2") || error.contains("type checking"),
+            "{error}"
+        );
+        assert!(error.contains(expected), "{function}: {error}");
+    }
+}
+
+#[test]
+fn mutable_locals_and_conditional_returns_work_without_arithmetic() {
+    let project = Functions::new("mutable-bool");
+    let rust = r#"
+    pub fn choose(enabled: bool, active: bool) -> i32 {
+        let mut ready: bool = enabled;
+        if !active { ready = false; } else if !enabled { return 42; }
+        if ready { return 41; }
+        1
+    }"#;
+    let module = project.run(
+        project.convert(rust,&[]),
+        "fn main() -> i32 { if choose(false,true) != 42 { return 0; } return choose(true,true) + choose(true,false); }",
+    );
+    assert!(module.contains("let mut ready: bool = enabled;"));
+}
+
+#[test]
+fn checked_assignments_and_nested_loops_restore_each_block_scope() {
+    let project = Functions::new("loop-transfer");
+    let rust = r#"
+    fn accumulate(limit: i32) -> i32 {
+        let mut total = 0;
+        for i in 0..limit {
+            let mut left = i;
+            while left > 0 {
+                left -= 1;
+                if left == 2 { continue; }
+                if left == 1 { break; }
+                total += 2;
+            }
+        }
+        let mut left = total;
+        left *= 10;
+        left /= 2;
+        left %= 11;
+        left
+    }"#;
+    let unchecked = project.convert(rust, &[]);
+    assert!(!unchecked.status.success() && unchecked.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&unchecked.stderr).contains("--checked-arithmetic"));
+    project.run(
+        project.convert(rust, &["--checked-arithmetic"]),
+        "fn main() -> i32 { return accumulate(4) + accumulate(-3) + 32; }",
+    );
+}
+
+#[test]
+fn unsupported_assignment_targets_and_loop_transfers_never_emit_partial_output() {
+    let project = Functions::new("bad-controls");
+    for (statement, expected) in [
+        ("let x = 1; x = 2;", "mutable scalar local"),
+        ("let mut x = 1; let x = 2;", "shadowed"),
+        ("let mut x = 1; for x in 0..2 {}", "shadowed"),
+        ("for i in 0..2 { i = 1; }", "mutable scalar local"),
+        ("for i in 0..=2 {}", "half-open"),
+        ("for i in 1.. {}", "half-open"),
+        ("for i in items {}", "half-open"),
+        ("'outer: while true { break 'outer; }", "labeled loop"),
+        ("while true { break 1; }", "labeled loop"),
+        ("break;", "labeled loop"),
+        ("continue;", "labeled loop"),
+        ("if true { let mut x = 3; } x = 1;", "mutable scalar local"),
+        ("let mut x = 1; x[0] = 4;", "mutable scalar local"),
+        ("let mut x = 1; x = true;", "type checking"),
+        ("let mut x = 1; x <<= 1;", "statement operator"),
+        ("while true { unsafe { call(); } }", "manual review"),
+    ] {
+        let source = format!("fn ok()->i32{{42}} fn bad()->i32{{{statement} 0}}");
+        let result = project.convert(&source, &["--checked-arithmetic"]);
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{statement}"
+        );
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(message.contains(expected), "{statement}: {message}");
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn compare_migrated_calls_with_rust_after_source_removal() {
+    // Compile and translate the same tokens. Use Rust's own results as
+    // expectations for the interpreter and each relocated native executable.
+    macro_rules! reference {
+        ($($function:item)*) => {
+            $($function)*
+            const SOURCE: &str = stringify!($($function)*);
+        }
+    }
+    reference! {
+        pub fn evaluate(n: i32, divisor: i32) -> i32 {
+            if divisor != 0 && divides(n, divisor) {
+                sum(n)
+            } else {
+                fallback(n)
+            }
+        }
+        fn divides(n: i32, d: i32) -> bool { n % d == 0 }
+        fn sum(n: i32) -> i32 {
+            if n <= 0 { 0 } else { n + sum(n - 1) }
+        }
+        fn fallback(n: i32) -> i32 { if n < 0 { -1 } else { 0 } }
+        fn sum_odd(n: i32) -> i32 {
+            if n < 0 { return -1; }
+            let mut result = 0;
+            for i in 0..n {
+                if i % 2 == 0 { continue; }
+                if i > 5 { break; }
+                result += i;
+            }
+            while result > 7 { result -= 3; }
+            result
+        }
+    }
+    let project = Functions::new("native-calls");
+    let output = project.convert(SOURCE, &["--checked-arithmetic"]);
+    let mut main = String::from("fn main() -> i32 {\n");
+    for n in -4..=8 {
+        let reference = sum_odd(n);
+        main.push_str(&format!(
+            "    if sum_odd({n}) != {reference} {{ return 2; }}\n"
+        ));
+        for divisor in [-2, 0, 1, 2, 3] {
+            let expected = evaluate(n, divisor);
+            main.push_str(&format!(
+                "    if evaluate({n}, {divisor}) != {expected} {{ return 1; }}\n"
+            ));
+        }
+    }
+    main.push_str("    return 42;\n}");
+    compare_deployed(project, output, &main, "native-deployment");
+}
+
+fn compare_deployed(project: Functions, output: std::process::Output, main: &str, name: &str) {
+    project.run(output, main);
+    fs::write(
+        project.0.join("oxid.toml"),
+        r#"[project]
+name = "migrated"
+edition = "typed-preview"
+entry = "generated.ox"
+[build]
+entry-mode = "result"
+[execution]
+policy = "hosted"
+"#,
+    )
+    .unwrap();
+    let deployment = Functions::new(name);
+    for profile in ["dev", "release"] {
+        let built = Command::new(env!("CARGO_BIN_EXE_oxid"))
+            .current_dir(&project.0)
+            .args(["build", "--profile", profile])
+            .env(
+                "OXID_LLVM_BIN",
+                std::env::var_os("OXID_TEST_LLVM_BIN").unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        fs::copy(
+            project
+                .0
+                .join(".oxid/bin")
+                .join(format!("migrated{}", std::env::consts::EXE_SUFFIX)),
+            deployment
+                .0
+                .join(format!("{profile}{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .unwrap();
+    }
+    drop(project);
+    for profile in ["dev", "release"] {
+        let ran = Command::new(
+            deployment
+                .0
+                .join(format!("{profile}{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .current_dir(&deployment.0)
+        .output()
+        .unwrap();
+        assert!(ran.status.success() && ran.stderr.is_empty(), "{ran:?}");
+        assert_eq!(ran.stdout, b"42\n");
+    }
+}
+
+#[test]
+fn private_modules_use_explicit_files_and_resolve_each_call_in_its_original_scope() {
+    let project = Functions::new("module-paths");
+    fs::create_dir_all(project.0.join("math/terms")).unwrap();
+    fs::write(
+        project.0.join("math.rs"),
+        r#"
+        mod terms;
+        use self::terms::twice as scale;
+        pub fn apply(x: i32) -> i32 { scale(x) }
+        fn add(x: i32, y: i32) -> i32 { x + y }
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        project.0.join("math/terms/mod.rs"),
+        r#"
+        pub fn twice(x: i32) -> i32 { super::add(x, x) }
+    "#,
+    )
+    .unwrap();
+    let source = r#"
+        use crate::math::apply as double;
+        pub fn answer(math_apply: i32) -> i32 {
+            let math_apply_1 = math_apply;
+            self::double(math_apply_1)
+        }
+        mod math;
+        fn math_terms_twice(x: i32) -> i32 { x }
+    "#;
+    let single = project.convert(source, &["--checked-arithmetic"]);
+    assert!(!single.status.success() && single.stdout.is_empty());
+    let output = project.convert(source, &["--modules", "--checked-arithmetic"]);
+    let repeated = project.convert(source, &["--checked-arithmetic", "--modules"]);
+    assert!(repeated.status.success(), "{repeated:?}");
+    assert_eq!(output.stdout, repeated.stdout);
+    let module = project.run(output, "fn main() -> i32 { return answer(21); }");
+    assert_eq!(module.matches("pub fn ").count(), 1);
+    assert!(module.contains("pub fn answer("));
+    assert!(module.contains("fn math_apply_2("));
+    assert!(module.contains("fn math_terms_twice_1("));
+}
+
+#[test]
+fn inline_modules_can_load_children_and_reach_their_ancestors() {
+    let project = Functions::new("inline");
+    fs::create_dir(project.0.join("outer")).unwrap();
+    fs::write(
+        project.0.join("outer/leaf.rs"),
+        r#"
+        use super::super::value;
+        pub fn read() -> i32 { value() }
+    "#,
+    )
+    .unwrap();
+    let source = r#"
+        mod outer { pub mod leaf; }
+        pub fn answer() -> i32 { crate::outer::leaf::read() }
+        fn value() -> i32 { 42 }
+    "#;
+    project.run(
+        project.convert(source, &["--modules"]),
+        "fn main() -> i32 { return answer(); }",
+    );
+}
+
+#[test]
+fn unresolved_or_inaccessible_modules_never_emit_partial_results() {
+    let project = Functions::new("module-failures");
+    for (case, why) in [
+        ("mod missing;", "missing module"),
+        ("fn y(ok: i32) -> i32 { crate::ok() }", "shadows a qualified function"),
+        ("mod a {} mod a {}", "duplicate name"),
+        ("pub mod a {}", "public root modules"),
+        ("pub(crate) mod a {}", "restricted visibility"),
+        ("mod a { fn x() -> i32 { 1 } } fn y() -> i32 { a::x() }","private module"),
+        ("mod a { mod b { pub fn x() -> i32 { 1 } } } use crate::a::b::x;", "private module"),
+        ("mod a { pub fn x() -> i32 { 1 } } use self::a::x as ok;", "duplicate name"),
+        ("mod a { pub fn x() -> i32 { 1 } } pub use self::a::x;", "private import"),
+        ("use crate::missing::x;", "unknown module"),
+        ("use crate::a::*;", "single function"),
+        ("use super::f;", "crate root"),
+        ("fn y() -> i32 { crate::ok(1) }", "argument count"),
+        ("fn y() -> i32 { self::ok::<i32>() }", "generic calls"),
+        ("fn y() -> i32 { std::x() }", "unknown module"),
+        ("#[path = \"other.rs\"] mod a;", "attributes"),
+        ("mod a { mod b { mod c { mod d { mod e { mod f { mod g { mod h { mod i {} } } } } } } } }", "8 levels"),
+    ] {
+        let source = format!("fn ok() -> i32 {{ 42 }} {case}");
+        let result = project.convert(&source, &["--modules"]);
+        assert!(!result.status.success() && result.stdout.is_empty(), "{case}: {result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains(why), "{case}: {result:?}");
+    }
+    let many: String = (0..33).map(|i| format!("mod a{i} {{}} ")).collect();
+    let limit = project.convert(&many, &["--modules"]);
+    assert!(String::from_utf8_lossy(&limit.stderr).contains("32 modules"));
+    fs::write(project.0.join("a.rs"), " ".repeat(65537)).unwrap();
+    let big = project.convert("mod a;", &["--modules"]);
+    assert!(String::from_utf8_lossy(&big.stderr).contains("64 KiB"));
+    fs::create_dir(project.0.join("a")).unwrap();
+    fs::write(project.0.join("a/mod.rs"), "pub fn ok() -> i32 { 42 }").unwrap();
+    let ambiguous = project.convert("mod a;", &["--modules"]);
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("ambiguous module"));
+    for options in [
+        vec!["--modules", "--modules"],
+        vec!["--modules", "--message-format=json"],
+    ] {
+        let invalid = project.convert("fn ok() -> i32 { 42 }", &options);
+        assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_modules_do_not_follow_file_or_directory_links() {
+    use std::os::unix::fs::symlink;
+    let project = Functions::new("module-links");
+    let other = Functions::new("module-external");
+    fs::write(other.0.join("mod.rs"), "pub fn secret() -> i32 { 42 }").unwrap();
+    symlink(other.0.join("mod.rs"), project.0.join("file.rs")).unwrap();
+    symlink(&other.0, project.0.join("dir")).unwrap();
+    for source in ["mod file;", "mod dir;", "mod dir { mod file; }"] {
+        let result = project.convert(source, &["--modules"]);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("symbolic links"));
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn compare_migrated_modules_with_rust_after_source_removal() {
+    macro_rules! reference {
+        ($($item:item)*) => {
+            $($item)*
+            const SOURCE: &str = stringify!($($item)*);
+        }
+    }
+    mod original {
+        reference! {
+            mod scale {
+                pub fn twice(v: i32) -> i32 { v + v }
+            }
+            mod compute {
+                use super::scale::twice as double;
+                pub fn total(n: i32) -> i32 {
+                    let mut value = 0;
+                    for i in 0..n {
+                        if i % 3 == 0 { continue; }
+                        value += double(i);
+                    }
+                    value
+                }
+            }
+            pub fn evaluate(v: i32) -> i32 { compute::total(v) }
+        }
+        pub const INPUT: &str = SOURCE;
+    }
+    use original::{evaluate, INPUT as SOURCE};
+    let project = Functions::new("module-native");
+    let output = project.convert(SOURCE, &["--modules", "--checked-arithmetic"]);
+    let mut main = String::from("fn main() -> i32 {\n");
+    for n in -3..=14 {
+        main.push_str(&format!(
+            "    if evaluate({n}) != {} {{ return 1; }}\n",
+            evaluate(n)
+        ));
+    }
+    main.push_str("    return 42;\n}");
+    compare_deployed(project, output, &main, "module-deployment");
 }

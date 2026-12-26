@@ -76,7 +76,7 @@ fn write_scalar_type(c: &mut Compiler, destination: i32, ty: i32, result: bool) 
     let long_type = b"i64";
     if ty == 1 || ty == 6 || ty == 7 { append(&mut *c, destination, &int_type); return; }
     if ty == 4 { append(&mut *c, destination, &byte_type); return; }
-    if ty == 5 { append(&mut *c, destination, &long_type); return; }
+    if ty == 5 || ty == 8 { append(&mut *c, destination, &long_type); return; }
     if ty == 3 && result { append(&mut *c, destination, &unit_result); }
     else { append(&mut *c, destination, &bool_type); }
     return;
@@ -350,19 +350,22 @@ fn check_index(c: &mut Compiler, index: Value, length: Value) -> () {
     require_index_bounds(&mut *c, Value { ty: 2, id: id });
     return;
 }
-fn array_address(c: &mut Compiler, binding: Binding, index: Value) -> i32 {
+pub fn array_address(c: &mut Compiler, ty: i32, base: i32, stack_slot: bool, index: Value) -> i32 {
     let name = b"  %v";
     let element = b" = getelementptr inbounds ";
     let slot_prefix = b", ptr %s";
+    let field_prefix = b", ptr %v";
     let ordinal = b", i32 0, i32 ";
     let line = b"\n";
-    let count = array_count(binding.ty);
+    let count = array_count(ty);
     let length = constant(&mut *c, 1, count.to_i64());
     check_index(&mut *c, index, length);
     let pointer = fresh(&mut *c);
     append(&mut *c, 2, &name); number(&mut *c, 2, pointer); append(&mut *c, 2, &element);
-    write_type(&mut *c, 2, binding.ty, false); append(&mut *c, 2, &slot_prefix);
-    number(&mut *c, 2, binding.slot); append(&mut *c, 2, &ordinal);
+    write_type(&mut *c, 2, ty, false);
+    if stack_slot { append(&mut *c, 2, &slot_prefix); }
+    else { append(&mut *c, 2, &field_prefix); }
+    number(&mut *c, 2, base); append(&mut *c, 2, &ordinal);
     operand(&mut *c, 2, index); append(&mut *c, 2, &line);
     return pointer;
 }
@@ -378,7 +381,7 @@ pub fn load_element(c: &mut Compiler, pointer: i32, element: i32) -> Value {
     return Value { ty: element, id: id };
 }
 pub fn array_index(c: &mut Compiler, binding: Binding, index: Value) -> Value {
-    let pointer = array_address(&mut *c, binding, index);
+    let pointer = array_address(&mut *c, binding.ty, binding.slot, true, index);
     return load_element(&mut *c, pointer, array_element(binding.ty));
 }
 fn record_slice_address(c: &mut Compiler, view: Value, index: Value, element: i32) -> i32 {
@@ -470,7 +473,7 @@ pub fn store_element(c: &mut Compiler, pointer: i32, value: Value) -> () {
     return;
 }
 pub fn array_store(c: &mut Compiler, binding: Binding, index: Value, value: Value) -> () {
-    let pointer = array_address(&mut *c, binding, index);
+    let pointer = array_address(&mut *c, binding.ty, binding.slot, true, index);
     store_element(&mut *c, pointer, value);
     return;
 }
@@ -815,10 +818,10 @@ fn wide_binary(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
     let literal_bytes_11 = b"icmp ";
     let literal_bytes_12 = b"eq ";
     let literal_bytes_13 = b"ne ";
-    let literal_bytes_14 = b"slt ";
-    let literal_bytes_15 = b"sle ";
-    let literal_bytes_16 = b"sgt ";
-    let literal_bytes_17 = b"sge ";
+    let literal_bytes_14 = b"lt ";
+    let literal_bytes_15 = b"le ";
+    let literal_bytes_16 = b"gt ";
+    let literal_bytes_17 = b"ge ";
     let literal_bytes_18 = b" ";
     let literal_bytes_19 = b", ";
     let literal_bytes_20 = b"\n";
@@ -828,7 +831,7 @@ fn wide_binary(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
     if op >= 29 && op <= 33 {
         append(&mut *c, 2, &call_prefix);
         write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &space);
-        signed_symbol(&mut *c, 2, op, left.ty); append(&mut *c, 2, &open);
+        integer_symbol(&mut *c, 2, op, left.ty); append(&mut *c, 2, &open);
         write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &space); operand(&mut *c, 2, left);
         append(&mut *c, 2, &comma);
         write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &space); operand(&mut *c, 2, right);
@@ -838,6 +841,12 @@ fn wide_binary(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
     append(&mut *c, 2, &literal_bytes_11);
     if op == 35 { append(&mut *c, 2, &literal_bytes_12); }
     if op == 36 { append(&mut *c, 2, &literal_bytes_13); }
+    if op >= 37 && op <= 40 {
+        let signed = b"s";
+        let unsigned = b"u";
+        if left.ty == 8 { append(&mut *c, 2, &unsigned); }
+        else { append(&mut *c, 2, &signed); }
+    }
     if op == 37 { append(&mut *c, 2, &literal_bytes_14); }
     if op == 38 { append(&mut *c, 2, &literal_bytes_15); }
     if op == 39 { append(&mut *c, 2, &literal_bytes_16); }
@@ -862,6 +871,15 @@ pub fn widen(c: &mut Compiler, value: Value, ty: i32) -> Value {
     write_type(&mut *c, 2, ty, false); append(&mut *c, 2, &line);
     return Value { ty: ty, id: id };
 }
+pub fn check_long_sign(c: &mut Compiler, value: Value, ty: i32) -> Value {
+    let check = b"  call void @ox_check_sign(i64 ";
+    let to_long = b", ptr @long_conversion)\n";
+    let to_ulong = b", ptr @ulong_conversion)\n";
+    append(&mut *c, 2, &check); operand(&mut *c, 2, value);
+    if ty == 8 { append(&mut *c, 2, &to_ulong); }
+    else { append(&mut *c, 2, &to_long); }
+    return Value { ty: ty, id: value.id };
+}
 pub fn narrow_long(c: &mut Compiler, value: Value, ty: i32) -> Value {
     let prefix = b"  %v";
     let call_prefix = b" = call ";
@@ -871,7 +889,12 @@ pub fn narrow_long(c: &mut Compiler, value: Value, ty: i32) -> Value {
     let id = fresh(&mut *c);
     append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
     append(&mut *c, 2, &call_prefix); write_type(&mut *c, 2, ty, false);
-    append(&mut *c, 2, &helper); write_type(&mut *c, 2, ty, false);
+    if value.ty == 8 && ty == 1 {
+        let unsigned = b" @ox_ulong_int";
+        append(&mut *c, 2, &unsigned);
+    } else {
+        append(&mut *c, 2, &helper); write_type(&mut *c, 2, ty, false);
+    }
     append(&mut *c, 2, &arg); operand(&mut *c, 2, value); append(&mut *c, 2, &end);
     return Value { ty: ty, id: id };
 }
@@ -963,12 +986,12 @@ pub fn shift(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
     let line = b"\n";
     let mut width = 32;
     if left.ty == 4 { width = 8; }
-    if left.ty == 5 { width = 64; }
+    if left.ty == 5 || left.ty == 8 { width = 64; }
     let mut count = right;
-    if right.ty != 5 { count = widen(&mut *c, right, 5); }
+    if right.ty != 5 && right.ty != 8 { count = widen(&mut *c, right, 5); }
     append(&mut *c, 2, &guard); operand(&mut *c, 2, count);
     append(&mut *c, 2, &width_arg); number(&mut *c, 2, width); append(&mut *c, 2, &end_call);
-    if left.ty != 5 {
+    if left.ty != 5 && left.ty != 8 {
         // The guard checks the full count before truncation for LLVM's operand type.
         let narrowed = fresh(&mut *c);
         append(&mut *c, 2, &prefix); number(&mut *c, 2, narrowed);
@@ -1110,7 +1133,7 @@ fn preamble_text_2_1(c: &mut Compiler) -> () {
     append(&mut *c, 0, &text);
     return;
 }
-fn signed_op(c: &mut Compiler, destination: i32, op: i32) -> () {
+fn integer_op(c: &mut Compiler, destination: i32, op: i32) -> () {
     let add = b"add";
     let sub = b"sub";
     let mul = b"mul";
@@ -1123,10 +1146,13 @@ fn signed_op(c: &mut Compiler, destination: i32, op: i32) -> () {
     if op == 33 { append(&mut *c, destination, &rem); }
     return;
 }
-fn signed_symbol(c: &mut Compiler, destination: i32, op: i32, ty: i32) -> () {
+fn integer_symbol(c: &mut Compiler, destination: i32, op: i32, ty: i32) -> () {
     let prefix = b"@ox_";
     let underscore = b"_";
-    append(&mut *c, destination, &prefix); signed_op(&mut *c, destination, op);
+    let unsigned = b"u";
+    append(&mut *c, destination, &prefix);
+    if ty == 8 { append(&mut *c, destination, &unsigned); }
+    integer_op(&mut *c, destination, op);
     append(&mut *c, destination, &underscore); write_type(&mut *c, destination, ty, false);
     return;
 }
@@ -1139,18 +1165,21 @@ fn overflow_tuple(c: &mut Compiler, ty: i32) -> () {
 fn intrinsic_name(c: &mut Compiler, op: i32, ty: i32) -> () {
     let prefix = b"@llvm.s";
     let suffix = b".with.overflow.";
-    append(&mut *c, 0, &prefix); signed_op(&mut *c, 0, op);
+    let unsigned = b"@llvm.u";
+    if ty == 8 { append(&mut *c, 0, &unsigned); }
+    else { append(&mut *c, 0, &prefix); }
+    integer_op(&mut *c, 0, op);
     append(&mut *c, 0, &suffix); write_type(&mut *c, 0, ty, false);
     return;
 }
-fn signed_header(c: &mut Compiler, op: i32, ty: i32) -> () {
+fn integer_header(c: &mut Compiler, op: i32, ty: i32) -> () {
     let define = b"define internal ";
     let space = b" ";
     let open = b"(";
     let a = b" %a, ";
     let b = b" %b) {\nentry:\n";
     append(&mut *c, 0, &define); write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &space);
-    signed_symbol(&mut *c, 0, op, ty); append(&mut *c, 0, &open);
+    integer_symbol(&mut *c, 0, op, ty); append(&mut *c, 0, &open);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &a);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &b);
     return;
@@ -1175,13 +1204,13 @@ fn call_intrinsic(c: &mut Compiler, op: i32, ty: i32) -> () {
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &second); overflow_tuple(&mut *c, ty);
     return;
 }
-fn signed_arithmetic(c: &mut Compiler, op: i32, ty: i32) -> () {
+fn integer_arithmetic(c: &mut Compiler, op: i32, ty: i32) -> () {
     let test = b"%p, 1\n  br i1 %bad, label %error, label %ok\nerror:\n";
     let error = b"  call void @__oxid_overflow(ptr @ov, i64 17)\n  unreachable\nok:\n  %v = extractvalue ";
     let return_value = b"%p, 0\n  ret ";
     let end = b" %v\n}\n";
     declare_intrinsic(&mut *c, op, ty);
-    signed_header(&mut *c, op, ty);
+    integer_header(&mut *c, op, ty);
     call_intrinsic(&mut *c, op, ty);
     append(&mut *c, 0, &test); append(&mut *c, 0, &error); overflow_tuple(&mut *c, ty);
     append(&mut *c, 0, &return_value); write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &end);
@@ -1206,15 +1235,21 @@ fn reject_division_overflow(c: &mut Compiler, ty: i32) -> () {
     append(&mut *c, 0, &negative); write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &test);
     return;
 }
-fn signed_division(c: &mut Compiler, op: i32, ty: i32) -> () {
+fn integer_division(c: &mut Compiler, op: i32, ty: i32) -> () {
     let overflow = b"  call void @__oxid_overflow(ptr @ov, i64 17)\n  unreachable\nok:\n  %v = s";
     let space = b" ";
     let operands = b" %a, %b\n  ret ";
     let end = b" %v\n}\n";
-    signed_header(&mut *c, op, ty);
+    integer_header(&mut *c, op, ty);
     reject_division_zero(&mut *c, ty);
-    reject_division_overflow(&mut *c, ty);
-    append(&mut *c, 0, &overflow); signed_op(&mut *c, 0, op); append(&mut *c, 0, &space);
+    if ty == 8 {
+        let unsigned = b"  %v = u";
+        append(&mut *c, 0, &unsigned);
+    } else {
+        reject_division_overflow(&mut *c, ty);
+        append(&mut *c, 0, &overflow);
+    }
+    integer_op(&mut *c, 0, op); append(&mut *c, 0, &space);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &operands);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &end);
     return;
@@ -1704,7 +1739,7 @@ pub fn file_io(c: &mut Compiler, operation: i32, file: Value, bytes: Value) -> V
         append(&mut *c, 2, &size); operand(&mut *c, 2, count);
     } else { append(&mut *c, 2, &empty); }
     append(&mut *c, 2, &end);
-    if operation == 2 {
+    if operation == 2 || operation == 24 {
         let read_type = c.read_status;
         return binary_status(&mut *c, id, read_type, true);
     }
@@ -1789,6 +1824,22 @@ fn conversion_return(c: &mut Compiler) -> () {
     append(&mut *c, 0, &tail);
     return;
 }
+fn preamble_long_sign(c: &mut Compiler) -> () {
+    let signed = b"@long_conversion = private constant [28 x i8] c\"i64 conversion out of range\\0A\"\n";
+    let unsigned = b"@ulong_conversion = private constant [28 x i8] c\"u64 conversion out of range\\0A\"\n";
+    let check = b"define internal void @ox_check_sign(i64 %value, ptr %message) {\nentry:\n  %negative = icmp slt i64 %value, 0\n  br i1 %negative, label %bad, label %ok\n";
+    let fail = b"bad:\n  call void @__oxid_overflow(ptr %message, i64 28)\n  unreachable\nok:\n  ret void\n}\n";
+    append(&mut *c, 0, &signed); append(&mut *c, 0, &unsigned);
+    append(&mut *c, 0, &check); append(&mut *c, 0, &fail);
+    return;
+}
+fn preamble_ulong_int(c: &mut Compiler) -> () {
+    let check = b"define internal i32 @ox_ulong_int(i64 %value) {\nentry:\n  %fits = icmp ule i64 %value, 2147483647\n  br i1 %fits, label %ok, label %bad\n";
+    let fail = b"bad:\n  call void @__oxid_overflow(ptr @int_conversion, i64 28)\n";
+    append(&mut *c, 0, &check); append(&mut *c, 0, &fail);
+    conversion_return(&mut *c);
+    return;
+}
 fn preamble_unsigned_check(c: &mut Compiler) -> () {
     let check = b"define internal i32 @ox_unsigned(i64 %value, ptr %message, i64 %length) {\nentry:\n  %fits = icmp ule i64 %value, 4294967295\n  br i1 %fits, label %ok, label %bad\n";
     let fail = b"bad:\n  call void @__oxid_overflow(ptr %message, i64 %length)\n";
@@ -1828,6 +1879,7 @@ pub fn preamble(c: &mut Compiler) -> () {
     preamble_resources(&mut *c);
     preamble_unsigned(&mut *c);
     preamble_unsigned_check(&mut *c);
+    preamble_long_sign(&mut *c); preamble_ulong_int(&mut *c);
     preamble_character_check(&mut *c);
     preamble_character_surrogates(&mut *c);
     preamble_shift_header(&mut *c); preamble_shift_body(&mut *c);
@@ -1837,11 +1889,13 @@ pub fn preamble(c: &mut Compiler) -> () {
     long_conversion(&mut *c, 1); long_conversion(&mut *c, 4);
     let mut op = 29;
     while op <= 31 {
-        signed_arithmetic(&mut *c, op, 1); signed_arithmetic(&mut *c, op, 5);
+        integer_arithmetic(&mut *c, op, 1); integer_arithmetic(&mut *c, op, 5);
+        integer_arithmetic(&mut *c, op, 8);
         op = op + 1;
     }
     while op <= 33 {
-        signed_division(&mut *c, op, 1); signed_division(&mut *c, op, 5);
+        integer_division(&mut *c, op, 1); integer_division(&mut *c, op, 5);
+        integer_division(&mut *c, op, 8);
         op = op + 1;
     }
     return;
@@ -1957,6 +2011,10 @@ fn print_result(c: &mut Compiler, ty: i32) -> () {
     if ty == 5 { append(&mut *c, 0, &print_long); }
     if ty == 6 { append(&mut *c, 0, &print_character); }
     if ty == 7 { append(&mut *c, 0, &print_unsigned); }
+    if ty == 8 {
+        let print_ulong = b"  %status = call i32 @__oxid_print_u64(i64 %value)\n";
+        append(&mut *c, 0, &print_ulong);
+    }
     return;
 }
 

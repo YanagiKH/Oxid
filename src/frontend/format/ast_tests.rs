@@ -351,12 +351,17 @@ impl<'a> Fingerprint<'a> {
                 name,
                 forwarded,
                 index,
+                range_end,
             } => {
                 self.tag("local-element-reference");
                 self.flag(*mutable);
                 self.spelling(*name);
                 self.flag(*forwarded);
                 self.expression(*index);
+                if let Some(end) = range_end {
+                    self.tag("slice-end");
+                    self.expression(*end);
+                }
             }
             ExprKind::Borrow {
                 mutable,
@@ -712,9 +717,15 @@ impl<'a> Fingerprint<'a> {
                 end,
                 body,
             } => {
-                self.tag("for-range");
+                self.tag(if start.is_some() {
+                    "for-range"
+                } else {
+                    "for-elements"
+                });
                 self.spelling(*name);
-                self.expression(*start);
+                if let Some(first) = start {
+                    self.expression(*first);
+                }
                 self.expression(*end);
                 self.block(function, blocks, *body);
             }

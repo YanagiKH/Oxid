@@ -305,6 +305,38 @@ class PythonNativePackageContracts(unittest.TestCase):
             self.write_config(tool=dict(self.tool, batch=value))
             self.assertIs(backend.load_project(self.root)["batch"], value)
 
+    def test_result_view_requires_batches_and_boolean_setting(self):
+        for value in (1, 0, "yes", []):
+            self.write_config(tool=dict(self.tool, batch=True, result_view=value))
+            self.deny_project()
+        self.write_config(tool=dict(self.tool, result_view=True))
+        self.deny_project()
+        for value in (True, False):
+            self.write_config(tool=dict(self.tool, batch=True, result_view=value))
+            self.assertIs(backend.load_project(self.root)["result_view"], value)
+
+    def test_view_requires_allocator_status_release_symbol_and_exact_header(self):
+        folder, config, compiler, sources, data = self.denial_bundle()
+        config.update(batch=True, result_view=True)
+        with self.assertRaises(backend.BuildError):
+            backend.validate_bundle(folder, config, compiler, sources)
+        metadata = folder / 'metadata.json'
+        data.update(symbol='oxid_library_owned_batch_v1', release='oxid_library_release_v1',
+                    statuses={**data['statuses'], 'allocation_failed': 5})
+        metadata.write_text(json.dumps(data))
+        with self.assertRaisesRegex(backend.BuildError, 'header does not match'):
+            backend.validate_bundle(folder, config, compiler, sources)
+        header = backend.native_header(3, batch=True, result_view=True)
+        (folder / 'oxid_library.h').write_bytes(header)
+        data['header_sha256'] = hashlib.sha256(header).hexdigest()
+        metadata.write_text(json.dumps(data))
+        self.assertEqual(backend.validate_bundle(folder, config, compiler, sources)['data'], data)
+        for field, value in (('release', 'free'), ('symbol', 'oxid_library_batch_v1'),
+                             ('statuses', backend.STATUSES), ('finish', 'void(void*)')):
+            metadata.write_text(json.dumps({**data, field: value}))
+            with self.assertRaises(backend.BuildError):
+                backend.validate_bundle(folder, config, compiler, sources)
+
     def test_batch_requires_matching_header_callback_and_symbol(self):
         folder, config, compiler, sources, data = self.denial_bundle()
         config['batch'] = True

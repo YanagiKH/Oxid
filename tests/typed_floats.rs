@@ -44,7 +44,12 @@ impl Project {
         let output = self.invoke(&["run", "--message-format=json"]);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(output.stderr.is_empty());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(),format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"run-summary\",\"success\":true,\"errors\":0,\"result\":{{\"type\":\"{ty}\",\"value\":\"{expected}\"}}}}\n"));
+        let value = if ty == "bool" {
+            expected.to_owned()
+        } else {
+            serde_json::to_string(expected).unwrap()
+        };
+        assert_eq!(String::from_utf8(output.stdout).unwrap(),format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"run-summary\",\"success\":true,\"errors\":0,\"result\":{{\"type\":\"{ty}\",\"value\":{value}}}}}\n"));
     }
 }
 impl Drop for Project {
@@ -243,6 +248,61 @@ fn formatting_preserves_scientific_literals_and_qualified_bit_constructors() {
     project.result("f64", "100.001");
     let repeated = project.invoke(&["fmt", "--check", "src/main.ox"]);
     assert!(repeated.status.success(), "{repeated:?}");
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+#[ignore = "requires Linux x86_64 or ARM64 and LLVM 19.1.7"]
+fn native_nan_results_keep_their_canonical_bits_in_both_profiles() {
+    let source = r#"
+fn narrow(bits:u32)->bool {
+    let payload=f32::from_bits(bits);
+    let sum=payload+1f32;
+    let converted=payload.to_f64();
+    let negated=-sum;
+    return payload.to_bits()==bits && sum.to_bits()==2143289344u32 &&
+        converted.to_bits()==9221120237041090560u64 && negated.to_bits()==4290772992u32;
+}
+fn wide(bits:u64)->bool {
+    let payload=f64::from_bits(bits);
+    let product=payload*1f64;
+    let small=payload.to_f32();
+    let zero=-0f64;
+    let quotient=zero/zero;
+    let unit=1f64;
+    let infinity=unit/zero;
+    let minus=-unit;
+    let root=minus.sqrt();
+    return payload.to_bits()==bits && product.to_bits()==9221120237041090560u64 &&
+        small.to_bits()==2143289344u32 && quotient.to_bits()==9221120237041090560u64 &&
+        infinity.to_bits()==18442240474082181120u64 && root.to_bits()==9221120237041090560u64;
+}
+fn main()->bool {
+    return narrow(2143289377u32) && narrow(4286578689u32) &&
+        wide(9221120237041090571u64) && wide(18442240474082181121u64);
+}
+"#;
+    for policy in ["bounded", "hosted"] {
+        let project = Project::new(source, policy);
+        project.result("bool", "true");
+        for profile in ["dev", "release"] {
+            let built = project.invoke(&["build", "--profile", profile]);
+            assert!(built.status.success(), "{built:?}");
+            let output = Command::new(project.0.join(".oxid/bin/floats"))
+                .env_clear()
+                .output()
+                .unwrap();
+            assert_eq!(
+                (output.status.code(), output.stdout, output.stderr),
+                (Some(0), b"true\n".to_vec(), Vec::new())
+            );
+        }
+    }
 }
 
 #[cfg(all(

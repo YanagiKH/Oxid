@@ -1,5 +1,9 @@
 /* Independent literal schemas and byte/fuel/failure oracles for record vectors.
  * No Oxid producer, inferred C layout or runtime width query supplies expectations. */
+/* Darwin hides flock and LOCK_* in the strict POSIX feature set. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #define _POSIX_C_SOURCE 200809L
 #define OXID_BYTEBUF_TESTING
 #define OXID_RECORD_VECTOR_SCHEMAS 1
@@ -210,11 +214,52 @@ static void empty_and_wider_than_scalar_payloads(void) {
     assert(oxid_vector_release(&execution_heap,&empty,EMPTY)==0);
     assert(__oxid_bytebuf_finish()==0);
 }
+static void checked_views_preserve_outputs_on_failure(void) {
+    __oxid_bytebuf_start();
+    uint64_t fuel = enough();
+    oxid_vector value, other;
+    assert(oxid_vector_new(POINT, &value) == 0);
+    assert(oxid_vector_new(POINT, &other) == 0);
+    int32_t n = -1;
+    uint8_t *p = (uint8_t *)&value;
+    assert(__oxid_vector_view(&value, POINT, -1, INT32_MAX, 0, &p, &n) == 0);
+    assert(p == NULL && n == 0);
+    assert(oxid_vector_push(&execution_heap, &other, POINT, dense, &fuel) == 0);
+    assert(oxid_vector_resize(&execution_heap, &value, POINT, 3, dense, &fuel) == 0);
+    uint8_t *base = NULL, *peer = NULL;
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, &base, &n) == 0 && n == 3);
+    assert(__oxid_vector_index(&other, POINT, 0, &peer) == 0);
+    assert(__oxid_vector_view(&value, POINT, 1, 3, 1, &p, &n) == 0 && p == base+10 && n == 2);
+    assert(__oxid_vector_index(&value, POINT, 2, &p) == 0 && p == base+20);
+    uint8_t *unchanged = p;
+    int32_t invalid[] = {INT32_MIN, -1, 3, INT32_MAX};
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        assert(__oxid_vector_index(&value, POINT, invalid[i], &p) == OXID_BUFFER_BOUNDS);
+        assert(__oxid_vector_index(&value, OTHER, invalid[i], &p) == OXID_BUFFER_DESCRIPTOR);
+    }
+    assert(__oxid_vector_view(&value, POINT, 2, 1, 1, &p, &n) == OXID_BUFFER_BOUNDS);
+    assert(__oxid_vector_view(&value, OTHER, 2, 1, 1, &p, &n) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, NULL, &n) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, &p, NULL) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, &p, (int32_t *)&p) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, &p, &value.length) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, (uint8_t **)&value, &n) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, &p, (int32_t *)peer) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, (uint8_t **)peer, &n) == OXID_BUFFER_DESCRIPTOR);
+    assert(__oxid_vector_view(&value, POINT, 0, 0, 0, &p, (int32_t *)base) == OXID_BUFFER_DESCRIPTOR);
+    assert(p == unchanged && n == 2);
+    expect_values(&value, 3);
+    expect_values(&other, 1);
+    assert(oxid_vector_release(&execution_heap, &value, POINT) == 0);
+    assert(oxid_vector_release(&execution_heap, &other, POINT) == 0);
+    assert(__oxid_bytebuf_finish() == 0);
+}
 int main(void) {
     _Static_assert(sizeof(oxid_vector)==16,"descriptor remains16 bytes");
     _Static_assert(sizeof(oxid_vector_header)==48,"header remains48 bytes");
     _Static_assert(sizeof(oxid_vector_record_leaf)==12,"schema leaf bytes");
     _Static_assert(sizeof(oxid_vector_record_schema)==24,"schema row bytes");
+    checked_views_preserve_outputs_on_failure();
     all_operations_and_copy_padding();
     exact_fuel_and_peak_limits();
     canonical_nominal_and_extent_refusals_are_atomic();

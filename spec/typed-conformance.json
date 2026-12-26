@@ -1,0 +1,775 @@
+{
+  "edition": "typed-preview",
+  "cases": [
+    {
+      "name": "precedence",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 5 + 3 * 2; }\n",
+      "value": "11"
+    },
+    {
+      "name": "division-sign",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return (-7 / 3) * 10 + (-9 % 6); }\n",
+      "value": "-23"
+    },
+    {
+      "name": "short-circuit",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { if false && 1 / 0 == 0 { return 0; } if true || 1 / 0 == 0 { return 42; } return 1; }\n",
+      "value": "42"
+    },
+    {
+      "name": "checked-add",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 2147483647 + 1; }\n",
+      "runtime": "E0604",
+      "at": "+ 1"
+    },
+    {
+      "name": "checked-negation",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { let n = -2147483648; return -n; }\n",
+      "runtime": "E0604",
+      "at": "-n"
+    },
+    {
+      "name": "checked-division",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return -2147483648 / -1; }\n",
+      "runtime": "E0604",
+      "at": "/ -1"
+    },
+    {
+      "name": "divide-by-zero",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 5 / 0; }\n",
+      "runtime": "E0607",
+      "at": "/ 0"
+    },
+    {
+      "name": "remainder-by-zero",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { return 5 % 0; }\n",
+      "runtime": "E0607",
+      "at": "% 0"
+    },
+    {
+      "name": "unreachable-types",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { if false { return true; } return 42; }\n",
+      "reject": "E0300",
+      "at": "true"
+    },
+    {
+      "name": "wrong-condition",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { if 1 { return 3; } return 2; }\n",
+      "reject": "E0300",
+      "at": "1 {"
+    },
+    {
+      "name": "mutable-local",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { let mut x = 4; while x < 40 { x = x + 6; } return x + 2; }\n",
+      "value": "42"
+    },
+    {
+      "name": "immutable-local",
+      "section": "Grammar",
+      "source": "fn main() -> i32 { let x = 1; x = 2; return x; }\n",
+      "reject": "E0304",
+      "at": "x = 2"
+    },
+    {
+      "name": "exact-i64",
+      "section": "64-bit signed integers",
+      "source": "fn main() -> i64 { let n = 9007199254740993i64; return n + 1i64; }\n",
+      "value": "9007199254740994"
+    },
+    {
+      "name": "underflow-i64",
+      "section": "64-bit signed integers",
+      "source": "fn main() -> i64 { return -9223372036854775808i64 - 1i64; }\n",
+      "runtime": "E0604",
+      "at": "- 1i64"
+    },
+    {
+      "name": "byte-maximum",
+      "section": "More integer widths",
+      "source": "fn main() -> u8 { let n = 255; return n.to_u8_checked(); }\n",
+      "value": "255"
+    },
+    {
+      "name": "byte-narrowing",
+      "section": "More integer widths",
+      "source": "fn main() -> u8 { let n = 256; return n.to_u8_checked(); }\n",
+      "runtime": "E0610",
+      "at": "to_u8_checked"
+    },
+    {
+      "name": "mixed-width",
+      "section": "More integer widths",
+      "source": "fn main() -> u8 { return 2u8 + 1; }\n",
+      "reject": "E0300",
+      "at": "1; }"
+    },
+    {
+      "name": "exact-u128",
+      "section": "128-bit integers",
+      "source": "fn main() -> u128 { return 340282366920938463463374607431768211454u128 + 1u128; }\n",
+      "value": "340282366920938463463374607431768211455"
+    },
+    {
+      "name": "multiply-i128",
+      "section": "128-bit integers",
+      "source": "fn main() -> i128 { return 170141183460469231731687303715884105727i128 * 2i128; }\n",
+      "runtime": "E0604",
+      "at": "* 2i128"
+    },
+    {
+      "name": "shift-precedence",
+      "section": "Integer bit operations",
+      "source": "fn main() -> i32 { return 1 << 2 + 3; }\n",
+      "value": "32"
+    },
+    {
+      "name": "shift-truncation",
+      "section": "Integer bit operations",
+      "source": "fn main() -> u8 { return 255u8 << 1; }\n",
+      "value": "254"
+    },
+    {
+      "name": "shift-sign",
+      "section": "Integer bit operations",
+      "source": "fn main() -> i8 { return -4i8 >> 1; }\n",
+      "value": "-2"
+    },
+    {
+      "name": "negative-shift",
+      "section": "Integer bit operations",
+      "source": "fn main() -> u8 { let n = -1; return 1u8 << n; }\n",
+      "runtime": "E0611",
+      "at": "<<"
+    },
+    {
+      "name": "oversized-shift",
+      "section": "Integer bit operations",
+      "source": "fn main() -> u64 { return 1u64 >> 64u128; }\n",
+      "runtime": "E0611",
+      "at": ">>"
+    },
+    {
+      "name": "float-widen",
+      "section": "Floating-point numbers",
+      "source": "fn main() -> f64 { let first = 1.5f32; return first.to_f64() * 8f64; }\n",
+      "value": "12"
+    },
+    {
+      "name": "float-negative-zero",
+      "section": "Floating-point numbers",
+      "source": "fn main() -> u32 { let n = -0.0f32; return n.to_bits(); }\n",
+      "value": "2147483648"
+    },
+    {
+      "name": "float-precision",
+      "section": "Floating-point numbers",
+      "source": "fn main() -> f32 { return 16777216f32 + 1f32; }\n",
+      "value": "16777216"
+    },
+    {
+      "name": "unicode-escape",
+      "section": "Characters",
+      "source": "fn main() -> char { return '\\u{1f980}'; }\n",
+      "value": "🦀"
+    },
+    {
+      "name": "unicode-ordinal",
+      "section": "Characters",
+      "source": "fn main() -> u32 { let c = '中'; return c.to_u32(); }\n",
+      "value": "20013"
+    },
+    {
+      "name": "surrogate",
+      "section": "Characters",
+      "source": "fn main() -> char { let n = 55296u32; return n.to_char_checked(); }\n",
+      "runtime": "E0612",
+      "at": "to_char_checked"
+    },
+    {
+      "name": "range-snapshot",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { let mut limit = 4; let mut total = 0; for n in 0..limit { limit = 0; total = total + n; } return total; }\n",
+      "value": "6"
+    },
+    {
+      "name": "reversed-range",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { for n in 5..2 { return n; } return 12; }\n",
+      "value": "12"
+    },
+    {
+      "name": "range-control",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { let mut sum = 0; for n in 1..9 { if n == 2 { continue; } if n == 5 { break; } sum = sum + n; } return sum; }\n",
+      "value": "8"
+    },
+    {
+      "name": "range-binding",
+      "section": "Integer range loops",
+      "source": "fn main() -> i32 { for n in 0..2 { n = 7; } return 0; }\n",
+      "reject": "E0304",
+      "at": "n = 7"
+    },
+    {
+      "name": "later-writes",
+      "section": "Collection loops",
+      "source": "fn main() -> i32 { let mut a = [1,2,3]; let mut sum = 0; for v in a { sum = sum + v; a[1] = 7; } return sum; }\n",
+      "value": "11"
+    },
+    {
+      "name": "empty-array",
+      "section": "Collection loops",
+      "source": "fn main() -> i32 { let a: [i32; 0] = []; for item in a { return item; } return 7; }\n",
+      "value": "7"
+    },
+    {
+      "name": "write-and-read",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let mut a = [4,5]; a[0] = a[1] + 7; return a[0]; }\n",
+      "value": "12"
+    },
+    {
+      "name": "read-bounds",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let a = [4,5]; return a[2]; }\n",
+      "runtime": "E0606",
+      "at": "a[2]"
+    },
+    {
+      "name": "write-bounds",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let mut a = [4,5]; a[-1] = 7; return a[0]; }\n",
+      "runtime": "E0606",
+      "at": "a[-1]"
+    },
+    {
+      "name": "heterogeneous-array",
+      "section": "Fixed scalar arrays",
+      "source": "fn main() -> i32 { let a = [4,true]; return a[0]; }\n",
+      "reject": "E0300",
+      "at": "true"
+    },
+    {
+      "name": "slice-reborrow",
+      "section": "Call-only borrowed scalar slices",
+      "source": "fn set(a: &mut [i32]) -> () { a[1] = 17; return; }\nfn main() -> i32 { let mut data = [1, 2]; set(&mut data); return data[1]; }\n",
+      "value": "17"
+    },
+    {
+      "name": "slice-conflict",
+      "section": "Call-only borrowed scalar slices",
+      "source": "fn both(a: &mut [i32], b: &[i32]) -> i32 { return a[0] + b[1]; }\nfn main() -> i32 { let mut a = [1,2]; return both(&mut a, &a); }\n",
+      "reject": "E0311",
+      "at": "&a)"
+    },
+    {
+      "name": "copied-value",
+      "section": "Copy records",
+      "source": "#[derive(Copy)]\nstruct Point { x: i32 }\nfn main() -> i32 { let p = Point { x: 6 }; let mut q = p; q.x = 7; return p.x + q.x; }\n",
+      "value": "13"
+    },
+    {
+      "name": "use-after-move",
+      "section": "Copy records",
+      "source": "struct Point { x: i32 }\nfn main() -> i32 { let p = Point { x: 6 }; let q = p; return p.x + q.x; }\n",
+      "reject": "E0310",
+      "at": "p.x"
+    },
+    {
+      "name": "generic-identity",
+      "section": "Generic functions",
+      "source": "fn id<T>(x: T) -> T { return x; }\nfn main() -> i32 { return id::<i32>(42); }\n",
+      "value": "42"
+    },
+    {
+      "name": "generic-argument",
+      "section": "Generic functions",
+      "source": "fn id<T>(x: T) -> T { return x; }\nfn main() -> i32 { return id::<i32>(true); }\n",
+      "reject": "E0300",
+      "at": "id::<i32>"
+    },
+    {
+      "name": "constructor-inference",
+      "section": "Generic structs and enums",
+      "source": "enum Maybe<T> { Empty, Value(T) }\nfn main() -> i32 { let x = Maybe::Value(37); match x { Maybe::Empty => { return 0; }, Maybe::Value(v) => { return v; }, } }\n",
+      "value": "37"
+    },
+    {
+      "name": "missing-variant",
+      "section": "Generic structs and enums",
+      "source": "enum Maybe<T> { Empty, Value(T) }\nfn main() -> i32 { let x = Maybe::Value(37); match x { Maybe::Value(v) => { return v; }, } }\n",
+      "reject": "E0300",
+      "at": "match x"
+    },
+    {
+      "name": "vector-transfer",
+      "section": "Growable vectors",
+      "source": "use alloc::vec::new;\nuse alloc::vec::try_push;\nuse alloc::vec::take;\nuse alloc::vec::len;\nfn main() -> i32 { let mut v = new::<i32>(); let state = try_push(&mut v, 8); let w = take(&mut v); return len(&v) + w[0]; }\n",
+      "value": "8"
+    },
+    {
+      "name": "byte-buffer-move",
+      "section": "Growable byte buffers and partial binary I/O",
+      "source": "use alloc::bytes::new;\nuse alloc::bytes::len;\nfn main() -> i32 { let a = new(); let b = a; return len(&a); }\n",
+      "reject": "E0310",
+      "at": "&a)"
+    },
+    {
+      "name": "module-call",
+      "section": "Bounded typed projects",
+      "source": "mod helper;\nfn main() -> i32 { return crate::helper::answer(); }\n",
+      "helper": "pub fn answer() -> i32 { return 42; }\n",
+      "value": "42"
+    },
+    {
+      "name": "private-function",
+      "section": "Bounded typed projects",
+      "source": "mod helper;\nfn main() -> i32 { return crate::helper::answer(); }\n",
+      "helper": "fn answer() -> i32 { return 42; }\n",
+      "reject": "E0206",
+      "at": "answer()"
+    },
+    {
+      "name": "hosted-recursion",
+      "section": "Project execution policy",
+      "source": "fn sum(n: i32) -> i32 { if n == 0 { return 0; } return n + sum(n - 1); }\nfn main() -> i32 { return sum(10); }\n",
+      "value": "55"
+    },
+    {
+      "name": "named-slice",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let numbers = [20, 22]; let all: &[i32] = &numbers; return all[0] + all[1]; }\n",
+      "value": "42"
+    },
+    {
+      "name": "named-slice-scope",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut scores = [7, 19, 22]; if true { let pair = &mut scores[1..3]; pair[1] = pair[1] + 1; } return scores[1] + scores[2]; }\n",
+      "value": "42"
+    },
+    {
+      "name": "nested-slice",
+      "section": "Local slice bindings",
+      "source": "fn choose(values: &[i32]) -> i32 { let one = &*values[1..2]; return one[0]; }\nfn main() -> i32 { let numbers = [7, 9, 42, 5]; let tail = &numbers[1..4]; return choose(&*tail); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-at-end",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [42, 1]; let empty = &data[2..2]; return data[0] + empty.len(); }\n",
+      "value": "42"
+    },
+    {
+      "name": "fixed-slice-bounds",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut i = 1; let a = [0, 41, 7]; let one = &a[i..i + 1]; i = 2; return one[0] + one.len(); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-generic",
+      "section": "Local slice bindings",
+      "source": "fn head<T: Copy>(values: &[T]) -> T { let first: &[T] = &*values[0..1]; return first[0]; }\nfn main() -> i32 { let a = [42, 1]; return head::<i32>(&a); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-byte-buffer",
+      "section": "Local slice bindings",
+      "source": "use alloc::bytes::new;\nuse alloc::bytes::try_push;\nfn main() -> i32 { let mut b = new(); try_push(&mut b, 1u8); try_push(&mut b, 40u8); let tail = &mut b[1..2]; tail[0] = tail[0] + 1u8; let n = tail[0]; return n.to_i32() + tail.len(); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-exclusive-upgrade",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut data = [1, 2]; let view = &data[0..1]; let child = &mut *view[0..1]; return child[0]; }\n",
+      "reject": "E0313",
+      "at": "&mut *view"
+    },
+    {
+      "name": "slice-index-type",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [1, 2]; let part = &data[false..1]; return part.len(); }\n",
+      "reject": "E0300",
+      "at": "false"
+    },
+    {
+      "name": "slice-disallows-container",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [1, 2]; let part: &[i32; 1] = &data[0..1]; return part.len(); }\n",
+      "reject": "E0300",
+      "at": "&data"
+    },
+    {
+      "name": "slice-owner-write",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut data = [1, 2]; let part = &data[0..1]; data[0] = 4; return part[0]; }\n",
+      "reject": "E0311",
+      "at": "data[0] = 4"
+    },
+    {
+      "name": "slice-negative",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [0, 1, 2]; let unused = &data[0 - 1..1]; return 0; }\n",
+      "runtime": "E0606",
+      "at": "&data[0 - 1..1]"
+    },
+    {
+      "name": "slice-reversed",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [0, 1, 2]; let unused = &data[2..1]; return 0; }\n",
+      "runtime": "E0606",
+      "at": "&data[2..1]"
+    },
+    {
+      "name": "slice-too-long",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [0, 1, 2]; let unused = &data[0..4]; return 0; }\n",
+      "runtime": "E0606",
+      "at": "&data[0..4]"
+    },
+    {
+      "name": "slice-parent-bound",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [3, 2, 1]; let one = &data[1..2]; let more = &*one[0..2]; return more.len(); }\n",
+      "runtime": "E0606",
+      "at": "&*one[0..2]"
+    },
+    {
+      "name": "empty-slice-index",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [3, 2, 1]; let empty = &data[1..1]; return empty[0]; }\n",
+      "runtime": "E0606",
+      "at": "empty[0]"
+    },
+    {
+      "name": "narrow-nan-payload",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let bits=4286578689u32; let x=f32::from_bits(bits); return x.to_bits(); }\n",
+      "value": "4286578689"
+    },
+    {
+      "name": "signed-nan-arithmetic",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let bits=18442240474082181121u64; let x=f64::from_bits(bits); let y=x*1f64; return y.to_bits(); }\n",
+      "value": "9221120237041090560"
+    },
+    {
+      "name": "narrowing-nan",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let bits=9221120237041090571u64; let x=f64::from_bits(bits); let y=x.to_f32(); return y.to_bits(); }\n",
+      "value": "2143289344"
+    },
+    {
+      "name": "negative-zero-infinity",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let x=1.0 / -0.0; return x.to_bits(); }\n",
+      "value": "18442240474082181120"
+    },
+    {
+      "name": "negative-root",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let x=-1f64; let root=x.sqrt(); return root.to_bits(); }\n",
+      "value": "9221120237041090560"
+    },
+    {
+      "name": "exact-minimum",
+      "section": "Exact decimal i32 literals",
+      "source": "fn main()->i32 { return -2147483648; }\n",
+      "value": "-2147483648"
+    },
+    {
+      "name": "literal-too-large",
+      "section": "Exact decimal i32 literals",
+      "source": "fn main()->i32 { return 2147483648; }\n",
+      "reject": "E0203",
+      "at": "2147483648"
+    },
+    {
+      "name": "remainder-overflow",
+      "section": "Checked i32 arithmetic",
+      "source": "fn main()->i32 { return -2147483648 % -1; }\n",
+      "runtime": "E0604",
+      "at": "%"
+    },
+    {
+      "name": "signed-comparison",
+      "section": "Scalar comparisons",
+      "source": "fn main()->bool { return -2147483648 < 0 && 2147483647 > 0; }\n",
+      "value": "true"
+    },
+    {
+      "name": "short-circuit-call",
+      "section": "Boolean logical operators",
+      "source": "fn trap()->bool { return 1/0==2; } fn main()->bool { return true || trap(); }\n",
+      "value": "true"
+    },
+    {
+      "name": "immutable-write",
+      "section": "Initialized mutable scalar locals",
+      "source": "fn main()->i32 { let old=0; old=1; return old; }\n",
+      "reject": "E0304",
+      "at": "old=1"
+    },
+    {
+      "name": "loop-reassignment",
+      "section": "Ordinary while and operation budget",
+      "source": "fn main()->i32 { let mut n=7; let mut total=0; while n>0 { total=total+n; n=n-1; } return total; }\n",
+      "value": "28"
+    },
+    {
+      "name": "nested-break-and-continue",
+      "section": "Unlabeled loop transfers",
+      "source": "fn main()->i32 { let mut x=0; for i in 0..4 { if i==1 { continue; } for j in 0..4 { if j==2 { break; } x=x+i+j; } } return x; }\n",
+      "value": "13"
+    },
+    {
+      "name": "break-outside-loop",
+      "section": "Unlabeled loop transfers",
+      "source": "fn main()->i32 { break; return 0; }\n",
+      "reject": "E0204",
+      "at": "break"
+    },
+    {
+      "name": "binary-and-unicode",
+      "section": "Byte string literals",
+      "source": "fn main()->i32 { let bytes=b\"🥝\\xFF\"; let end=bytes[4]; return bytes.len()+end.to_i32_checked(); }\n",
+      "value": "260"
+    },
+    {
+      "name": "surrogate-in-bytes",
+      "section": "Byte string literals",
+      "source": "fn main()->i32 { let bytes=b\"\\u{D800}\"; return bytes.len(); }\n",
+      "reject": "E0101",
+      "at": "\\u{D800}"
+    },
+    {
+      "name": "projected-array-edit",
+      "section": "Call-only projected array slices",
+      "source": "struct Sample{data:[i32;2]} fn set(xs:&mut [i32])->(){ xs[1]=42; return; } fn main()->i32 { let mut s=Sample{data:[7,9]}; set(&mut s.data); let xs=&s.data; return xs[1]; }\n",
+      "value": "42"
+    },
+    {
+      "name": "disjoint-field-loans",
+      "section": "Nominal owned structs and call-only borrowing",
+      "source": "struct Cell{n:i32} struct Pair{a:Cell,b:Cell} fn copy(a:&mut Cell,b:&Cell)->(){a.n=b.n;return;} fn main()->i32 { let mut p=Pair{a:Cell{n:0},b:Cell{n:42}}; copy(&mut p.a,&p.b); return p.a.n; }\n",
+      "value": "42"
+    },
+    {
+      "name": "overlapping-field-loans",
+      "section": "Nominal owned structs and call-only borrowing",
+      "source": "struct Cell{n:i32} struct Pair{a:Cell} fn copy(a:&mut Cell,b:&Cell)->(){a.n=b.n;return;} fn main()->i32 { let mut p=Pair{a:Cell{n:0}}; copy(&mut p.a,&p.a); return p.a.n; }\n",
+      "reject": "E0311",
+      "at": "&p.a"
+    },
+    {
+      "name": "pattern-reorder",
+      "section": "Record patterns",
+      "source": "struct Pair{left:i32,right:i32} fn main()->i32 { let p=Pair{left:6,right:7}; let Pair{right:r,left:l}=p; return r*l; }\n",
+      "value": "42"
+    },
+    {
+      "name": "incomplete-pattern",
+      "section": "Record patterns",
+      "source": "struct Pair{left:i32,right:i32} fn main()->i32 { let p=Pair{left:6,right:7}; let Pair{left}=p; return left; }\n",
+      "reject": "E0300",
+      "at": "let Pair{left}"
+    },
+    {
+      "name": "generic-enum-field",
+      "section": "Enums in structs",
+      "source": "enum State<T>{None,Some(T)} struct Cell<T>{value:State<T>} fn main()->i32 { let c=Cell::<i32>{value:State::<i32>::Some(42)}; let Cell{value}=c; match value{State::None=>{return 0;},State::Some(n)=>{return n;},} }\n",
+      "value": "42"
+    },
+    {
+      "name": "enum-match-empty",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Answer{Empty,Value(i32)} fn main()->i32 { let a=Answer::Empty; match a{Answer::Empty=>{return 42;},Answer::Value(n)=>{return n;},} }\n",
+      "value": "42"
+    },
+    {
+      "name": "enum-match-repeated",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Side{Left,Right} fn main()->i32 { let s=Side::Right; match s{Side::Left=>{return 1;},Side::Left=>{return 2;},Side::Right=>{return 3;},} }\n",
+      "reject": "E0300",
+      "at": "Side::Left=>{return 2;"
+    },
+    {
+      "name": "module-divide-zero",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 {\n    /* 🥝 */ return 42 / (x-1);\n}\n",
+      "runtime": "E0607",
+      "at": "/ (x-1)",
+      "at_file": "helper.ox"
+    },
+    {
+      "name": "module-bad-return",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 {\n    /* 🥝 */ return true;\n}\n",
+      "reject": "E0300",
+      "at": "true",
+      "at_file": "helper.ox"
+    },
+    {
+      "name": "module-index-bounds",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 { let a=[42]; return a[x]; }\n",
+      "runtime": "E0606",
+      "at": "a[x]",
+      "at_file": "helper.ox"
+    },
+    {
+      "name": "module-unknown-name",
+      "section": "Source and diagnostic contract",
+      "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",
+      "helper": "pub fn compute(x:i32)->i32 { return missing; }\n",
+      "reject": "E0200",
+      "at": "missing",
+      "at_file": "helper.ox"
+    },
+    {
+      "name": "forward-options",
+      "section": "Program arguments",
+      "source": "use std::env::arg_count; fn main()->i32 { return arg_count(); }\n",
+      "process": {
+        "args": [
+          "--profile",
+          "release",
+          "--",
+          "with spaces"
+        ],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 5
+      }
+    },
+    {
+      "name": "utf8-argument",
+      "section": "Program arguments",
+      "source": "use std::env::arg_bytes;\nuse std::env::ArgStatus;\nfn main()->i32 {\n    let mut buf=b\"abcd\";\n    let status=arg_bytes(1,&mut buf);\n    let byte=buf[0];\n    match status {\n        ArgStatus::Copied(n)=>{ return n+byte.to_i32_checked(); },\n        ArgStatus::TooSmall(size)=>{ return size; },\n        ArgStatus::Missing=>{ return 2; },\n        ArgStatus::TooLong=>{ return 3; },\n    }\n}\n",
+      "process": {
+        "args": [
+          "🥝"
+        ],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 244
+      }
+    },
+    {
+      "name": "empty-argument",
+      "section": "Program arguments",
+      "source": "use std::env::arg_bytes;\nuse std::env::ArgStatus;\nfn main()->i32 {\n    let mut buf=b\"abcd\";\n    let status=arg_bytes(1,&mut buf);\n    let byte=buf[0];\n    match status {\n        ArgStatus::Copied(n)=>{ return n+byte.to_i32_checked(); },\n        ArgStatus::TooSmall(size)=>{ return size; },\n        ArgStatus::Missing=>{ return 2; },\n        ArgStatus::TooLong=>{ return 3; },\n    }\n}\n",
+      "process": {
+        "args": [
+          ""
+        ],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 97
+      }
+    },
+    {
+      "name": "missing-argument",
+      "section": "Program arguments",
+      "source": "use std::env::arg_bytes;\nuse std::env::ArgStatus;\nfn main()->i32 {\n    let mut buf=b\"abcd\";\n    let status=arg_bytes(1,&mut buf);\n    let byte=buf[0];\n    match status {\n        ArgStatus::Copied(n)=>{ return n+byte.to_i32_checked(); },\n        ArgStatus::TooSmall(size)=>{ return size; },\n        ArgStatus::Missing=>{ return 2; },\n        ArgStatus::TooLong=>{ return 3; },\n    }\n}\n",
+      "process": {
+        "args": [],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 2
+      }
+    },
+    {
+      "name": "short-argument-buffer",
+      "section": "Program arguments",
+      "source": "use std::env::arg_bytes;\nuse std::env::ArgStatus;\nfn main()->i32 {\n    let mut buf=b\"abcd\";\n    let status=arg_bytes(1,&mut buf);\n    let byte=buf[0];\n    match status {\n        ArgStatus::Copied(n)=>{ return n+byte.to_i32_checked(); },\n        ArgStatus::TooSmall(size)=>{ return size+byte.to_i32_checked(); },\n        ArgStatus::Missing=>{ return 2; },\n        ArgStatus::TooLong=>{ return 3; },\n    }\n}\n",
+      "process": {
+        "args": [
+          "🥝!"
+        ],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 102
+      }
+    },
+    {
+      "name": "stdin-exact",
+      "section": "Bounded stdin input",
+      "source": "use std::io::read_stdin;\nuse std::io::ReadStatus;\nfn main()->i32 {\n    let mut data=[9,9,9,9];\n    let status=read_stdin(&mut data);\n    match status {\n        ReadStatus::Full=>{return data[1];},\n        ReadStatus::Eof(n)=>{return n+data[3];},\n        ReadStatus::IoError=>{return 99;},\n    }\n}\n",
+      "process": {
+        "args": [],
+        "stdin_hex": "00ff0d0a",
+        "stdout_hex": "",
+        "exit": 255
+      }
+    },
+    {
+      "name": "stdin-short",
+      "section": "Bounded stdin input",
+      "source": "use std::io::read_stdin;\nuse std::io::ReadStatus;\nfn main()->i32 {\n    let mut data=[9,9,9,9];\n    let status=read_stdin(&mut data);\n    match status {\n        ReadStatus::Full=>{return data[1];},\n        ReadStatus::Eof(n)=>{return n+data[3];},\n        ReadStatus::IoError=>{return 99;},\n    }\n}\n",
+      "process": {
+        "args": [],
+        "stdin_hex": "0d0a",
+        "stdout_hex": "",
+        "exit": 11
+      }
+    },
+    {
+      "name": "stdin-empty",
+      "section": "Bounded stdin input",
+      "source": "use std::io::read_stdin;\nuse std::io::ReadStatus;\nfn main()->i32 {\n    let mut data=[9,9,9,9];\n    let status=read_stdin(&mut data);\n    match status {\n        ReadStatus::Full=>{return data[1];},\n        ReadStatus::Eof(n)=>{return n+data[3];},\n        ReadStatus::IoError=>{return 99;},\n    }\n}\n",
+      "process": {
+        "args": [],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 9
+      }
+    },
+    {
+      "name": "binary-stdout",
+      "section": "Bounded stdout and process entry",
+      "source": "use std::io::write_stdout;\nuse std::io::WriteStatus;\nfn main()->i32 {\n    let data=[0,255,13,10,128];\n    let status=write_stdout(&data);\n    match status {\n        WriteStatus::Complete=>{return 17;},\n        WriteStatus::InvalidInput=>{return 21;},\n        WriteStatus::IoError(n)=>{return 99;},\n    }\n}\n",
+      "process": {
+        "args": [],
+        "stdin_hex": "",
+        "stdout_hex": "00ff0d0a80",
+        "exit": 17
+      }
+    },
+    {
+      "name": "stdout-validation-before-write",
+      "section": "Bounded stdout and process entry",
+      "source": "use std::io::write_stdout;\nuse std::io::WriteStatus;\nfn main()->i32 {\n    let data=[0,256,13,10,128];\n    let status=write_stdout(&data);\n    match status {\n        WriteStatus::Complete=>{return 17;},\n        WriteStatus::InvalidInput=>{return 21;},\n        WriteStatus::IoError(n)=>{return 99;},\n    }\n}\n",
+      "process": {
+        "args": [],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 21
+      }
+    },
+    {
+      "name": "maximum-exit-status",
+      "section": "Bounded stdout and process entry",
+      "source": "fn main()->i32 {return 255;}\n",
+      "process": {
+        "args": [],
+        "stdin_hex": "",
+        "stdout_hex": "",
+        "exit": 255
+      }
+    }
+  ]
+}

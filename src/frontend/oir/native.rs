@@ -45,6 +45,7 @@ const MAX_NATIVE_LOCALS: usize = 8_192;
 const MAX_NATIVE_BLOCKS: usize = 4_096;
 pub(super) const MAX_HOSTED_FUNCTIONS: usize = 1_024;
 pub(super) const MAX_HOSTED_LOCALS: usize = 32_768;
+pub(super) const MAX_HOSTED_FUNCTION_LOCALS: usize = 2_048;
 pub(super) const MAX_HOSTED_BLOCKS: usize = 16_384;
 const MAX_DEPTH: usize = 32;
 const MAX_COST: usize = 100_000;
@@ -603,6 +604,11 @@ impl VerifiedProgram {
         } else {
             MAX_FUNCTIONS
         };
+        let per_function = if hosted {
+            MAX_HOSTED_FUNCTION_LOCALS
+        } else {
+            MAX_FUNCTION_LOCALS
+        };
         let local_limit = if hosted {
             MAX_HOSTED_LOCALS
         } else {
@@ -619,12 +625,7 @@ impl VerifiedProgram {
         let (mut locals, mut blocks) = (0, 0);
         for f in functions {
             limit(f.param_count, MAX_PARAMS, "parameter count", f.span)?;
-            limit(
-                f.slot_count(),
-                MAX_FUNCTION_LOCALS,
-                "locals per function",
-                f.span,
-            )?;
+            limit(f.slot_count(), per_function, "locals per function", f.span)?;
             locals += f.slot_count();
             blocks += f.blocks.len();
             for b in &f.blocks {

@@ -11,6 +11,8 @@ mod builtin_tests;
 #[path = "project/array_syntax_tests.rs"]
 mod array_syntax_tests;
 pub(super) mod budget;
+pub(super) mod incremental;
+use incremental::ModuleCache;
 pub(crate) mod editor_sources;
 #[cfg(test)]
 #[path = "project/enum_carrier_tests.rs"]
@@ -330,6 +332,23 @@ impl ProjectSources {
         )
     }
     #[cfg(not(windows))]
+    pub(super) fn load_typed_incremental(
+        entry: &str,
+        limits: ProjectLimits,
+        cache: &mut ModuleCache,
+    ) -> Result<Self, LoadFailure> {
+        Self::load_with_cache(
+            entry,
+            limits,
+            parser::SourceMode::ProjectCandidate,
+            &mut Allocator::default(),
+            parser::ArraySyntaxPolicy::Enabled,
+            ProjectEnumSyntax::Enabled,
+            None,
+            None,
+            Some(cache),
+        )
+    }
     pub(super) fn load_typed_editor(
         entry: &str,
         limits: ProjectLimits,
@@ -591,8 +610,26 @@ impl<S: ModuleSyntax> ProjectSources<S> {
         allocator: &mut Allocator,
         arrays: parser::ArraySyntaxPolicy,
         enums: ProjectEnumSyntax,
+        provider: Option<&mut dyn LexicalProvider>,
+        overlay: Option<&SourceOverlay<'_>>,
+    ) -> Result<Self, LoadFailure> {
+        Self::load_with_cache(
+            entry, limits, mode, allocator, arrays, enums, provider, overlay, None,
+        )
+    }
+
+    #[cfg_attr(test, allow(clippy::result_large_err))]
+    #[allow(clippy::too_many_arguments)]
+    fn load_with_cache(
+        entry: &str,
+        limits: ProjectLimits,
+        mode: parser::SourceMode,
+        allocator: &mut Allocator,
+        arrays: parser::ArraySyntaxPolicy,
+        enums: ProjectEnumSyntax,
         mut provider: Option<&mut dyn LexicalProvider>,
         overlay: Option<&SourceOverlay<'_>>,
+        mut cache: Option<&mut ModuleCache<S>>,
     ) -> Result<Self, LoadFailure> {
         let mut builder = SourceSetBuilder {
             entry,
@@ -610,8 +647,8 @@ impl<S: ModuleSyntax> ProjectSources<S> {
                 syntax_flavor: SyntaxFlavor::OriginalSingleFile,
             },
         };
-        let loaded = if overlay.is_some() {
-            builder.load_all_with_inputs(&mut provider, overlay)
+        let loaded = if overlay.is_some() || cache.is_some() {
+            builder.load_all_with_inputs(&mut provider, overlay, &mut cache)
         } else {
             builder.load_all_with_provider(&mut provider)
         };
@@ -911,12 +948,13 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         &mut self,
         provider: &mut Option<&mut dyn LexicalProvider>,
     ) -> Result<(), Errors> {
-        self.load_all_with_inputs(provider, None)
+        self.load_all_with_inputs(provider, None, &mut None)
     }
     fn load_all_with_inputs(
         &mut self,
         provider: &mut Option<&mut dyn LexicalProvider>,
         overlay: Option<&SourceOverlay<'_>>,
+        cache: &mut Option<&mut ModuleCache<S>>,
     ) -> Result<(), Errors> {
         let text = self
             .read_source_input(Path::new(self.entry), self.entry, None, overlay)
@@ -926,7 +964,7 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
             .string(&mut display, self.entry.len(), "entry display")
             .map_err(|error| one(reserve_error(error, None)))?;
         display.push_str(self.entry);
-        let program = self.parse_file_with_provider(display, text, None, provider)?;
+        let program = self.parse_file_in_build(display, text, None, provider, cache)?;
         let root = self.project.root_eof();
         if self.limits.modules == 0 {
             return Err(one(resource("module count limit exceeded", Some(root))));
@@ -1006,8 +1044,8 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
                 continue;
             }
             stack[height - 1].next += 1;
-            let child = if overlay.is_some() {
-                self.load_child_with_inputs(frame.module, frame.next, provider, overlay)?
+            let child = if overlay.is_some() || cache.is_some() {
+                self.load_child_with_inputs(frame.module, frame.next, provider, overlay, cache)?
             } else {
                 self.load_child_with_provider(frame.module, frame.next, provider)?
             };
@@ -1148,6 +1186,16 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         origin: Option<Span>,
         provider: &mut Option<&mut dyn LexicalProvider>,
     ) -> Result<S, Errors> {
+        self.parse_file_in_build(display, text, origin, provider, &mut None)
+    }
+    fn parse_file_in_build(
+        &mut self,
+        display: String,
+        text: String,
+        origin: Option<Span>,
+        provider: &mut Option<&mut dyn LexicalProvider>,
+        cache: &mut Option<&mut ModuleCache<S>>,
+    ) -> Result<S, Errors> {
         let path_bytes = add(
             self.project.usage.retained_path_bytes,
             display.len(),
@@ -1169,6 +1217,39 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
             .min(lexer::MAX_TOKENS)
             .checked_sub(self.project.usage.non_eof_tokens)
             .ok_or_else(|| one(overflow(origin)))?;
+        let remaining_nodes = self
+            .limits
+            .nodes
+            .min(parser::MAX_NODES)
+            .checked_sub(self.project.usage.syntax_nodes)
+            .ok_or_else(|| one(overflow(origin)))?;
+        if let Some(cache) = cache.as_deref_mut() {
+            // The cache is private to ordinary typed builds. Do not substitute
+            // it for a provider comparison or another grammar's parse.
+            if provider.is_some()
+                || !matches!(self.mode, parser::SourceMode::ProjectCandidate)
+                || !matches!(self.enums, ProjectEnumSyntax::Enabled)
+                || self.arrays != parser::ArraySyntaxPolicy::Enabled
+            {
+                return Err(one(resource("invalid module cache context", origin)));
+            }
+            if let Some((program, tokens, nodes)) = cache.take(
+                &mut self.project.sources,
+                file,
+                remaining_tokens,
+                remaining_nodes,
+            ) {
+                self.project.usage.non_eof_tokens =
+                    add(self.project.usage.non_eof_tokens, tokens, origin).map_err(one)?;
+                self.project.usage.syntax_nodes =
+                    add(self.project.usage.syntax_nodes, nodes, origin).map_err(one)?;
+                if program.uses_project_syntax() {
+                    self.project.syntax_flavor = SyntaxFlavor::ProjectSyntax;
+                }
+                return Ok(program);
+            }
+        }
+        let source = self.project.sources.get(file);
         let tokens = if let Some(provider) = provider.as_deref_mut() {
             provider
                 .begin_module(source, self.project.usage)
@@ -1203,12 +1284,6 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         };
         self.project.usage.non_eof_tokens =
             add(self.project.usage.non_eof_tokens, tokens.len() - 1, origin).map_err(one)?;
-        let remaining_nodes = self
-            .limits
-            .nodes
-            .min(parser::MAX_NODES)
-            .checked_sub(self.project.usage.syntax_nodes)
-            .ok_or_else(|| one(overflow(origin)))?;
         if let Some(provider) = provider.as_deref_mut() {
             provider
                 .selected_for_parser(source, &tokens, tokens.capacity())
@@ -1223,6 +1298,9 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
             remaining_nodes,
             self.allocator,
         )?;
+        if let Some(cache) = cache {
+            cache.record(file, nodes);
+        }
         self.project.usage.syntax_nodes =
             add(self.project.usage.syntax_nodes, nodes, origin).map_err(one)?;
         if program.uses_project_syntax() {
@@ -1240,7 +1318,7 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         local: usize,
         provider: &mut Option<&mut dyn LexicalProvider>,
     ) -> Result<ModuleId, Errors> {
-        self.load_child_with_inputs(parent, local, provider, None)
+        self.load_child_with_inputs(parent, local, provider, None, &mut None)
     }
     fn load_child_with_inputs(
         &mut self,
@@ -1248,6 +1326,7 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         local: usize,
         provider: &mut Option<&mut dyn LexicalProvider>,
         overlay: Option<&SourceOverlay<'_>>,
+        cache: &mut Option<&mut ModuleCache<S>>,
     ) -> Result<ModuleId, Errors> {
         let declaration = self.project.programs[parent.0].modules()[local];
         let at = Some(declaration.name);
@@ -1440,7 +1519,7 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
             add(self.project.usage.retained_path_bytes, relative.len(), at)
                 .and_then(|n| add(n, filesystem::path_units(&canonical), at))
                 .map_err(one)?;
-        let program = self.parse_file_with_provider(display, text, at, provider)?;
+        let program = self.parse_file_in_build(display, text, at, provider, cache)?;
         let id = ModuleId(self.project.programs.len());
         self.project.programs.push(program);
         self.project.modules.push(ModuleHeader {

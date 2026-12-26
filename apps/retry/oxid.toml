@@ -1,0 +1,16 @@
+[project]
+name = "retry"
+version = "0.1.0"
+edition = "typed-preview"
+entry = "src/main.ox"
+
+[build]
+profile = "release"
+entry-mode = "process"
+reproducible = true
+
+[execution]
+policy = "hosted"
+
+[tests]
+options = "src/options_test.ox"
