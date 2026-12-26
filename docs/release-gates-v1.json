@@ -47,7 +47,7 @@
         "A concurrent HTTPS/database service with load, timeout, cancellation, restart, connection exhaustion and graceful-shutdown acceptance results."
       ],
       "remaining": [
-        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, process control and time. General threads, asynchronous network I/O, cancellation and the concurrent HTTPS and database acceptance project remain incomplete."
+        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, nonblocking IPv4 loopback listeners and streams, process control and time. The local HTTP counter handles eight clients, conditional updates and restart recovery from two file records. General threads, remote network I/O, cancellation and the concurrent HTTPS and database acceptance project remain incomplete."
       ]
     },
     {
@@ -82,7 +82,7 @@
         "Migration tooling explicitly reports unsupported features, and Python native extensions support standard packaging."
       ],
       "remaining": [
-        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks and caller-owned batches. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration tooling remain incomplete."
+        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks and caller-owned batches. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts standalone i32 and bool functions. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration of dependent Rust code remain incomplete."
       ]
     },
     {
@@ -120,7 +120,7 @@
         "Installation, update, rollback and offline deployment are exercised; two release candidates pass technical acceptance, with affected checks rerun after core changes."
       ],
       "remaining": [
-        "Linux x86_64 CI checks offline upgrades from the published v0.8.0 archive, rejects a damaged archive, and verifies rollback. Signed release artifacts, upgrade and rollback tests for the remaining platforms, and two qualified v1 release candidates remain unverified."
+        "All five hosts completed the 0.8.0 to 0.9.0 upgrade, damaged archive rejection, rollback and reinstallation in run 49026938082. Linux ARM64 used an older compiler built from pinned source. The other hosts used published archives. The v1 artifacts, signatures and upgrade paths still need verification across two consecutive release candidates."
       ]
     }
   ]

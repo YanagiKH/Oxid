@@ -553,6 +553,36 @@ files, with signal setup before source effects. See
 [native file ownership and I/O](../rfcs/0048-native-file-io.md) for the API and
 error contracts.
 
+## Loopback TCP
+
+`std::net::listen_loopback(port: i32)` binds a nonblocking TCP listener to
+IPv4 address `127.0.0.1` on the given host port. Values outside 1 through
+65535 return `OpenResult::Error(22)`. `std::net::try_accept(&mut listener)`
+takes one queued connection without waiting. Both operations return
+`std::fs::OpenResult`. The `Opened` variant owns a move-only `std::fs::File`.
+A listener and each accepted connection have independent lifetimes.
+
+Each live endpoint costs 48 bytes against the language heap. The operating
+system manages socket buffers separately. Storage and return costs are
+reserved before binding or accepting. A failed storage reservation leaves
+pending connections queued. Closing or dropping the handle releases its
+socket. Accepted streams remain usable after closing the listener.
+
+`std::fs::wait_readable` waits for a connection on a listener and for data,
+EOF or a socket error on a stream. Zero polls once. A negative timeout
+returns error 22. Readiness is a hint and can change before the next call.
+`read_some`, `try_read_some` and `write_some` on a stream each perform at
+most one nonblocking transfer. A successful short transfer only consumes
+the reported bytes. A nonempty read that receives zero bytes reports EOF.
+An empty buffer transfers zero bytes without observing EOF.
+
+Error 11 reports a timeout or an operation that would block. Error 4
+reports interruption. Accepting on a stream or ordinary file, reading
+a listener or writing a listener returns error 22. Using a closed
+endpoint, seeking or syncing a socket returns error 9. Other socket
+errors use the host's error numbers. TCP provides no encryption,
+authentication or message framing.
+
 ## Scalar native libraries
 
 `oxid --edition typed-preview library --export crate::NAME --output NEW_DIRECTORY SOURCE`

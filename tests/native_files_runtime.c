@@ -4,6 +4,7 @@
 #endif
 #define _POSIX_C_SOURCE 200809L
 #define OXID_BYTEBUF_TESTING
+#define OXID_TCP_RUNTIME
 #include <assert.h>
 #include <pthread.h>
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -94,6 +95,76 @@ static void locked_file_lifetime(void) {
     }
     assert(unlink(path) == 0);
 }
+static void loopback_connections(void) {
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof(address));
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    int probe = socket(AF_INET, SOCK_STREAM, 0);
+    assert(probe >= 0 && bind(probe, (struct sockaddr *)&address, length) == 0);
+    assert(getsockname(probe, (struct sockaddr *)&address, &length) == 0);
+    int port = ntohs(address.sin_port);
+    assert(port > 0 && close(probe) == 0);
+
+    oxid_file_open_result bound, accepted;
+    oxid_binary_result result;
+    uint64_t charge = OXID_BYTEBUF_HEADER + OXID_TCP_STORAGE;
+    assert(operation(13, NULL, NULL, 0, &bound) == 0 && bound.tag == 1 && bound.value.error == EINVAL);
+    assert(operation(13, NULL, NULL, 65536, &bound) == 0 && bound.tag == 1 && bound.value.error == EINVAL);
+    execution_heap.limit = charge - 1;
+    assert(operation(13, NULL, NULL, port, &bound) == 0 && bound.tag == 2);
+    execution_heap.limit = charge * 2;
+    assert(operation(13, NULL, NULL, port, &bound) == 0 && bound.tag == 0);
+    oxid_file server = bound.value.file;
+    oxid_socket local = endpoint_for(execution_heap.head)->handle;
+    assert((fcntl(local, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(local, F_GETFL) & O_NONBLOCK) != 0);
+    struct sockaddr_in actual;
+    assert(getsockname(local, (struct sockaddr *)&actual, &length) == 0);
+    assert(actual.sin_port == address.sin_port && actual.sin_addr.s_addr == address.sin_addr.s_addr);
+    assert(operation(14, &server, NULL, 0, &accepted) == 0 && accepted.tag == 1 && accepted.value.error == 11);
+    assert(operation(12, &server, NULL, 0, &result) == 0 && result.tag == 1 && result.value == 11);
+    assert(operation(12, &server, NULL, -1, &result) == 0 && result.tag == 1 && result.value == EINVAL);
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    assert(client >= 0 && connect(client, (struct sockaddr *)&address, length) == 0);
+    assert(operation(12, &server, NULL, 3000, &result) == 0 && result.tag == 0);
+
+    /* Rejected admissions leave this same client in the accept queue. */
+    uint64_t fuel = 6;
+    assert(__oxid_file_delivery(14, &server, NULL, 0, &fuel, &accepted, 7) == OXID_BUFFER_FUEL);
+    execution_heap.limit -= 1;
+    assert(operation(14, &server, NULL, 0, &accepted) == 0 && accepted.tag == 2);
+    execution_heap.limit += 1;
+    for (int failure = ALLOCATE; failure <= COMMIT; failure++) {
+        execution_heap.fault_boundary = failure;
+        assert(operation(14, &server, NULL, 0, &accepted) == 0 && accepted.tag == 3);
+        assert(execution_heap.ledger.live_bytes == charge);
+    }
+    assert(operation(14, &server, NULL, 0, &accepted) == 0 && accepted.tag == 0);
+    oxid_file stream = accepted.value.file;
+    assert(execution_heap.ledger.live_bytes == charge * 2);
+    oxid_socket peer = endpoint_for(execution_heap.head)->handle;
+    assert((fcntl(peer, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(peer, F_GETFL) & O_NONBLOCK) != 0);
+    assert(operation(14, &stream, NULL, 0, &accepted) == 0 && accepted.tag == 1 && accepted.value.error == EINVAL);
+    uint8_t byte = 0;
+    assert(operation(11, &stream, &byte, 1, &result) == 0 && result.tag == 2 && result.value == 11);
+    assert(operation(4, &stream, NULL, 0, &result) == 0 && result.tag == 1 && result.value == EBADF);
+    assert(send(client, "x", 1, 0) == 1);
+    assert(operation(12, &stream, NULL, 3000, &result) == 0 && result.tag == 0);
+    assert(operation(2, &stream, &byte, 1, &result) == 0 && result.tag == 0 && result.value == 1 && byte == 'x');
+    assert(operation(3, &stream, &byte, 1, &result) == 0 && result.tag == 0 && result.value == 1);
+    assert(recv(client, &byte, 1, 0) == 1 && byte == 'x');
+    __oxid_file_drop(&server);
+    assert(operation(14, &server, NULL, 0, &accepted) == 0 && accepted.tag == 1 && accepted.value.error == EBADF);
+    oxid_heap_cleanup(&execution_heap);
+    assert(__oxid_file_valid(&stream) == OXID_BUFFER_DESCRIPTOR);
+    assert(fcntl(peer, F_GETFD) < 0 && errno == EBADF);
+    assert(fcntl(local, F_GETFD) < 0 && errno == EBADF);
+    assert(close(client) == 0);
+    assert(execution_heap.ledger.live_bytes == 0);
+    assert(execution_heap.ledger.allocations == execution_heap.ledger.releases);
+}
+
 static void asynchronous_files(void) {
     char path[] = "async.bin";
     uint8_t data[OXID_READ_AHEAD_BYTES * 2 + 127];
@@ -271,6 +342,9 @@ int main(void) {
     assert(unlink("keep.bin") == 0);
     __oxid_bytebuf_start();
     locked_file_lifetime();
+    __oxid_bytebuf_cleanup();
+    __oxid_bytebuf_start();
+    loopback_connections();
     __oxid_bytebuf_cleanup();
     __oxid_bytebuf_start();
     asynchronous_files();
