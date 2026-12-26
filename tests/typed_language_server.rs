@@ -714,6 +714,103 @@ fn function_references_use_import_identity_and_unsaved_utf16_positions() {
     project.unchanged();
 }
 
+fn check_references(
+    client: &mut Client,
+    uri: &str,
+    text: &str,
+    selection: &str,
+    include: bool,
+    expected: &[(&str, &str, &str, usize)],
+) {
+    let result = client.request(
+        "textDocument/references",
+        json!({"textDocument":{"uri":uri}, "position":position_at(text,selection),
+               "context":{"includeDeclaration":include}}),
+    );
+    let locations = result["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{selection}: {result}"));
+    assert_eq!(locations.len(), expected.len(), "{selection}: {result}");
+    for &(uri, text, needle, width) in expected {
+        let start = position_at(text, needle);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + width as u64);
+        assert!(
+            locations.contains(&json!({"uri":uri,"range":{"start":start,"end":end}})),
+            "{needle}: {result}"
+        );
+    }
+}
+
+#[test]
+fn variant_references_follow_generic_declarations_and_ignore_unrelated_names() {
+    let project = Project::new();
+    let text = r#"enum Other { Some }
+enum Choice<T> { None, Some(T) }
+fn flag()->Choice<bool>{return Choice::<bool>::Some(true);}
+fn main()->i32{let other=Other::Some;let chosen=Choice::<i32>::Some(42);
+    match chosen{Choice::Some(number)=>{return number;},Choice::None=>{return 0;},}}"#;
+    project.write("main.ox", text);
+    let uri = project.uri("main.ox");
+    let mut client = Client::spawn(&project, true);
+    client.initialize(&project);
+    client.open(&uri, text);
+    client.clean(&uri);
+    let expected = ["Some(true)", "Some(42)", "Some(number)", "Some(T)"]
+        .map(|needle| (uri.as_str(), text, needle, 4));
+    for needle in ["Some(T)", "Some(42)", "Some(number)"] {
+        check_references(&mut client, &uri, text, needle, false, &expected[..3]);
+    }
+    check_references(&mut client, &uri, text, "Some(true)", true, &expected);
+    check_references(
+        &mut client,
+        &uri,
+        text,
+        "Some;",
+        false,
+        &[(&uri, text, "Some;", 4)],
+    );
+    client.finish();
+    project.unchanged();
+}
+
+#[test]
+fn variant_references_resolve_visible_aliases_and_unsaved_utf16_ranges() {
+    let project = Project::new();
+    let saved = "mod status;fn main()->i32{return 0;}";
+    let child = "pub enum Status{Open,Closed}\nenum Private{Open}";
+    let edited = r#"mod status;
+use crate::status::Status as State;
+fn main()->i32{let note='🦀';let first=State::Open;let next=crate::status::Status::Open;
+    match next{State::Open=>{return 1;},State::Closed=>{return 0;},}}"#;
+    project.package("", "variant_refs", "", saved);
+    project.write("src/status.ox", child);
+    let main = project.uri("src/main.ox");
+    let status = project.uri("src/status.ox");
+    let mut client = Client::spawn(&project, false);
+    client.initialize(&project);
+    client.open(&main, saved);
+    client.open(&status, child);
+    client.change(&main, 2, json!([{"text":edited}]));
+    client.clean(&main);
+    let mut expected = ["Open;let", "Open;\n", "Open=>"]
+        .map(|needle| (main.as_str(), edited, needle, 4))
+        .to_vec();
+    check_references(&mut client, &status, child, "Open,", false, &expected);
+    expected.push((&status, child, "Open,", 4));
+    check_references(&mut client, &main, edited, "Open;\n", true, &expected);
+    let private = edited.replace("Status::Open", "Private::Open");
+    client.change(&main, 3, json!([{"text":private}]));
+    check_references(&mut client, &main, &private, "Open;\n", true, &[]);
+    check_references(&mut client, &status, child, "Open}", false, &[]);
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(project.0.join("src/main.ox")).unwrap(),
+        saved
+    );
+    project.unchanged();
+}
+
 #[test]
 fn local_references_distinguish_lexical_and_pattern_bindings() {
     let project = Project::new();
