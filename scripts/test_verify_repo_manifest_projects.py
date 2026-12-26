@@ -52,9 +52,10 @@ class ManifestApplications(unittest.TestCase):
                     "examples/projects/owned_enum_payload_acceptance/library", "examples/typed-unicode-range",
                     "packages/float_vector", "examples/typed-float-vector", "examples/typed-vectors", "packages/matrix", "examples/typed-matrix", "apps/cpu-training", "apps/minibatch-training", "apps/streaming-training", "apps/sequence-training",
                     "apps/file-worker", "packages/owned_vec", "packages/file_io", "examples/owned-vector-results", "compiler/native",
-                    "packages/core_types", "examples/typed-option-result", "packages/int_map", "examples/typed-int-map", "packages/text_map", "examples/typed-text-map",
+                    "packages/core_types", "examples/typed-option-result", "packages/int_map", "examples/typed-int-map",
                     "packages/json", "examples/typed-json", "packages/logging", "examples/typed-logging",
-                    "packages/random", "examples/typed-random", "packages/utf8_stream", "examples/typed-utf8-stream")
+                    "packages/random", "examples/typed-random", "packages/text_map", "examples/typed-text-map",
+                    "packages/utf8_stream", "examples/typed-utf8-stream")
         selected = set(self.members)
         entries = [self.root / self.application]
         for project in projects:
