@@ -1,5 +1,7 @@
 # Run Oxid offline
 
+First program · [English](START.md) · [繁體中文](START_ZH.md) · [日本語](START_JP.md)
+
 The `VERSION` file identifies this build. Verify the archive against a trusted checksum or signature before running anything inside it. Keep the original archive and its matching `.sha256` file together for installation or rollback.
 
 ## Check system requirements
