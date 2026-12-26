@@ -164,7 +164,10 @@ next operation. For example, `a * b + c` rounds the product before adding `c`.
 Decimal and scientific literals default to `f64`; write `0.1f32` for single precision.
 Operations require matching types. Named numeric values convert explicitly
 with `.to_f32()` or `.to_f64()`; `.to_bits()` and the matching `from_bits`
-constructor preserve raw representations. Floats support calls and aggregate
+constructor preserve raw representations. `f32::from_bits` takes a `u32`
+expression and `f64::from_bits` takes a `u64` expression. For example,
+`f32::from_bits(1065353216u32)` gives `1f32`.
+Floats support calls and aggregate
 storage. JSON result values are decimal strings, including `-0`, `inf` and
 `NaN`. See [floating-point numbers](../rfcs/0055-floating-point.md) for rounding,
 comparison, conversion and native execution rules.

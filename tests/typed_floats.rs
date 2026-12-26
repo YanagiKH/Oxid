@@ -144,6 +144,29 @@ fn float_values_survive_records_arrays_borrows_enums_and_function_calls() {
 }
 
 #[test]
+fn bit_constructors_evaluate_one_integer_expression_and_keep_the_payload() {
+    let source = r#"
+fn bits(n:u64)->u64 { return n+1u64; }
+fn main()->bool {
+    let a=f32::from_bits(2143289344u32 | 17u32);
+    let b=f64::from_bits(bits(9221120237041090560u64));
+    let c=f32::from_bits(a.to_bits());
+    return a.to_bits()==2143289361u32 && b.to_bits()==9221120237041090561u64 && c.to_bits()==a.to_bits();
+}
+"#;
+    for policy in ["bounded", "hosted"] {
+        let project = Project::new(source, policy);
+        project.result("bool", "true");
+        let formatted = project.invoke(&["fmt", "src/main.ox"]);
+        assert!(formatted.status.success(), "{formatted:?}");
+        fs::write(project.0.join("src/main.ox"), formatted.stdout).unwrap();
+        project.result("bool", "true");
+        let checked = project.invoke(&["fmt", "--check", "src/main.ox"]);
+        assert!(checked.status.success(), "{checked:?}");
+    }
+}
+
+#[test]
 fn invalid_literals_and_mixed_types_fail_during_checking() {
     for (source, code) in [
         ("fn main()->f32{return 3.5e38f32;}", "E0301"),
@@ -156,6 +179,11 @@ fn invalid_literals_and_mixed_types_fail_during_checking() {
             "fn main()->f32{let bits=1u64;return f32::from_bits(bits);}",
             "E0300",
         ),
+        ("fn main()->f32{return f32::from_bits(1u64);}", "E0300"),
+        ("fn main()->f64{return f64::from_bits(1u32+2u32);}", "E0300"),
+        ("fn main()->f64{return f64::from_bits(1.0);}", "E0300"),
+        ("fn main()->f32{return f32::from_bits(1u32,2u32);}", "E0100"),
+        ("fn main()->f32{return f32::from_bits();}", "E0100"),
         ("fn main()->u32{let n=1;return n.to_bits();}", "E0300"),
         ("fn main()->f64{return 1.0&1.0;}", "E0300"),
         ("struct f32{value:i32}fn main()->i32{return 0;}", "E0208"),
@@ -295,9 +323,7 @@ fn rounded(a:f32,b:f32)->bool {
     return result.to_bits()==0u32;
 }
 fn main()->bool {
-    let high=1065353217u32;
-    let low=1065353214u32;
-    return rounded(f32::from_bits(high),f32::from_bits(low)) &&
+    return rounded(f32::from_bits(1065353217u32),f32::from_bits(1065353214u32)) &&
         narrow(2143289377u32) && narrow(4286578689u32) &&
         wide(9221120237041090571u64) && wide(18442240474082181121u64);
 }
