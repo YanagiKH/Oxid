@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = '8b5098986852ac9ff9f5b1339a77b5e5f64d5377'
-REVIEWED_PARENTS = ('3abbe7b3a4188b7df08bd2c40a8618e9b4044c46',)
-REVIEWED_TREE = '73b7b88190cb98275bee4964041a378050258078'
+REVIEWED_SOURCE = 'd6733a66df976e3be9412603328dbbb47349bc29'
+REVIEWED_PARENTS = ('8b5098986852ac9ff9f5b1339a77b5e5f64d5377',)
+REVIEWED_TREE = '2b69919c3876a2b335fd0f96c2d501e43a309ac0'
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
@@ -31,7 +31,7 @@ PUBLIC_TESTS = {
 # the retained test selection. Include its exact reviewed bytes as well.
 ADDITIONAL_TEST_INPUTS = {"tests/local_references.rs"}
 PUBLIC_TEST_UPDATES = ADDITIONAL_TEST_INPUTS | {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
-                       "tests/typed_documentation.rs", "tests/local_references.rs"}
+                       "tests/typed_documentation.rs"}
 PUBLIC_VECTOR_UPDATES = {
     "examples/owned-vector-results/src/main.ox",
     "packages/owned_vec/src/lib.ox",
