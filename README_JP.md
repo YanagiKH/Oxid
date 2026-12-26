@@ -141,7 +141,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [MIT](LICENSE) または [Apache-2.0](LICENSE-APACHE) ライセンスで利用できます。
 
-[バイトカウンター](apps/byte-count/README.md)では、コマンドラインツールをローカルパッケージに分割する方法を紹介しています。[フレームフィルター](apps/frame-filter/README.md)は 4 バイトずつ読み込み、チェックサムを検証して該当するレコードを標準出力に書き出します。
+[バイトカウンター](apps/byte-count/README.md)では、コマンドラインツールをローカルパッケージに分割する方法を紹介しています。[フレームフィルター](apps/frame-filter/README.md)は 4 バイトずつ読み込み、チェックサムを検証して該当するレコードを標準出力に書き出します。[オフラインコンパイラ](compiler/native/SCOPE.md)を使えば、Rust をインストールせずに両方のツールとテストをビルドできます。
 
 [JSON ライブラリ](packages/json/README.md)でオブジェクトのフィールドを読み取ったり、[UTF-8 文字列マップ](packages/text_map/README.md)で名前から値を検索したりできます。
 
