@@ -221,6 +221,7 @@ pub(super) enum StmtKind {
         kind: BorrowKind,
         place: BorrowPlace,
         index: ExprId,
+        range_end: Option<ExprId>,
         borrow_span: Span,
         annotation: Option<ParameterTy>,
     },
@@ -262,7 +263,9 @@ pub(super) enum StmtKind {
     ForRange {
         loop_id: LoopId,
         binding: BindingId,
-        start: ExprId,
+        /// An integer range starts at the explicit bound. For a collection,
+        /// start at zero, use its length as the end and bind the indexed value.
+        start: Option<ExprId>,
         end: ExprId,
         body: BodyBlockId,
     },

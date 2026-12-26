@@ -172,7 +172,7 @@ static int owned_record_resource(oxid_byte_heap *heap, const owned_record_cell *
         if (!*identity) return 1;
         for (oxid_allocation *node = heap->head; node; node = node->next)
             if (node->identity == *identity)
-                return node->capacity == UINT32_MAX && node->initialized <= INT32_MAX;
+                return OXID_FILE_CLASS(node->capacity) && node->initialized <= INT32_MAX;
         return 0;
     }
     if (cell->kind == OXID_OWNED_BYTEBUF) {

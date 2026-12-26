@@ -264,7 +264,8 @@ impl DenialContext {
             (OwnedInstruction::ArrayLength { base: actual, .. }, ArrayBase) if base == *actual => {
                 DeniedOperation::ArrayLength
             }
-            (OwnedInstruction::PrepareBorrow { loan, .. } | OwnedInstruction::PrepareBorrowRange { loan, .. } | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }, BorrowAuthority) => {
+            (OwnedInstruction::PrepareBorrow { loan, .. } | OwnedInstruction::PrepareBorrowRange { loan, .. } | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. }, BorrowAuthority) => {
                 let loan = f.loans.get(loan.0)?;
                 if base != loan.authority {
                     return None;
@@ -585,6 +586,7 @@ fn step(
         OwnedInstruction::PrepareBorrow { loan, .. }
         | OwnedInstruction::PrepareBorrowRange { loan, .. }
         | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. }
             if f.loans[loan.0].authority == AccessBase::Owner(owner) =>
         {
             event = true;
@@ -1230,6 +1232,7 @@ fn accesses(
         )?,
         OwnedInstruction::AcquireLocalBorrow(loan)
         | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+        | OwnedInstruction::AcquireLocalRange { loan, .. }
         | OwnedInstruction::PrepareBorrow { loan, .. }
         | OwnedInstruction::PrepareBorrowRange { loan, .. } => {
             let l = &f.loans[loan.0];
@@ -1277,7 +1280,8 @@ fn access_region<'a>(
             OwnedInstruction::PrepareBorrow { loan, .. }
             | OwnedInstruction::PrepareBorrowRange { loan, .. }
             | OwnedInstruction::AcquireLocalBorrow(loan)
-            | OwnedInstruction::AcquireLocalElementBorrow { loan, .. },
+            | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+            | OwnedInstruction::AcquireLocalRange { loan, .. },
             DeniedRole::BorrowAuthority,
         ) => &f.loans[loan.0].projection,
         _ => &[],
@@ -1406,7 +1410,8 @@ fn permissions(f: &RawOwnedFunction) -> Result<(), OwnedFailure> {
                 OwnedInstruction::PrepareBorrow { loan, .. }
                 | OwnedInstruction::PrepareBorrowRange { loan, .. }
                 | OwnedInstruction::AcquireLocalBorrow(loan)
-                | OwnedInstruction::AcquireLocalElementBorrow { loan, .. } => {
+                | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. } => {
                     let l = &f.loans[loan.0];
                     (l.kind == BorrowKind::Exclusive && !shape::base(f, l.authority, i.span)?.1)
                         .then_some((l.authority, DeniedRole::BorrowAuthority, Some(l.span)))
@@ -1496,7 +1501,8 @@ fn loans(
         0,
         meter,
         |mut state, i, meter| {
-            if matches!(i.kind,OwnedInstruction::PrepareBorrow{loan,..} | OwnedInstruction::PrepareBorrowRange{loan,..} | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. } if loan.0==id)
+            if matches!(i.kind,OwnedInstruction::PrepareBorrow{loan,..} | OwnedInstruction::PrepareBorrowRange{loan,..} | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. } if loan.0==id)
             {
                 if state != 0 {
                     return Err(OwnedFailure::violation(

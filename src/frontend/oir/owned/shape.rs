@@ -64,7 +64,8 @@ impl Shape {
     ) -> Result<Span, OwnedFailure> {
         let instruction = self.acquisitions.get(loan.0).and_then(|site| *site)
             .and_then(|site| f.blocks.get(site.block)?.statements.get(site.statement))
-            .filter(|i| matches!(i.kind, OwnedInstruction::PrepareBorrow { loan: actual, .. } | OwnedInstruction::PrepareBorrowRange { loan: actual, .. } | OwnedInstruction::AcquireLocalBorrow(actual) | OwnedInstruction::AcquireLocalElementBorrow { loan: actual, .. } if actual == loan))
+            .filter(|i| matches!(i.kind, OwnedInstruction::PrepareBorrow { loan: actual, .. } | OwnedInstruction::PrepareBorrowRange { loan: actual, .. } | OwnedInstruction::AcquireLocalBorrow(actual) | OwnedInstruction::AcquireLocalElementBorrow { loan: actual, .. }
+                | OwnedInstruction::AcquireLocalRange { loan: actual, .. } if actual == loan))
             .ok_or_else(|| bad(Malformed::CanonicalSite, f.span))?;
         Ok(instruction.cause_span())
     }
@@ -595,9 +596,10 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
             if c.arguments.get(argument) != Some(&ArgumentSlot::Borrow(LoanId(id))) {
                 return Err(bad(Malformed::Binding, l.span));
             }
-        } else if !matches!(l.referent(), BorrowedTy::Exact(_)) {
-            return Err(bad(Malformed::Type, l.span));
         }
+        // A local loan may keep a complete slice view. Validate its element
+        // type against the resolved owner or parent with check_borrowed_view
+        // below, after authenticating the full projection and loan ancestry.
         let mut authority = l.authority;
         let mut depth = 0;
         while let AccessBase::Loan(parent) = authority {
@@ -690,6 +692,33 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                 block: bi,
                 statement: si,
             };
+            if let OwnedInstruction::PrepareBorrowRange {
+                start,
+                end,
+                loan: l,
+                ..
+            }
+            | OwnedInstruction::AcquireLocalRange {
+                start,
+                end,
+                loan: l,
+            } = instruction.kind
+            {
+                equal(operand(f, start, sources)?, hir::Ty::I32, s)?;
+                equal(operand(f, end, sources)?, hir::Ty::I32, s)?;
+                // The loan loop independently checks the authority,
+                // projection and exact element type. Ranges only select
+                // a narrower extent of the same view; imports
+                // cannot authorize a different type or byte reinterpretation.
+                let referent = loan(f, l, s)?.referent();
+                if !matches!(
+                    referent,
+                    BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_)
+                ) {
+                    return Err(bad(Malformed::Type, s));
+                }
+                d.check_borrowed_type(referent)?;
+            }
             match &instruction.kind {
                 OwnedInstruction::OwnedVector {
                     operation,
@@ -1321,7 +1350,8 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                         s,
                     )?;
                 }
-                OwnedInstruction::AcquireLocalBorrow(l) => {
+                OwnedInstruction::AcquireLocalBorrow(l)
+                | OwnedInstruction::AcquireLocalRange { loan: l, .. } => {
                     if local_record_element(f, *l).is_some() {
                         return Err(bad(Malformed::Type, s));
                     }
@@ -1358,24 +1388,6 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                     loan: l,
                     ..
                 } => {
-                    if let OwnedInstruction::PrepareBorrowRange { start, end, .. } =
-                        instruction.kind
-                    {
-                        equal(operand(f, start, sources)?, hir::Ty::I32, s)?;
-                        equal(operand(f, end, sources)?, hir::Ty::I32, s)?;
-                        // The loan loop independently checks the authority,
-                        // projection and exact element type. Ranges only select
-                        // a narrower extent of that same scalar view; imports
-                        // cannot authorize a different type or byte reinterpretation.
-                        let referent = loan(f, *l, s)?.referent();
-                        if !matches!(
-                            referent,
-                            BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_)
-                        ) {
-                            return Err(bad(Malformed::Type, s));
-                        }
-                        d.check_borrowed_type(referent)?;
-                    }
                     let decl = call(f, *c, s)?;
                     if decl.arguments.get(*argument) != Some(&ArgumentSlot::Borrow(*l)) {
                         return Err(bad(Malformed::Binding, s));

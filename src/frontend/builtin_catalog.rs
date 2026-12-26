@@ -15,28 +15,33 @@ pub(super) mod termination;
 #[path = "vector_builtins.rs"]
 pub(super) mod vector;
 
-/// Each family is absent, status-only, or function plus its required status.
-/// Explicit variants prevent dependency-incomplete inventories from existing.
+/// Eight catalog bytes include the four-bit selector for the nine legacy
+/// input/output combinations. The final byte holds the process operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum BuiltinSet {
-    #[default]
-    None,
-    ReadStatus,
-    ReadStdin,
-    WriteStatus,
-    WriteStdout,
-    ReadStatusWriteStatus,
-    ReadStatusWriteStdout,
-    ReadStdinWriteStatus,
-    ReadStdinWriteStdout,
-    Extended(ExtendedSet),
+pub(super) struct BuiltinSet {
+    packed: [u8; 9],
 }
-/// Existing inventories retain their variants. The byte-aligned extension keeps
-/// its dependency-complete identity behind the same sealed constructors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ExtendedSet {
-    packed: [u8; 8],
+
+#[allow(non_upper_case_globals)]
+impl BuiltinSet {
+    const fn legacy_set(tag: u8) -> Self {
+        assert!(tag < 9);
+        let mut packed = [0; 9];
+        packed[experimental::SELECTOR_BYTE] = tag;
+        Self { packed }
+    }
+
+    pub const None: Self = Self::legacy_set(0);
+    pub const ReadStatus: Self = Self::legacy_set(1);
+    pub const ReadStdin: Self = Self::legacy_set(2);
+    pub const WriteStatus: Self = Self::legacy_set(3);
+    pub const WriteStdout: Self = Self::legacy_set(4);
+    pub const ReadStatusWriteStatus: Self = Self::legacy_set(5);
+    pub const ReadStatusWriteStdout: Self = Self::legacy_set(6);
+    pub const ReadStdinWriteStatus: Self = Self::legacy_set(7);
+    pub const ReadStdinWriteStdout: Self = Self::legacy_set(8);
 }
+
 /// Complete current by-value catalog transports, including the empty case.
 /// The collector pays this separate row; no opaque historical bank is credited.
 #[allow(dead_code)]
@@ -59,48 +64,22 @@ pub(in crate::frontend) const fn builtin_set_control_bytes() -> usize {
 }
 impl BuiltinSet {
     pub fn legacy(self) -> Self {
-        match self {
-            Self::Extended(value) => match experimental::Inventory::unpack(value.packed).1 {
-                0 => Self::None,
-                1 => Self::ReadStatus,
-                2 => Self::ReadStdin,
-                3 => Self::WriteStatus,
-                4 => Self::WriteStdout,
-                5 => Self::ReadStatusWriteStatus,
-                6 => Self::ReadStatusWriteStdout,
-                7 => Self::ReadStdinWriteStatus,
-                8 => Self::ReadStdinWriteStdout,
-                _ => unreachable!("sealed legacy inventory"),
-            },
-            value => value,
-        }
+        Self::legacy_set(self.packed[experimental::SELECTOR_BYTE] & 15)
     }
     pub fn experimental(self) -> experimental::Inventory {
-        match self {
-            Self::Extended(value) => experimental::Inventory::unpack(value.packed).0,
-            _ => experimental::Inventory::default(),
-        }
+        experimental::Inventory::unpack(self.packed).0
     }
     pub fn with_experimental(self, experimental: experimental::Inventory) -> Self {
-        let legacy = match self.legacy() {
-            Self::None => 0,
-            Self::ReadStatus => 1,
-            Self::ReadStdin => 2,
-            Self::WriteStatus => 3,
-            Self::WriteStdout => 4,
-            Self::ReadStatusWriteStatus => 5,
-            Self::ReadStatusWriteStdout => 6,
-            Self::ReadStdinWriteStatus => 7,
-            Self::ReadStdinWriteStdout => 8,
-            Self::Extended(_) => unreachable!("unwrapped inventory"),
-        };
-        if experimental.is_empty() {
-            self.legacy()
-        } else {
-            Self::Extended(ExtendedSet {
-                packed: experimental.pack(legacy),
-            })
-        }
+        let mut packed = experimental.pack(self.packed[experimental::SELECTOR_BYTE] & 15);
+        packed[8] = self.packed[8];
+        Self { packed }
+    }
+    pub(in crate::frontend) fn with_process_bits(mut self, bits: u8) -> Self {
+        self.packed[8] = bits;
+        self
+    }
+    pub fn has_extensions(self) -> bool {
+        !self.experimental().is_empty() || !self.process().is_empty()
     }
     pub fn union(self, other: Self) -> Self {
         Self::None
@@ -125,6 +104,7 @@ impl BuiltinSet {
                     || other.contains_function(BuiltinFunction::WriteStdout),
             )
             .with_experimental(self.experimental().union(other.experimental()))
+            .with_process_bits(self.packed[8] | other.packed[8])
     }
     fn with_enum(self, item: BuiltinEnum, present: bool) -> Self {
         if !present {
@@ -139,7 +119,9 @@ impl BuiltinSet {
             (Self::ReadStdin, BuiltinEnum::WriteStatus) => Self::ReadStdinWriteStatus,
             _ => self.legacy(),
         };
-        value.with_experimental(self.experimental())
+        value
+            .with_experimental(self.experimental())
+            .with_process_bits(self.packed[8])
     }
     fn with_function(self, item: BuiltinFunction, present: bool) -> Self {
         if !present {
@@ -162,7 +144,9 @@ impl BuiltinSet {
             }
             _ => self.legacy(),
         };
-        value.with_experimental(self.experimental())
+        value
+            .with_experimental(self.experimental())
+            .with_process_bits(self.packed[8])
     }
     pub fn admit(self, item: BuiltinItem) -> Self {
         match item {
@@ -175,7 +159,7 @@ impl BuiltinSet {
                 self.with_experimental(self.experimental().admit_vector(item))
             }
             BuiltinItem::Process(item) => {
-                self.with_experimental(self.experimental().admit_process(item))
+                self.with_process_bits(self.packed[8] | (1 << item as u8))
             }
         }
     }
@@ -208,7 +192,7 @@ impl BuiltinSet {
             + self.experimental().functions()
     }
     pub fn process(self) -> termination::Inventory {
-        self.experimental().process()
+        termination::Inventory::from_bits(self.packed[8])
     }
     pub fn contains_vector(self, item: vector::Item) -> bool {
         self.experimental().contains_vector(item)
@@ -387,11 +371,51 @@ mod compact_inventory_tests {
     use super::*;
 
     #[test]
+    fn every_process_subset_survives_catalog_union_and_import_order() {
+        let net = [
+            experimental::Item::ConnectIpv4,
+            experimental::Item::PollConnect,
+            experimental::Item::ConnectTlsIpv4,
+            experimental::Item::ConnectTlsHost,
+            experimental::Item::ConnectTlsHostAsync,
+        ];
+        for mask in 0..=u8::MAX {
+            let mut process = BuiltinSet::None;
+            for item in termination::Function::ALL {
+                if mask & (1 << item as u8) != 0 {
+                    process = process.admit(BuiltinItem::Process(item));
+                }
+            }
+            assert_eq!(process.process(), termination::Inventory::from_bits(mask));
+            assert_eq!(process.has_extensions(), mask != 0);
+            assert!(process.experimental().is_empty());
+            for legacy in 0..9 {
+                let base = BuiltinSet::legacy_set(legacy);
+                for subset in 0..(1 << net.len()) {
+                    let mut selected = base;
+                    let mut mixed = process.union(base);
+                    for (i, item) in net.into_iter().enumerate() {
+                        if subset & (1 << i) != 0 {
+                            selected = selected.admit(BuiltinItem::Experimental(item));
+                            mixed = mixed.admit(BuiltinItem::Experimental(item));
+                        }
+                    }
+                    assert_eq!(mixed.legacy(), base);
+                    assert_eq!(mixed.process(), process.process());
+                    assert_eq!(mixed.experimental(), selected.experimental());
+                    assert_eq!(mixed, selected.union(process));
+                    assert_eq!(mixed, process.union(selected));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn compact_inventory_preserves_legacy_variants_and_all_extension_bits() {
         assert_eq!(experimental::Item::Take as u8, 14);
         assert_eq!(experimental::Function::Take as u8, 10);
-        assert_eq!(std::mem::size_of::<ExtendedSet>(), 8);
-        assert_eq!(std::mem::align_of::<ExtendedSet>(), 1);
+        assert_eq!(std::mem::size_of::<experimental::Inventory>(), 8);
+        assert_eq!(std::mem::align_of::<experimental::Inventory>(), 1);
         assert_eq!(std::mem::size_of::<BuiltinSet>(), 8 + 1);
         assert_eq!(std::mem::align_of::<BuiltinSet>(), 1);
         let legacy = [
@@ -429,7 +453,7 @@ mod compact_inventory_tests {
                 assert!(accumulated.experimental().contains(item));
             }
             assert_eq!(accumulated.experimental().enums(), 6);
-            assert_eq!(accumulated.experimental().functions(), 26);
+            assert_eq!(accumulated.experimental().functions(), 48);
         }
     }
 }

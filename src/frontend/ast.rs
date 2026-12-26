@@ -206,12 +206,13 @@ pub enum ExprKind {
         name: Span,
         forwarded: bool,
     },
-    /// A lexical borrow of one initialized owned-record vector element.
+    /// A lexical borrow of an element or of a half-open slice of a binding.
     BorrowElement {
         mutable: bool,
         name: Span,
         forwarded: bool,
         index: ExprId,
+        range_end: Option<ExprId>,
     },
     BitNot {
         operand: ExprId,
@@ -602,7 +603,9 @@ pub enum StmtKind {
     },
     ForRange {
         name: Span,
-        start: ExprId,
+        /// An integer range starts at the explicit bound. For a collection,
+        /// start at zero, use its length as the end and bind the indexed value.
+        start: Option<ExprId>,
         end: ExprId,
         body: BodyBlockId,
     },
@@ -1609,8 +1612,24 @@ impl Program {
                         } => {
                             valid(*name)
                                 && annotation.is_none_or(|ty| {
-                                    !matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. })
-                                        && type_valid(ty, &mut valid)
+                                    if matches!(
+                                        ty.kind,
+                                        TypeSyntaxKind::GenericSliceReference { .. }
+                                    ) {
+                                        let Some(initializer) = self.expressions.get(init.0) else {
+                                            return false;
+                                        };
+                                        if !matches!(
+                                            initializer.kind,
+                                            ExprKind::Borrow { .. }
+                                                | ExprKind::BorrowElement { .. }
+                                        ) || ty.span.start < name.end
+                                            || ty.span.end > initializer.span.start
+                                        {
+                                            return false;
+                                        }
+                                    }
+                                    type_valid(ty, &mut valid)
                                 })
                                 && expr_valid(*init)
                         }
@@ -1660,8 +1679,14 @@ impl Program {
                             range_syntax = true;
                             enum_syntax.get_or_insert(statement.span);
                             valid(*name)
-                                && expr_valid(*start)
                                 && expr_valid(*end)
+                                && match start {
+                                    Some(first) => expr_valid(*first),
+                                    None => matches!(
+                                        self.expressions[end.0].kind,
+                                        ExprKind::ArrayLength { .. }
+                                    ),
+                                }
                                 && block_valid(*body)
                         }
                         StmtKind::If {
@@ -1715,6 +1740,7 @@ impl Program {
                 ExprKind::BorrowElement {
                     name,
                     index: ordinal,
+                    range_end,
                     ..
                 } => {
                     valid(*name)
@@ -1726,6 +1752,15 @@ impl Program {
                             index.span.file == expression.span.file
                                 && name.end < index.span.start
                                 && index.span.end < expression.span.end
+                                && range_end.is_none_or(|last| {
+                                    earlier(last)
+                                        && ordinal.0 < last.0
+                                        && self.expressions.get(last.0).is_some_and(|end| {
+                                            end.span.file == expression.span.file
+                                                && index.span.end < end.span.start
+                                                && end.span.end < expression.span.end
+                                        })
+                                })
                         })
                 }
                 // Structural ID/span admission shares the established unary

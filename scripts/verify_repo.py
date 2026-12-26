@@ -204,6 +204,7 @@ TYPED_MANIFEST_PROJECTS = {
         'apps/cpu-training/tensor/src/model/session.ox',
         'apps/cpu-training/tensor/src/optimizer.ox',
         'apps/cpu-training/tensor/src/optimizer/checkpoint.ox',
+        'apps/cpu-training/tensor/src/view.ox',
         'apps/cpu-training/trainer/src/main.ox',
         'apps/cpu-training/trainer/src/options.ox',
         'apps/cpu-training/trainer/src/report.ox',
@@ -233,6 +234,19 @@ TYPED_MANIFEST_PROJECTS = {
         "apps/sequence-training/src/checkpoint.ox",
         "apps/sequence-training/src/network.ox",
     ),
+    "apps/counter-service": (
+        "apps/counter-service/src/main.ox",
+        "apps/counter-service/src/http.ox",
+        "apps/counter-service/src/storage.ox",
+        "apps/counter-service/src/db.ox",
+        "apps/counter-service/src/requests_test.ox",
+    ),
+    "apps/retry": (
+        "apps/retry/src/main.ox",
+        "apps/retry/src/options.ox",
+        "apps/retry/src/output.ox",
+        "apps/retry/src/options_test.ox",
+    ),
     "apps/file-worker": (
         "apps/file-worker/src/main.ox",
         "apps/file-worker/src/jobs.ox",
@@ -261,6 +275,11 @@ TYPED_MANIFEST_PROJECTS = {
         "examples/typed-option-result/src/main.ox",
         "examples/typed-option-result/tests/outcomes.ox",
     ),
+    "packages/boxed": ("packages/boxed/src/lib.ox",),
+    "examples/typed-box": (
+        "examples/typed-box/src/main.ox",
+        "examples/typed-box/tests/ownership.ox",
+    ),
     "packages/int_map": ("packages/int_map/src/lib.ox",),
     "examples/typed-int-map": (
         "examples/typed-int-map/src/main.ox",
@@ -280,6 +299,11 @@ TYPED_MANIFEST_PROJECTS = {
     "examples/typed-random": (
         "examples/typed-random/src/main.ox",
         "examples/typed-random/tests/stream.ox",
+    ),
+    "packages/text_map": ("packages/text_map/src/lib.ox",),
+    "examples/typed-text-map": (
+        "examples/typed-text-map/src/main.ox",
+        "examples/typed-text-map/tests/map.ox",
     ),
     "packages/utf8_stream": ("packages/utf8_stream/src/lib.ox",),
     "examples/typed-utf8-stream": (
@@ -304,11 +328,15 @@ TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
     "apps/streaming-training",
     "apps/sequence-training",
     # The dedicated verifier feeds jobs, exercises retries and sends signals.
+    "apps/counter-service",
     "apps/file-worker",
+    "apps/retry",
     "packages/owned_vec",
     "packages/file_io",
     "packages/core_types",
     "packages/int_map",
+    "packages/text_map",
+    "packages/boxed",
     "packages/json",
     "packages/random",
     "packages/utf8_stream",
@@ -318,7 +346,7 @@ TYPED_TESTED_MANIFEST_PROJECTS = ("apps/byte-count", "apps/frame-filter", "examp
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/copy-records", "examples/copy-record-vectors")
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/owned-record-vectors",)
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-owned-text", "examples/typed-option-result")
-TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-int-map", "examples/typed-json")
+TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-int-map", "examples/typed-text-map", "examples/typed-box", "examples/typed-json")
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-random", "examples/typed-utf8-stream", "examples/typed-logging")
 # Effectful roots are checked here, but run only by dedicated verifiers that
 # supply their input explicitly. Shared modules count only once below.

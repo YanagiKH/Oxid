@@ -1,4 +1,4 @@
-//! Acyclic LLVM helpers for records with tagged descendants.
+//! Acyclic LLVM helpers for tagged records and aggregates that own resources.
 //!
 //! One helper per nominal declaration and operation keeps generated text
 //! proportional to declaration members, rather than every path through a DAG.
@@ -70,12 +70,22 @@ fn helper(aggregate: AggregateTy, mode: Mode) -> String {
     format!("__oxid_composed_{}_{family}{id}", mode.key())
 }
 
+pub(super) fn enabled<W: PlanWitness>(plan: &ExecutionPlan<'_, W>) -> bool {
+    plan.uses_enum_record_nesting() || plan.has_multi_owner_resources()
+}
+
 pub(super) fn needed<W: PlanWitness>(plan: &ExecutionPlan<'_, W>, aggregate: AggregateTy) -> bool {
     if OwnedVectorRoot::from_vector(aggregate).is_some() {
         plan.witness()
             .aggregate_layout(aggregate)
             .expect("sealed owned vector layout");
         return false;
+    }
+    if plan.has_multi_owner_resources()
+        && matches!(aggregate, AggregateTy::Record(_) | AggregateTy::Enum(_))
+        && resources::contains(plan, aggregate)
+    {
+        return true;
     }
     plan.witness()
         .declarations()
@@ -100,7 +110,7 @@ pub(super) fn helper_inventory<W: PlanWitness>(
     plan: &ExecutionPlan<'_, W>,
     visits: &mut usize,
 ) -> Result<usize, Box<Diagnostic>> {
-    if !plan.uses_enum_record_nesting() {
+    if !enabled(plan) {
         return Ok(0);
     }
     let declarations = plan.witness().declarations();
@@ -405,7 +415,7 @@ fn member(
 }
 
 pub(super) fn emit_helpers<W: PlanWitness>(out: &mut Emission, plan: &ExecutionPlan<'_, W>) {
-    if !plan.uses_enum_record_nesting() {
+    if !enabled(plan) {
         return;
     }
     let declarations = plan.witness().declarations();
@@ -532,6 +542,72 @@ mod vector_tests;
 mod tests {
     use super::*;
     use crate::frontend::oir::owned::source::resource_fixtures::checked_enum_project;
+
+    #[test]
+    fn hosted_multi_owner_transfers_share_code_and_preserve_active_resources() {
+        use crate::frontend::build_config::ExecutionPolicy::{Bounded, Hosted};
+        let checked = checked_enum_project(
+            "use alloc::bytes::ByteBuf;use alloc::bytes::new;
+             use alloc::bytes::try_push;use alloc::bytes::len;
+             struct Pair{a:ByteBuf,b:ByteBuf}
+             enum Item{Empty,Both(Pair)}
+             fn pass(p:Pair)->Pair{return p;}
+             fn consume(i:Item)->i32{match i{
+               Item::Empty=>{return 0;},
+               Item::Both(p)=>{return len(&p.a)+len(&p.b);},
+             }}
+             fn main()->i32{
+               let mut a=new();try_push(&mut a,1u8);
+               let mut p=Pair{a:a,b:new()};try_push(&mut p.b,2u8);
+               p=pass(p);return consume(Item::Both(p))+consume(Item::Empty);
+             }",
+        );
+        let module = |policy, debug| {
+            native_optimized_module_with_execution(
+                &checked.witness,
+                Some(checked.entry),
+                checked.project.sources(),
+                false,
+                policy,
+                None,
+                debug,
+            )
+            .unwrap()
+        };
+        let hosted = module(Hosted, false);
+        assert_eq!(module(Hosted, false), hosted);
+        assert!(!module(Hosted, true).contains("@__oxid_composed_"));
+        assert!(!module(Bounded, false).contains("@__oxid_composed_"));
+        for name in ["validate", "move", "drop"] {
+            let result = if name == "validate" { "i32" } else { "void" };
+            let declaration = format!("define internal {result} @__oxid_composed_{name}_");
+            // Pair, Item and the standard growth status returned by try_push.
+            assert_eq!(hosted.matches(&declaration).count(), 3);
+            for nominal in ["r0", "e0", "e1"] {
+                let definition = format!("{declaration}{nominal}(");
+                assert_eq!(hosted.matches(&definition).count(), 1);
+            }
+        }
+        assert!(
+            hosted
+                .matches("call i32 @__oxid_composed_validate_r0(")
+                .count()
+                > 1
+        );
+        #[cfg(all(
+            target_os = "linux",
+            target_pointer_width = "64",
+            target_endian = "little"
+        ))]
+        if std::env::var_os("OXID_TEST_LLVM_BIN").is_some() {
+            let scratch = super::super::tests::Scratch::new();
+            let binary = scratch.compile(&hosted, "two-owned-buffers");
+            let result = scratch.run(&binary, &[]);
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(result.stdout, b"2\n");
+            assert!(result.stderr.is_empty());
+        }
+    }
 
     #[test]
     fn record_enum_native_helpers_grow_with_declarations_instead_of_expanded_paths() {

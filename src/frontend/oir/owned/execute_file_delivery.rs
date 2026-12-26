@@ -37,6 +37,19 @@ struct Value {
     length: usize,
 }
 impl Value {
+    fn opened(result: byte_buffer::OpenValue) -> Self {
+        match result {
+            byte_buffer::OpenValue::Opened(file) => Value {
+                tag: 0,
+                payload: file.encoding(),
+                offset: 8,
+                length: 16,
+            },
+            byte_buffer::OpenValue::Error(code) => Value::status(1, Some(code), 8),
+            byte_buffer::OpenValue::MemoryLimit => Value::status(2, None, 0),
+            byte_buffer::OpenValue::AllocationFailed => Value::status(3, None, 0),
+        }
+    }
     fn status(tag: u32, payload: Option<i32>, offset: usize) -> Self {
         let mut bytes = [0; 16];
         if let Some(value) = payload {
@@ -77,6 +90,20 @@ struct ControlCarriers {
 }
 pub(in super::super) fn control_bytes() -> usize {
     size_of::<ControlCarriers>() + byte_buffer::file_helper_control_bytes()
+}
+
+#[allow(dead_code)]
+struct WaitCarriers<V> {
+    operand: Operand,
+    read: Result<V>,
+    value: V,
+    decoded: Option<Scalar>,
+    milliseconds: i32,
+    duration: std::time::Duration,
+    status: std::result::Result<(), i32>,
+}
+pub(in super::super) fn wait_control_bytes<V>() -> usize {
+    size_of::<WaitCarriers<V>>()
 }
 
 #[allow(dead_code)]
@@ -156,7 +183,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             return Err(bad("file caller result extent", span));
         }
         let loans = self.plan.function(parent.id).borrowed_loans(resume.call);
-        if loans.is_empty() || loans.len() > 2 {
+        if loans.is_empty() != (operation == Function::ListenLoopback) || loans.len() > 2 {
             return Err(bad("file loan inventory", span));
         }
         let mut releases = [None; 2];
@@ -347,6 +374,14 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             | Function::OpenRegularRead
             | Function::Create
             | Function::CreateNew
+            | Function::TryOpenLocked
+            | Function::OpenAsync
+            | Function::SqliteOpen
+            | Function::Spawn
+            | Function::ConnectIpv4
+            | Function::ConnectTlsIpv4
+            | Function::ConnectTlsHost
+            | Function::ConnectTlsHostAsync
             | Function::OpenAppend => {
                 use byte_buffer::FileOpenMode;
                 let mode = match operation {
@@ -354,6 +389,14 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Function::OpenRegularRead => FileOpenMode::ReadRegular,
                     Function::Create => FileOpenMode::Create,
                     Function::CreateNew => FileOpenMode::CreateNew,
+                    Function::TryOpenLocked => FileOpenMode::Locked,
+                    Function::OpenAsync => FileOpenMode::Async,
+                    Function::Spawn => FileOpenMode::Child,
+                    Function::ConnectIpv4 => FileOpenMode::Connect,
+                    Function::ConnectTlsIpv4 => FileOpenMode::ConnectTls,
+                    Function::ConnectTlsHost => FileOpenMode::ConnectTlsHost,
+                    Function::ConnectTlsHostAsync => FileOpenMode::ConnectTlsHostAsync,
+                    Function::SqliteOpen => FileOpenMode::Sqlite,
                     Function::OpenAppend => FileOpenMode::Append,
                     _ => unreachable!("sealed file open operation"),
                 };
@@ -402,19 +445,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                             .range(&value, start, end)
                             .map_err(|failure| heap_failure(failure, span))?;
                         if bytes.len() >= copied.len() {
-                            Ok(byte_buffer::OpenValue::Error(
-                                if cfg!(all(
-                                    target_os = "windows",
-                                    target_env = "msvc",
-                                    target_arch = "x86_64",
-                                    target_pointer_width = "64",
-                                    target_endian = "little"
-                                )) {
-                                    38
-                                } else {
-                                    36
-                                },
-                            ))
+                            Ok(byte_buffer::OpenValue::too_long())
                         } else {
                             let length = bytes.len();
                             copied[..length].copy_from_slice(bytes);
@@ -427,19 +458,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                             .vector_range(&value, byte_buffer::VectorElement::U8, start, end)
                             .map_err(|failure| heap_failure(failure, span))?;
                         if bytes.len() >= copied.len() {
-                            Ok(byte_buffer::OpenValue::Error(
-                                if cfg!(all(
-                                    target_os = "windows",
-                                    target_env = "msvc",
-                                    target_arch = "x86_64",
-                                    target_pointer_width = "64",
-                                    target_endian = "little"
-                                )) {
-                                    38
-                                } else {
-                                    36
-                                },
-                            ))
+                            Ok(byte_buffer::OpenValue::too_long())
                         } else {
                             let length = bytes.len();
                             copied[..length].copy_from_slice(bytes);
@@ -448,25 +467,43 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     }
                 }
                 .map_err(|failure| heap_failure(failure, span))?;
-                match result {
-                    byte_buffer::OpenValue::Opened(file) => Value {
-                        tag: 0,
-                        payload: file.encoding(),
-                        offset: 8,
-                        length: 16,
-                    },
-                    byte_buffer::OpenValue::Error(code) => Value::status(1, Some(code), 8),
-                    byte_buffer::OpenValue::MemoryLimit => Value::status(2, None, 0),
-                    byte_buffer::OpenValue::AllocationFailed => Value::status(3, None, 0),
-                }
+                Value::opened(result)
             }
-            Function::FileReadSome | Function::FileWriteSome => {
+            Function::ListenLoopback => {
+                let Some(Scalar::I32(port)) = self
+                    .read(
+                        frame,
+                        Operand {
+                            local: LocalId(0),
+                            span,
+                        },
+                    )?
+                    .narrow()
+                else {
+                    return Err(bad("loopback port type", span));
+                };
+                Value::opened(
+                    self.heap
+                        .listen_loopback(port)
+                        .map_err(|failure| heap_failure(failure, span))?,
+                )
+            }
+            Function::TryAccept => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                Value::opened(
+                    self.heap
+                        .try_accept(&file)
+                        .map_err(|failure| heap_failure(failure, span))?,
+                )
+            }
+            Function::FileReadSome | Function::TryReadSome | Function::FileWriteSome => {
                 let (_, file) = self.file_parameter(frame, span)?;
                 let access = self
                     .heap
                     .file_access(&file)
                     .map_err(|failure| heap_failure(failure, span))?;
-                let reading = operation == Function::FileReadSome;
+                let access = access.polling(operation == Function::TryReadSome);
+                let reading = operation != Function::FileWriteSome;
                 let region = self.byte_region(
                     frame,
                     AccessBase::Parameter(ReferenceParamId(1)),
@@ -540,6 +577,109 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
                     Ok(0) if reading && !empty => Value::status(1, None, 0),
                     Ok(count) => Value::status(0, Some(count as i32), 4),
                     Err(code) => Value::status(if reading { 2 } else { 1 }, Some(code), 4),
+                }
+            }
+            Function::PollConnect => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                match self
+                    .heap
+                    .poll_connect(&file)
+                    .map_err(|failure| heap_failure(failure, span))?
+                {
+                    Ok(()) => Value::status(0, None, 0),
+                    Err(code) => Value::status(1, Some(code), 4),
+                }
+            }
+            Function::TryWait | Function::Terminate => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                let terminate = operation == Function::Terminate;
+                match self
+                    .heap
+                    .poll_child(&file, terminate)
+                    .map_err(|failure| heap_failure(failure, span))?
+                {
+                    Ok(_) if terminate => Value::status(0, None, 0),
+                    Ok(code) => Value::status(0, Some(code), 4),
+                    Err(code) => Value::status(if terminate { 1 } else { 2 }, Some(code), 4),
+                }
+            }
+            Function::EnableTls
+            | Function::SqliteExecute
+            | Function::SqliteQueryI32
+            | Function::SqliteStartExecute
+            | Function::SqliteStartQueryI32
+            | Function::SqlitePoll
+            | Function::SqliteCancel => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                let bytes: &[u8] =
+                    if matches!(operation, Function::SqlitePoll | Function::SqliteCancel) {
+                        &[]
+                    } else {
+                        let region = self.byte_region(
+                            frame,
+                            AccessBase::Parameter(ReferenceParamId(1)),
+                            Access::Read,
+                            span,
+                        )?;
+                        match region {
+                            ByteRegion::Activation { frame, bytes } => {
+                                self.resource_bytes(&BufferPlace::Activation { frame, bytes })
+                            }
+                            ByteRegion::Cell(address) => {
+                                self.resource_bytes(&BufferPlace::Cell(address))
+                            }
+                            ByteRegion::Buffer { value, start, end } => self
+                                .heap
+                                .range(&value, start, end)
+                                .map_err(|failure| heap_failure(failure, span))?,
+                            ByteRegion::Vector { value, start, end } => self
+                                .heap
+                                .vector_range(&value, byte_buffer::VectorElement::U8, start, end)
+                                .map_err(|failure| heap_failure(failure, span))?,
+                        }
+                    };
+                fuel = fuel
+                    .checked_sub(bytes.len())
+                    .ok_or(RunFailure::Fuel(span))?;
+                if operation == Function::EnableTls {
+                    match self
+                        .heap
+                        .enable_tls(&file, bytes)
+                        .map_err(|failure| heap_failure(failure, span))?
+                    {
+                        Ok(()) => Value::status(0, None, 0),
+                        Err(code) => Value::status(1, Some(code), 4),
+                    }
+                } else {
+                    let query =
+                        matches!(operation, Function::SqliteQueryI32 | Function::SqlitePoll);
+                    match self
+                        .heap
+                        .sqlite_run(&file, bytes, operation)
+                        .map_err(|failure| heap_failure(failure, span))?
+                    {
+                        Ok(Some(value)) => Value::status(0, Some(value), 4),
+                        Ok(None) => Value::status(u32::from(query), None, 0),
+                        Err(code) => Value::status(if query { 2 } else { 1 }, Some(code), 4),
+                    }
+                }
+            }
+            Function::WaitReadable => {
+                let (_, file) = self.file_parameter(frame, span)?;
+                let operand = Operand {
+                    local: LocalId(0),
+                    span,
+                };
+                let Some(Scalar::I32(milliseconds)) = self.read(frame, operand)?.narrow() else {
+                    return Err(bad("file wait duration type", span));
+                };
+                let access = self
+                    .heap
+                    .file_access(&file)
+                    .map_err(|failure| heap_failure(failure, span))?;
+                match access.wait_readable(milliseconds) {
+                    Ok(()) => Value::status(0, None, 0),
+                    Err(code) => Value::status(1, Some(code), 4),
                 }
             }
             Function::SeekAbsolute => {

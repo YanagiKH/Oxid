@@ -12,10 +12,12 @@ use crate::tensor::TensorResult;
 use crate::tensor::Error;
 pub struct Options {
     pub path: ByteBuf,
+    pub partner: ByteBuf,
     pub epochs: i32,
     pub size: i32,
     pub start_row: i32,
     pub shuffle: bool,
+    pub prefetch: bool,
     pub seed: u32,
     pub target_loss: f64,
     pub checkpoint_mode: i32,
@@ -29,6 +31,7 @@ pub struct CheckpointPaths {
 
 pub struct Evaluation {
     pub path: ByteBuf,
+    pub partner: ByteBuf,
     pub size: i32,
     pub start_row: i32,
     pub checkpoints: CheckpointPaths,
@@ -71,12 +74,11 @@ fn shuffle_seed(index: i32) -> i64 {
     return -1i64;
 }
 
-fn target_loss_flag(index: i32) -> bool {
+fn is_flag(index: i32, wanted: &[u8]) -> bool {
     let supplied = argument(index);
     match supplied {
         TensorResult::Ok(bytes) => {
-            let wanted = b"--target-loss";
-            return same(&bytes, &wanted);
+            return same(&bytes, &*wanted);
         },
         TensorResult::Err(error) => { return false; },
     }
@@ -180,7 +182,18 @@ pub fn evaluation_requested() -> bool {
 }
 
 pub fn parse_evaluation() -> TensorResult<Evaluation> {
-    let argc = arg_count();
+    let mut argc = arg_count();
+    let mut partner = new();
+    let flag = b"--interleave";
+    if argc >= 7 && is_flag(argc - 2, &flag) {
+        let requested = argument(argc - 1);
+        match requested {
+            TensorResult::Err(error) => { return TensorResult::<Evaluation>::Err(error); },
+            TensorResult::Ok(file) => { partner = file; },
+        }
+        if len(&partner) == 0 { return TensorResult::<Evaluation>::Err(Error::Bounds); }
+        argc = argc - 2;
+    }
     if argc < 5 || argc > 6 { return TensorResult::<Evaluation>::Err(Error::Bounds); }
     let size = number(4, 2147483647i64);
     let mut start = 0i64;
@@ -194,7 +207,7 @@ pub fn parse_evaluation() -> TensorResult<Evaluation> {
             match checkpoints {
                 TensorResult::Ok(paths) => {
                     return TensorResult::Ok(Evaluation {
-                        path: path, size: size.to_i32_checked(), start_row: start.to_i32_checked(),
+                        path: path, partner: partner, size: size.to_i32_checked(), start_row: start.to_i32_checked(),
                         checkpoints: paths,
                     });
                 },
@@ -207,7 +220,7 @@ pub fn parse_evaluation() -> TensorResult<Evaluation> {
 
 pub fn parse() -> TensorResult<Options>{
     let argc = arg_count();
-    if argc < 4 || argc > 11 { return TensorResult::<Options>:: Err(Error::Bounds); }
+    if argc < 4 || argc > 13 { return TensorResult::<Options>:: Err(Error::Bounds); }
     let mut positional = argc;
     let mut mode = 0;
     if argc >= 6 {
@@ -215,9 +228,24 @@ pub fn parse() -> TensorResult<Options>{
         if mode != 0 { positional = positional - 2; }
     }
     let mut target_loss = -1.0;
-    if positional >= 6 && target_loss_flag(positional - 2) {
+    let loss_flag = b"--target-loss";
+    if positional >= 6 && is_flag(positional - 2, &loss_flag) {
         target_loss = read_target_loss(positional - 1);
         if target_loss < 0.0 { return TensorResult::<Options>::Err(Error::Bounds); }
+        positional = positional - 2;
+    }
+    let prefetch_flag = b"--prefetch";
+    let prefetch = positional >= 5 && is_flag(positional - 1, &prefetch_flag);
+    if prefetch { positional = positional - 1; }
+    let mut partner = new();
+    let interleave = b"--interleave";
+    if !prefetch && positional >= 6 && is_flag(positional - 2, &interleave) {
+        let requested = argument(positional - 1);
+        match requested {
+            TensorResult::Err(error) => { return TensorResult::<Options>::Err(error); },
+            TensorResult::Ok(file) => { partner = file; },
+        }
+        if len(&partner) == 0 { return TensorResult::<Options>::Err(Error::Bounds); }
         positional = positional - 2;
     }
     if positional > 7 { return TensorResult::<Options>::Err(Error::Bounds); }
@@ -250,8 +278,8 @@ pub fn parse() -> TensorResult<Options>{
                 }
             }
             return TensorResult::Ok(Options {
-                path: path, epochs: epochs.to_i32_checked(), size: size.to_i32_checked(),
-                start_row: start_row.to_i32_checked(), shuffle: shuffle, seed: seed, target_loss: target_loss,
+                path: path, partner: partner, epochs: epochs.to_i32_checked(), size: size.to_i32_checked(),
+                start_row: start_row.to_i32_checked(), shuffle: shuffle, prefetch: prefetch, seed: seed, target_loss: target_loss,
                 checkpoint_mode: mode, checkpoints: paths,
             });
         },

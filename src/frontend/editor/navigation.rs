@@ -135,30 +135,78 @@ enum ValueUse {
     Qualified(ast::PathId),
     VariantPattern(ast::PathId),
     GenericVariant(ast::ItemPath, Span),
-    RecordPattern(ast::ItemPath),
+    TypeName(ast::ItemPath),
     RecordField(ast::ItemPath, Span),
 }
 
-fn value_use(syntax: &ast::Program, offset: usize) -> Option<ValueUse> {
-    syntax
-        .expressions
-        .iter()
-        .find_map(|expression| match expression.kind {
+struct ReferenceSite {
+    value: ValueUse,
+    name: Span,
+    alias: Option<Span>,
+}
+
+fn value_sites(syntax: &ast::Program) -> impl Iterator<Item = ReferenceSite> + '_ {
+    let expressions = syntax.expressions.iter().filter_map(|expression| {
+        let (value, name) = match expression.kind {
             ast::ExprKind::Call { callee, .. } => {
-                contains(path_name(syntax, callee)?, offset).then_some(ValueUse::Call(callee))
+                (ValueUse::Call(callee), path_name(syntax, callee)?)
             }
-            ast::ExprKind::QualifiedValue { path, .. } => {
-                contains(path_name(syntax, ast::ItemPath::Absolute(path))?, offset)
-                    .then_some(ValueUse::Qualified(path))
+            ast::ExprKind::QualifiedValue { path, .. }
+                if syntax.paths.get(path.0)?.root != ast::PathRoot::Std =>
+            {
+                (
+                    ValueUse::Qualified(path),
+                    path_name(syntax, ast::ItemPath::Absolute(path))?,
+                )
             }
             ast::ExprKind::GenericVariant {
                 application,
                 variant,
                 ..
-            } if contains(variant, offset) => Some(ValueUse::GenericVariant(
-                syntax.generic_application(application)?.path,
+            } => (
+                ValueUse::GenericVariant(syntax.generic_application(application)?.path, variant),
                 variant,
-            )),
+            ),
+            _ => return None,
+        };
+        Some(ReferenceSite {
+            value,
+            name,
+            alias: None,
+        })
+    });
+    let patterns = syntax
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.body)
+        .filter_map(|statement| match &statement.kind {
+            ast::StmtKind::Match { arms, .. } => Some(arms),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|arm| {
+            Some(ReferenceSite {
+                value: ValueUse::VariantPattern(arm.variant),
+                name: path_name(syntax, ast::ItemPath::Absolute(arm.variant))?,
+                alias: None,
+            })
+        });
+    expressions.chain(patterns)
+}
+
+fn value_use(syntax: &ast::Program, offset: usize) -> Option<ValueUse> {
+    if let Some(site) = value_sites(syntax).find(|site| contains(site.name, offset)) {
+        return Some(site.value);
+    }
+    record_use(syntax, offset)
+}
+
+fn record_use(syntax: &ast::Program, offset: usize) -> Option<ValueUse> {
+    syntax
+        .expressions
+        .iter()
+        .find_map(|expression| match expression.kind {
             ast::ExprKind::StructLiteral { record, ref fields }
                 if contains(expression.span, offset) =>
             {
@@ -177,13 +225,9 @@ fn value_use(syntax: &ast::Program, offset: usize) -> Option<ValueUse> {
                 .flat_map(|block| &block.body)
                 .filter(|statement| contains(statement.span, offset))
                 .find_map(|statement| match &statement.kind {
-                    ast::StmtKind::Match { arms, .. } => arms.iter().find_map(|arm| {
-                        let name = path_name(syntax, ast::ItemPath::Absolute(arm.variant))?;
-                        contains(name, offset).then_some(ValueUse::VariantPattern(arm.variant))
-                    }),
                     ast::StmtKind::DestructureRecord { record, fields, .. } => {
                         if path_name(syntax, *record).is_some_and(|name| contains(name, offset)) {
-                            return Some(ValueUse::RecordPattern(*record));
+                            return Some(ValueUse::TypeName(*record));
                         }
                         fields.iter().find_map(|field| {
                             contains(field.field, offset)
@@ -314,32 +358,42 @@ pub(in crate::frontend) fn declaration_target(
     let facts = index::collect_originals(owner, limits, &work, &mut allocator)
         .map_err(|error| vec![*error])?;
     let index = facts.finish(&work, &mut allocator)?;
-    let mut query = index.query(&work);
-    let file = source.span(0, 0).file;
-    let target = match (selected_type, selected_value) {
-        (Some((path, _)), _) => query.type_declaration_name(module, ItemPathRef { file, path }),
-        (_, Some(ValueUse::Call(path))) => query
+    let value = match (selected_type, selected_value) {
+        (Some((path, _)), _) => ValueUse::TypeName(path),
+        (_, Some(value)) => value,
+        _ => return Ok(None),
+    };
+    value_target(&index, &work, module, source.span(0, 0).file, value)
+}
+
+fn value_target(
+    index: &index::DeclarationIndex<'_>,
+    work: &WorkMeter,
+    module: ModuleId,
+    file: crate::frontend::source::SourceFileId,
+    value: ValueUse,
+) -> Result<Option<Span>, Vec<Diagnostic>> {
+    let mut query = index.query(work);
+    let target = match value {
+        ValueUse::Call(path) => query
             .callee(module, ItemPathRef { file, path }, false)
             .and_then(|target| query.function_declaration_name(target)),
-        (_, Some(ValueUse::Qualified(path))) => query
+        ValueUse::Qualified(path) => query
             .qualified_value_endpoint(module, QualifiedPathRef { file, path })
             .and_then(|target| match target {
                 index::QualifiedValueEndpoint::Function(id) => query.function_declaration_name(id),
                 index::QualifiedValueEndpoint::Variant(id) => query.variant_declaration_name(id),
             }),
-        (_, Some(ValueUse::VariantPattern(path))) => query
+        ValueUse::VariantPattern(path) => query
             .variant(module, QualifiedPathRef { file, path })
             .and_then(|target| query.variant_declaration_name(target)),
-        (_, Some(ValueUse::GenericVariant(path, name))) => index
-            .generic_variant_template(module, path, name, &work)
+        ValueUse::GenericVariant(path, name) => index
+            .generic_variant_template(module, path, name, work)
             .and_then(|target| query.variant_declaration_name(target)),
-        (_, Some(ValueUse::RecordPattern(path))) => {
-            query.type_declaration_name(module, ItemPathRef { file, path })
-        }
-        (_, Some(ValueUse::RecordField(path, field))) => {
+        ValueUse::TypeName(path) => query.type_declaration_name(module, ItemPathRef { file, path }),
+        ValueUse::RecordField(path, field) => {
             query.record_field_declaration_name(module, ItemPathRef { file, path }, field)
         }
-        (None, None) => return Ok(None),
     };
     match target {
         Ok(target) => Ok(target),
@@ -348,80 +402,24 @@ pub(in crate::frontend) fn declaration_target(
     }
 }
 
-enum FunctionPath {
-    Call(ast::ItemPath),
-    Qualified(ast::PathId),
-}
-
-struct FunctionSite {
-    path: FunctionPath,
-    name: Span,
-    alias: Option<Span>,
-}
-
-impl FunctionSite {
-    fn target(
-        &self,
-        query: &mut index::QuerySession<'_, '_>,
-        module: ModuleId,
-    ) -> Result<Option<Span>, Vec<Diagnostic>> {
-        let file = self.name.file;
-        let result = match self.path {
-            FunctionPath::Call(path) => query.callee(module, ItemPathRef { file, path }, false),
-            FunctionPath::Qualified(path) => {
-                match query.qualified_value_endpoint(module, QualifiedPathRef { file, path }) {
-                    Ok(index::QualifiedValueEndpoint::Function(id)) => Ok(id),
-                    Ok(index::QualifiedValueEndpoint::Variant(_)) => return Ok(None),
-                    Err(error) => Err(error),
-                }
-            }
-        };
-        match result.and_then(|id| query.function_declaration_name(id)) {
-            Ok(target) => Ok(target),
-            Err(error) if matches!(error.code, "E0400" | "E0500") => Err(vec![*error]),
-            Err(_) => Ok(None),
-        }
-    }
-}
-
-fn function_sites(syntax: &ast::Program) -> impl Iterator<Item = FunctionSite> + '_ {
-    let calls = syntax.expressions.iter().filter_map(|expression| {
-        let (path, name) = match expression.kind {
-            ast::ExprKind::Call { callee, .. } => {
-                (FunctionPath::Call(callee), path_name(syntax, callee)?)
-            }
-            ast::ExprKind::QualifiedValue { path, .. }
-                if syntax.paths.get(path.0)?.root == ast::PathRoot::Crate =>
-            {
-                (
-                    FunctionPath::Qualified(path),
-                    path_name(syntax, ast::ItemPath::Absolute(path))?,
-                )
-            }
-            _ => return None,
-        };
-        Some(FunctionSite {
-            path,
-            name,
-            alias: None,
-        })
-    });
+fn reference_sites(syntax: &ast::Program) -> impl Iterator<Item = ReferenceSite> + '_ {
     let imports = syntax.imports.iter().filter_map(|import| {
         if syntax.paths.get(import.path.0)?.root != ast::PathRoot::Crate {
             return None;
         }
         let path = ast::ItemPath::Absolute(import.path);
-        Some(FunctionSite {
-            path: FunctionPath::Call(path),
+        Some(ReferenceSite {
+            value: ValueUse::Call(path),
             name: path_name(syntax, path)?,
             alias: Some(import.alias),
         })
     });
-    imports.chain(calls)
+    imports.chain(value_sites(syntax))
 }
 
 pub(in crate::frontend) fn references(
     owner: SourceOwner<'_>,
+    project: &crate::frontend::project::ProjectSources,
     path: &Path,
     offset: usize,
     include_declaration: bool,
@@ -436,11 +434,51 @@ pub(in crate::frontend) fn references(
     if let Some(local) = local_references(source, syntax, offset, include_declaration)? {
         return Ok(local.references);
     }
+    let field = syntax
+        .records
+        .iter()
+        .flat_map(|record| &record.fields)
+        .find(|field| contains(field.name, offset))
+        .map(|field| FieldSelection::Declaration(field.name))
+        .or_else(|| {
+            let path =
+                projection_use(syntax, offset).or_else(|| match record_use(syntax, offset) {
+                    Some(ValueUse::RecordField(_, name)) => Some(name),
+                    _ => None,
+                })?;
+            Some(FieldSelection::Use { path, offset })
+        });
+    if let Some(selection) = field {
+        return match crate::frontend::oir::record_field_references(
+            project,
+            owner,
+            selection,
+            include_declaration,
+        ) {
+            Ok(locations) => Ok(locations),
+            Err(errors)
+                if errors
+                    .iter()
+                    .any(|error| matches!(error.code, "E0400" | "E0500")) =>
+            {
+                Err(errors)
+            }
+            Err(_) => Ok(Vec::new()),
+        };
+    }
     let declared = syntax
         .functions
         .iter()
-        .find(|function| contains(function.name, offset));
-    let selected = function_sites(syntax).find(|site| {
+        .map(|function| function.name)
+        .chain(
+            syntax
+                .enums
+                .iter()
+                .flat_map(|enumeration| &enumeration.variants)
+                .map(|variant| variant.name),
+        )
+        .find(|name| contains(*name, offset));
+    let selected = reference_sites(syntax).find(|site| {
         contains(site.name, offset) || site.alias.is_some_and(|alias| contains(alias, offset))
     });
     if declared.is_none() && selected.is_none() {
@@ -452,11 +490,10 @@ pub(in crate::frontend) fn references(
     let facts = index::collect_originals(owner, limits, &work, &mut allocator)
         .map_err(|error| vec![*error])?;
     let index = facts.finish(&work, &mut allocator)?;
-    let mut query = index.query(&work);
     let target = if let Some(declared) = declared {
-        Some(declared.name)
+        Some(declared)
     } else if let Some(site) = selected {
-        site.target(&mut query, module)?
+        value_target(&index, &work, module, site.name.file, site.value)?
     } else {
         None
     };
@@ -471,13 +508,13 @@ pub(in crate::frontend) fn references(
     for ordinal in 0..owner.count() {
         let module = ModuleId(ordinal);
         let syntax = owner.ast(module).map_err(|error| vec![*error])?;
-        for site in function_sites(syntax) {
-            if site.target(&mut query, module)? == Some(target) {
+        for site in reference_sites(syntax) {
+            if value_target(&index, &work, module, site.name.file, site.value)? == Some(target) {
                 if references.len() >= MAX_REFERENCES {
                     return Err(vec![*Diagnostic::new(
                         "E0400",
                         "editor",
-                        "function references exceed the result limit",
+                        "symbol references exceed the result limit",
                         Some(target),
                     )]);
                 }
@@ -510,17 +547,17 @@ pub(in crate::frontend) fn signature_help(
             if !contains(expression.span, offset) {
                 return None;
             }
-            let (path, args) = match &expression.kind {
-                ast::ExprKind::Call { callee, args } => (FunctionPath::Call(*callee), args),
+            let (value, item, args) = match &expression.kind {
+                ast::ExprKind::Call { callee, args } => (ValueUse::Call(*callee), *callee, args),
                 ast::ExprKind::QualifiedValue {
                     path,
                     args: Some(args),
-                } => (FunctionPath::Qualified(*path), args),
+                } => (
+                    ValueUse::Qualified(*path),
+                    ast::ItemPath::Absolute(*path),
+                    args,
+                ),
                 _ => return None,
-            };
-            let item = match path {
-                FunctionPath::Call(item) => item,
-                FunctionPath::Qualified(path) => ast::ItemPath::Absolute(path),
             };
             let name = path_name(syntax, item)?;
             let after_name = syntax
@@ -532,8 +569,8 @@ pub(in crate::frontend) fn signature_help(
             if open.kind != Kind::LParen || open.span.end > offset {
                 return None;
             }
-            let site = FunctionSite {
-                path,
+            let site = ReferenceSite {
+                value,
                 name,
                 alias: None,
             };
@@ -550,7 +587,7 @@ pub(in crate::frontend) fn signature_help(
     let facts = index::collect_originals(owner, limits, &work, &mut allocator)
         .map_err(|error| vec![*error])?;
     let index = facts.finish(&work, &mut allocator)?;
-    let Some(target) = call.target(&mut index.query(&work), module)? else {
+    let Some(target) = value_target(&index, &work, module, call.name.file, call.value)? else {
         return Ok(None);
     };
     let declaring_module = owner

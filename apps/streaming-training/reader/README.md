@@ -16,7 +16,26 @@ Use `reader::open_at(path, batch_size, start_row)` to start at a zero-based row.
 
 After a successful seek, any header prefetch is discarded and `position` becomes `start_row`. `row_count` is still the full header count and `remaining` is `row_count - position`. Only the header, selected rows and exact file ending are validated. Skipped rows are not decoded or checked for finite values. Keep the dataset unchanged while using a reader.
 
-Call `reader::seek_row(&mut reader, row)` to move an open reader forward or
+Use `reader::open_prefetched_at(path, batch_size, start_row)` to read a regular
+file in the background. The worker fills a 16 KiB buffer while the reader
+processes the previous block. It reads skipped rows without decoding them.
+This reader is sequential. Reopen the file to change the starting row.
+
+For one or two files, use
+`reader::open_batches(path, partner, batch_size, start_row, prefetch)` and
+`reader::next_batch(&mut data)`. With an empty partner path, `prefetch`
+selects ordinary or background reads. With a partner path the reader always
+uses two background workers, alternating rows between the two regular files.
+The first file contains rows 0, 2, 4 and so on. The second contains rows 1, 3,
+5 and so on. Both headers must agree on the input and target widths.
+
+`dataset_rows` and `dataset_remaining` refer to the combined row order.
+Call `track_batches` before the first batch and `batch_checksum` after the
+last batch to check the selected rows in that order. A read error closes
+both files and later calls to `next_batch` return `Error::Poisoned`.
+Dropping the dataset waits for outstanding reads and releases both workers.
+
+Call `reader::seek_row(&mut reader, row)` to move an ordinary seekable reader forward or
 backward. The next batch starts at that row. An invalid row leaves the reader
 where it was. A failed seek closes the file and future reads return
 `Error::Poisoned`. An exhausted reader returns `Error::End`.

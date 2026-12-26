@@ -1,3 +1,9 @@
+use alloc::vec::Vec;
+use alloc::vec::new as new_streams;
+use alloc::vec::len as stream_count;
+use alloc::vec::try_reserve;
+use alloc::vec::push_reserved;
+use alloc::vec::truncate;
 use alloc::bytes::ByteBuf;
 use alloc::bytes::GrowStatus;
 use alloc::bytes::new;
@@ -6,6 +12,8 @@ use std::fs::File;
 use std::fs::OpenResult;
 use std::fs::FileStatus;
 use std::fs::open_read;
+use std::fs::open_async;
+use std::process::termination_requested;
 use std::fs::open_regular_read;
 use std::fs::read_some;
 use std::fs::close;
@@ -146,17 +154,21 @@ fn read_exact(reader: &mut Reader, target: &mut [u8]) -> Result<()>{
     return Result::Ok(());
 }
 
-fn open_input(path: &[u8], regular: bool) -> OpenResult {
+fn open_input(path: &[u8], regular: bool, prefetch: bool) -> OpenResult {
+    if prefetch { return open_async(&*path); }
     if regular { return open_regular_read(&*path); }
     return open_read(&*path);
 }
 
-fn open_dataset(path: &[u8], size: i32, regular: bool) -> Result<Reader>{
+fn open_dataset(path: &[u8], size: i32, regular: bool, prefetch: bool) -> Result<Reader>{
     if size <= 0 { return Result::<Reader>:: Err(Error::InvalidBatchSize); }
-    let made = allocate(4096);
+    // A full worker block frees the worker to fetch the next block immediately.
+    let mut capacity = 4096;
+    if prefetch { capacity = 16384; }
+    let made = allocate(capacity);
     match made {
         TensorResult::Ok(buffer) => {
-            let opened = open_input(&*path, regular);
+            let opened = open_input(&*path, regular, prefetch);
             match opened {
                 OpenResult::Opened(file) => {
                     let mut reader = Reader { file: file, scratch: buffer, offset: 0, available: 0, rows: 0, features: 0, targets: 0, size: size, cursor: 0, failed: false, checking: false, checksum: 4294967295u32 };
@@ -186,7 +198,7 @@ fn open_dataset(path: &[u8], size: i32, regular: bool) -> Result<Reader>{
 }
 
 pub fn open(path: &[u8], size: i32) -> Result<Reader>{
-    return open_dataset(&*path, size, false);
+    return open_dataset(&*path, size, false, false);
 }
 
 pub fn seek_row(reader: &mut Reader, start_row: i32) -> Result<()> {
@@ -214,7 +226,7 @@ pub fn open_at(path: &[u8], size: i32, start_row: i32) -> Result<Reader>{
     if size <= 0 { return Result::<Reader>:: Err(Error::InvalidBatchSize); }
     if start_row < 0 { return Result::<Reader>:: Err(Error::InvalidStartRow); }
     if start_row == 0 { return open(&*path, size); }
-    let opened = open_dataset(&*path, size, true);
+    let opened = open_dataset(&*path, size, true, false);
     match opened {
         Result::Err(error) => { return Result::<Reader>:: Err(error); },
         Result::Ok(value) => {
@@ -225,6 +237,25 @@ pub fn open_at(path: &[u8], size: i32, start_row: i32) -> Result<Reader>{
                 Result::Ok(done) => { return Result::Ok(reader); }
             }
         }
+    }
+}
+
+pub fn open_prefetched_at(path: &[u8], size: i32, start_row: i32) -> Result<Reader> {
+    if size <= 0 { return Result::<Reader>::Err(Error::InvalidBatchSize); }
+    if start_row < 0 { return Result::<Reader>::Err(Error::InvalidStartRow); }
+    let opened = open_dataset(&*path, size, true, true);
+    match opened {
+        Result::Err(error) => { return Result::<Reader>::Err(error); },
+        Result::Ok(value) => {
+            let mut reader = value;
+            if start_row >= reader.rows { return reject::<Reader>(&mut reader, Error::InvalidStartRow); }
+            let discarded = skip_prefix(&mut reader, start_row);
+            match discarded {
+                Result::Err(problem) => { return reject::<Reader>(&mut reader, problem); },
+                Result::Ok(done) => {},
+            }
+            return Result::Ok(reader);
+        },
     }
 }
 
@@ -289,5 +320,177 @@ pub fn next(reader: &mut Reader) -> Result<Batch>{
             }
         },
         TensorResult::Err(error) => { return reject::<Batch>(&mut *reader, Error::Tensor(error)); }
+    }
+}
+
+fn skip_prefix(reader: &mut Reader, start_row: i32) -> Result<()> {
+    // The worker owns the cursor. Discard the prefix without decoding it.
+    let columns = reader.features + reader.targets;
+    let mut skip = start_row.to_i64_checked() * columns.to_i64_checked() * 8i64;
+    while skip > 0i64 {
+        if termination_requested() { return Result::<()>::Err(Error::Io(4)); }
+        let buffered = reader.available - reader.offset;
+        if skip <= buffered.to_i64_checked() {
+            reader.offset = reader.offset + skip.to_i32_checked();
+            skip = 0i64;
+        } else {
+            skip = skip - buffered.to_i64_checked();
+            let loaded = refill(&mut *reader);
+            match loaded {
+                Result::Ok(more) => {
+                    if !more { return Result::<()>::Err(Error::Truncated); }
+                },
+                Result::Err(problem) => { return Result::<()>::Err(problem); },
+            }
+        }
+    }
+    reader.cursor = start_row;
+    if reader.cursor == reader.rows { return finish(&mut *reader); }
+    return Result::Ok(());
+}
+
+// With a second input, row i comes from input i % 2 at row i / 2.
+// Each open file owns its worker. Only the consumer updates the checksum.
+pub struct Dataset { first: Reader, other: Vec<Reader>, total: i32, cursor: i32, digest: u32, failed: bool }
+
+fn single_input(path: &[u8], size: i32, start_row: i32, prefetch: bool) -> Result<Reader> {
+    if prefetch { return open_prefetched_at(&*path, size, start_row); }
+    return open_at(&*path, size, start_row);
+}
+
+pub fn open_batches(path: &[u8], partner: &[u8], size: i32, start_row: i32, prefetch: bool) -> Result<Dataset> {
+    if start_row < 0 { return Result::<Dataset>::Err(Error::InvalidStartRow); }
+    if partner.len() == 0 {
+        let opened = single_input(&*path, size, start_row, prefetch);
+        match opened {
+            Result::Err(problem) => { return Result::<Dataset>::Err(problem); },
+            Result::Ok(first) => {
+                let total = first.rows;
+                return Result::Ok(Dataset { first: first, other: new_streams::<Reader>(), total: total, cursor: start_row, digest: 4294967295u32, failed: false });
+            },
+        }
+    }
+    let even = open_dataset(&*path, size, true, true);
+    match even {
+        Result::Err(problem) => { return Result::<Dataset>::Err(problem); },
+        Result::Ok(left) => {
+            let odd = open_dataset(&*partner, size, true, true);
+            match odd {
+                Result::Err(problem) => { return Result::<Dataset>::Err(problem); },
+                Result::Ok(right) => { return paired(left, right, start_row); },
+            }
+        },
+    }
+}
+
+fn paired(left: Reader, right: Reader, start_row: i32) -> Result<Dataset> {
+    let mut first = left;
+    let mut second = right;
+    if first.features != second.features || first.targets != second.targets || first.rows < second.rows || first.rows - second.rows > 1 {
+        return Result::<Dataset>::Err(Error::InvalidHeader);
+    }
+    if first.rows > 2147483647 - second.rows { return Result::<Dataset>::Err(Error::InvalidHeader); }
+    let total = first.rows + second.rows;
+    if start_row >= total { return Result::<Dataset>::Err(Error::InvalidStartRow); }
+    let skipped = skip_prefix(&mut first, start_row / 2 + start_row % 2);
+    match skipped { Result::Err(error) => { return Result::<Dataset>::Err(error); }, Result::Ok(done) => {} }
+    let discarded = skip_prefix(&mut second, start_row / 2);
+    match discarded { Result::Err(error) => { return Result::<Dataset>::Err(error); }, Result::Ok(done) => {} }
+    let mut other = new_streams::<Reader>();
+    let reserved = try_reserve(&mut other, 1);
+    match reserved {
+        GrowStatus::Ok => {},
+        GrowStatus::CapacityOverflow => { return Result::<Dataset>::Err(Error::Tensor(TensorError::SizeOverflow)); },
+        GrowStatus::MemoryLimit => { return Result::<Dataset>::Err(Error::Tensor(TensorError::MemoryLimit)); },
+        GrowStatus::AllocationFailed => { return Result::<Dataset>::Err(Error::Tensor(TensorError::AllocationFailed)); },
+    }
+    push_reserved(&mut other, second);
+    return Result::Ok(Dataset { first: first, other: other, total: total, cursor: start_row, digest: 4294967295u32, failed: false });
+}
+
+pub fn dataset_rows(data: &Dataset) -> i32 { return data.total; }
+pub fn dataset_features(data: &Dataset) -> i32 { return data.first.features; }
+pub fn dataset_targets(data: &Dataset) -> i32 { return data.first.targets; }
+pub fn dataset_remaining(data: &Dataset) -> i32 {
+    if stream_count(&*data.other) == 0 && !data.failed { return remaining(&*data.first); }
+    return data.total - data.cursor;
+}
+pub fn track_batches(data: &mut Dataset) -> () {
+    begin_checksum(&mut *data.first);
+    data.digest = 4294967295u32;
+    return;
+}
+pub fn batch_checksum(data: &Dataset) -> u32 {
+    if stream_count(&*data.other) == 0 && !data.failed { return checksum(&*data.first); }
+    return data.digest ^ 4294967295u32;
+}
+
+fn consume_row(reader: &mut Reader, inputs: &mut Tensor, labels: &mut Tensor, row: i32, checking: bool, digest: u32) -> Result<u32> {
+    if reader.cursor >= reader.rows { return Result::<u32>::Err(Error::Truncated); }
+    reader.checking = checking;
+    reader.checksum = digest;
+    let features = reader.features;
+    let targets = reader.targets;
+    let read = read_row(&mut *reader, &mut *inputs, row, features);
+    match read { Result::Err(problem) => { return Result::<u32>::Err(problem); }, Result::Ok(done) => {} }
+    let wrote = read_row(&mut *reader, &mut *labels, row, targets);
+    match wrote { Result::Err(problem) => { return Result::<u32>::Err(problem); }, Result::Ok(done) => {} }
+    reader.cursor = reader.cursor + 1;
+    if reader.cursor == reader.rows {
+        let ended = finish(&mut *reader);
+        match ended { Result::Err(problem) => { return Result::<u32>::Err(problem); }, Result::Ok(done) => {} }
+    }
+    return Result::Ok(reader.checksum);
+}
+
+fn consume_other(streams: &mut Vec<Reader>, inputs: &mut Tensor, labels: &mut Tensor, row: i32, checking: bool, digest: u32) -> Result<u32> {
+    let extra = &mut *streams[0];
+    return consume_row(&mut *extra, &mut *inputs, &mut *labels, row, checking, digest);
+}
+
+fn interleaved_row(data: &mut Dataset, inputs: &mut Tensor, labels: &mut Tensor, row: i32) -> Result<u32> {
+    let checking = data.first.checking;
+    let digest = data.digest;
+    if data.cursor % 2 == 0 {
+        return consume_row(&mut *data.first, &mut *inputs, &mut *labels, row, checking, digest);
+    }
+    return consume_other(&mut *data.other, &mut *inputs, &mut *labels, row, checking, digest);
+}
+
+fn stop_pair(data: &mut Dataset, problem: Error) -> Result<Batch> {
+    data.failed = true;
+    truncate(&mut *data.other, 0);
+    return reject::<Batch>(&mut *data.first, problem);
+}
+
+pub fn next_batch(data: &mut Dataset) -> Result<Batch> {
+    if data.failed { return Result::<Batch>::Err(Error::Poisoned); }
+    if stream_count(&*data.other) == 0 { return next(&mut *data.first); }
+    if data.cursor == data.total { return Result::<Batch>::Err(Error::End); }
+    let mut count = data.total - data.cursor;
+    if count > data.first.size { count = data.first.size; }
+    let input = crate::tensor::filled(count, data.first.features, 0.0);
+    match input {
+        TensorResult::Err(error) => { return stop_pair(&mut *data, Error::Tensor(error)); },
+        TensorResult::Ok(features) => {
+            let mut inputs = features;
+            let output = crate::tensor::filled(count, data.first.targets, 0.0);
+            match output {
+                TensorResult::Err(error) => { return stop_pair(&mut *data, Error::Tensor(error)); },
+                TensorResult::Ok(targets) => {
+                    let mut labels = targets;
+                    for row in 0..count {
+                        if termination_requested() { return stop_pair(&mut *data, Error::Io(4)); }
+                        let consumed = interleaved_row(&mut *data, &mut inputs, &mut labels, row);
+                        match consumed {
+                            Result::Err(problem) => { return stop_pair(&mut *data, problem); },
+                            Result::Ok(digest) => { data.digest = digest; },
+                        }
+                        data.cursor = data.cursor + 1;
+                    }
+                    return Result::Ok(Batch { inputs: inputs, targets: labels });
+                },
+            }
+        },
     }
 }

@@ -53,6 +53,7 @@ pub struct FieldPath { pub code: i64, pub depth: i32, pub ty: i32, pub pointer: 
 pub struct RecordShape { pub width: i32, pub alignment: i32, pub dense: i32, pub leaves: i32 }
 
 pub struct Compiler {
+    pub package_edges: ByteBuf, pub package_count: i32,
     pub source: ByteBuf, pub source_path: ByteBuf, pub literals: ByteBuf, pub sources: Vec<SourceModule>, pub imports: Vec<Import>,
     pub tokens: Vec<Token>, pub params: Vec<Parameter>, pub functions: Vec<Function>,
     pub records: Vec<Record>, pub fields: Vec<Field>,
@@ -63,7 +64,7 @@ pub struct Compiler {
     pub target: i32, pub process_entry: bool, pub uses_argument_count: bool,
     pub uses_argument_bytes: bool, pub argument_status: i32,
     pub uses_binary_io: bool, pub read_status: i32, pub write_status: i32, pub uses_time: bool, pub uses_random: bool,
-    pub uses_environment: bool,
+    pub uses_environment: bool, pub stdin_status: i32, pub stdout_status: i32,
     pub uses_termination: bool,
     pub byte_buffer: i32, pub growth_status: i32,
     pub file_owner: i32, pub file_open_result: i32, pub file_status: i32,
@@ -74,6 +75,7 @@ pub struct Compiler {
 
 pub fn new_compiler(source: ByteBuf, source_path: ByteBuf, target: i32, process_entry: bool) -> Compiler {
     return Compiler {
+        package_edges: bytes_new(), package_count: 0,
         source: source, source_path: source_path, literals: bytes_new(), sources: new::<SourceModule>(), imports: new::<Import>(),
         tokens: new::<Token>(), params: new::<Parameter>(),
         records: new::<Record>(), fields: new::<Field>(),
@@ -84,7 +86,7 @@ pub fn new_compiler(source: ByteBuf, source_path: ByteBuf, target: i32, process_
         next_slot: 0, target: target, process_entry: process_entry, uses_argument_count: false,
         uses_argument_bytes: false, argument_status: -1,
         uses_binary_io: false, read_status: -1, write_status: -1, uses_time: false, uses_random: false,
-        uses_environment: false,
+        uses_environment: false, stdin_status: -1, stdout_status: -1,
         uses_termination: false,
         byte_buffer: -1, growth_status: -1,
         file_owner: -1, file_open_result: -1, file_status: -1,
@@ -177,18 +179,26 @@ pub fn code(bytes: &[u8], index: i32) -> i32 {
     return selected.to_i32();
 }
 
-pub fn is_value_scalar(ty: i32) -> bool { return ty >= 1 && ty <= 7 && ty != 3; }
+pub fn is_value_scalar(ty: i32) -> bool { return ty >= 1 && ty <= 8 && ty != 3; }
 
 // Each scalar gets a range of 1025 tags, one per supported array length.
-pub fn array_type(element: i32, length: i32) -> i32 { return 1024 + (element - 1) * 1025 + length; }
+// Arrays cannot contain unit, so its slot is available for u64.
+pub fn array_type(element: i32, length: i32) -> i32 {
+    if element == 8 { return 1024 + 2 * 1025 + length; }
+    return 1024 + (element - 1) * 1025 + length;
+}
 pub fn is_array(ty: i32) -> bool { return ty >= 1024 && ty < 8199; }
-pub fn array_element(ty: i32) -> i32 { return (ty - 1024) / 1025 + 1; }
+pub fn array_element(ty: i32) -> i32 {
+    let slot = (ty - 1024) / 1025 + 1;
+    if slot == 3 { return 8; }
+    return slot;
+}
 pub fn array_count(ty: i32) -> i32 { return (ty - 1024) % 1025; }
 pub fn array_bytes(ty: i32) -> i32 {
     let element = array_element(ty);
     let length = array_count(ty);
     if element == 2 || element == 4 { return length; }
-    if element == 5 { return length * 8; }
+    if element == 5 || element == 8 { return length * 8; }
     return length * 4;
 }
 pub fn record_type(index: i32) -> i32 { return 8199 + index; }
@@ -203,10 +213,10 @@ pub fn slice_type(element: i32, exclusive: bool) -> i32 {
     return 9000 + element;
 }
 pub fn is_mutable_slice(ty: i32) -> bool {
-    return (ty > 9010 && ty <= 9017) || (ty >= 9528 && ty < 9656);
+    return (ty > 9010 && ty <= 9018) || (ty >= 9528 && ty < 9656);
 }
 pub fn is_record_slice(ty: i32) -> bool { return ty >= 9400 && ty < 9656; }
-pub fn is_slice(ty: i32) -> bool { return (ty > 9000 && ty <= 9007) || is_mutable_slice(ty) || is_record_slice(ty); }
+pub fn is_slice(ty: i32) -> bool { return (ty > 9000 && ty <= 9008) || is_mutable_slice(ty) || is_record_slice(ty); }
 pub fn slice_element(ty: i32) -> i32 {
     if is_record_slice(ty) { return record_type((ty - 9400) % 128); }
     return ty % 10;
@@ -311,6 +321,22 @@ fn standard_variant(c: &Compiler, variant_id: i32, name: i32) -> bool {
         let memory = b"MemoryLimit";
         return word(&*c.source, spelling.start, spelling.end, &memory);
     }
+    if variant_id == -14 {
+        let full = b"Full";
+        return word(&*c.source, spelling.start, spelling.end, &full);
+    }
+    if variant_id == -15 {
+        let io_error = b"IoError";
+        return word(&*c.source, spelling.start, spelling.end, &io_error);
+    }
+    if variant_id == -16 {
+        let complete = b"Complete";
+        return word(&*c.source, spelling.start, spelling.end, &complete);
+    }
+    if variant_id == -17 {
+        let invalid = b"InvalidInput";
+        return word(&*c.source, spelling.start, spelling.end, &invalid);
+    }
     let opened = b"Opened";
     return variant_id == -13 && word(&*c.source, spelling.start, spelling.end, &opened);
 }
@@ -329,6 +355,8 @@ fn within(c: &Compiler, module: i32, ancestor: i32) -> bool {
     let mut current = module;
     while current >= 0 {
         if current == ancestor { return true; }
+        // A package is staged under the application for file lookup only.
+        if current <= c.package_count { return false; }
         let row = c.sources[current];
         current = row.parent;
     }
@@ -417,9 +445,13 @@ pub fn file_sync_binding() -> i32 { return -32; }
 pub fn file_seek_binding() -> i32 { return -33; }
 pub fn file_open_regular_read_binding() -> i32 { return -51; }
 pub fn file_create_new_binding() -> i32 { return -53; }
+pub fn spawn_binding() -> i32 { return -56; }
+pub fn try_wait_binding() -> i32 { return -57; }
+pub fn terminate_binding() -> i32 { return -58; }
 pub fn is_file_operation(binding: i32) -> bool {
     return (binding >= file_seek_binding() && binding <= file_open_read_binding())
-        || binding == file_open_regular_read_binding() || binding == file_create_new_binding();
+        || binding == file_open_regular_read_binding() || binding == file_create_new_binding()
+        || binding == spawn_binding() || binding == try_wait_binding() || binding == terminate_binding();
 }
 pub fn file_open_operation(binding: i32) -> i32 {
     if binding == file_open_read_binding() { return 0; }
@@ -427,12 +459,15 @@ pub fn file_open_operation(binding: i32) -> i32 {
     if binding == file_append_binding() { return 6; }
     if binding == file_open_regular_read_binding() { return 7; }
     if binding == file_create_new_binding() { return 8; }
+    if binding == spawn_binding() { return 23; }
     return -1;
 }
 pub fn file_transfer_operation(binding: i32) -> i32 {
     if binding == file_read_binding() { return 2; }
     if binding == file_write_binding() { return 3; }
     if binding == file_sync_binding() { return 4; }
+    if binding == try_wait_binding() { return 24; }
+    if binding == terminate_binding() { return 25; }
     return 5;
 }
 pub fn is_file(c: &Compiler, ty: i32) -> bool {
@@ -464,7 +499,7 @@ pub fn is_termination_operation(binding: i32) -> bool {
 }
 pub fn vector_type(c: &Compiler, element: i32) -> i32 {
     let mut slot = element;
-    if is_record(element) { slot = 8 + record_index(element); }
+    if is_record(element) { slot = 9 + record_index(element); }
     if slot <= 0 || slot >= len(&*c.vector_types) { return 0; }
     let index = c.vector_types[slot];
     if index < 0 { return 0; }
@@ -483,6 +518,7 @@ pub fn vector_runtime_tag(element: i32) -> i32 {
     if element == 5 { return 9; }
     if element == 6 { return 15; }
     if element == 7 { return 8; }
+    if element == 8 { return 10; }
     if element == 3 { return 2; }
     return 0;
 }
@@ -493,7 +529,7 @@ pub fn copy_record_shape(c: &Compiler, ty: i32) -> RecordShape {
     if !is_record(ty) {
         let mut width = 4;
         if ty == 2 || ty == 3 || ty == 4 { width = 1; }
-        if ty == 5 { width = 8; }
+        if ty == 5 || ty == 8 { width = 8; }
         return RecordShape { width: width, alignment: width, dense: width, leaves: 1 };
     }
     let row = c.records[record_index(ty)];
@@ -516,7 +552,13 @@ pub fn needs_drop(c: &Compiler, ty: i32) -> bool {
     return row.needs_drop;
 }
 
-pub fn is_binary_io_binding(binding: i32) -> bool { return binding >= -5 && binding <= -3; }
+pub fn read_stdin_binding() -> i32 { return -59; }
+pub fn write_stdout_binding() -> i32 { return -60; }
+pub fn stdin_status_binding() -> i32 { return -61; }
+pub fn stdout_status_binding() -> i32 { return -62; }
+pub fn is_binary_io_binding(binding: i32) -> bool {
+    return (binding >= -5 && binding <= -3) || binding == read_stdin_binding() || binding == write_stdout_binding();
+}
 
 pub fn child_module(c: &Compiler, parent: i32, name: i32, fold_case: bool) -> i32 {
     let mut index = 1;
@@ -530,12 +572,44 @@ pub fn child_module(c: &Compiler, parent: i32, name: i32, fold_case: bool) -> i3
     return -1;
 }
 
+// Package roots occupy 1..=package_count. Every ordinary child keeps the
+// crate root of its parent, regardless of where it appears in discovery order.
+fn crate_root(c: &Compiler, requester: i32) -> i32 {
+    if c.package_count == 0 { return 0; }
+    let mut index = requester;
+    while index > c.package_count {
+        let owner = c.sources[index];
+        index = owner.parent;
+    }
+    return index;
+}
+
+pub fn dependency(c: &Compiler, root: i32, name: i32) -> i32 {
+    let width = c.package_count;
+    if width == 0 || root < 0 || root > width { return -1; }
+    let child = child_module(&*c, 0, name, false);
+    if child <= 0 || child > width { return -1; }
+    if root == 0 { return child; }
+    let end = bytes_len(&*c.package_edges);
+    let at = end - width * width + (root - 1) * width + child - 1;
+    if at < 0 || at >= end || code(&*c.package_edges, at) != 49 { return -1; }
+    return child;
+}
+
 pub fn path_module(c: &Compiler, start: i32, function_name: i32, requester: i32) -> i32 {
-    let mut parent = 0;
+    let mut parent = crate_root(&*c, requester);
     let mut component = start;
+    // Only the first path component can select a declared dependency.
+    if component < function_name {
+        let library = dependency(&*c, parent, component);
+        if library > 0 {
+            parent = library;
+            component = component + 2;
+        }
+    }
     while component < function_name {
         let child = child_module(&*c, parent, component, false);
-        if child < 0 { return -1; }
+        if child <= c.package_count { return -1; }
         let row = c.sources[child];
         if !row.public && !within(&*c, requester, parent) { return -1; }
         parent = child;
