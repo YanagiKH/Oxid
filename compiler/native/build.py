@@ -8,6 +8,7 @@ with the repository's scalar I/O adapter. An existing output is never replaced.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -239,26 +240,32 @@ RESERVED = frozenset("""
 """.split())
 
 
-def project_file(root: Path, relative: Path, limit: int) -> bytes:
+@contextmanager
+def project_directory(root: Path, relative: Path):
     """Open each component under the supplied directory without following links."""
-    directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    parent = os.open(root, directory)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(root, flags)
     try:
-        for part in relative.parts[:-1]:
-            child = os.open(part, directory, dir_fd=parent)
+        for part in relative.parts:
+            child = os.open(part, flags, dir_fd=parent)
             os.close(parent)
             parent = child
+        yield parent
+    finally:
+        os.close(parent)
+
+
+def project_file(root: Path, relative: Path, limit: int) -> bytes:
+    with project_directory(root, relative.parent) as parent:
         fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, "rb") as stream:
             require(stat.S_ISREG(os.fstat(fd).st_mode), f"{relative} must be a regular file")
             data = stream.read(limit + 1)
             require(len(data) <= limit, f"project input too large: {relative}")
             return data
-    finally:
-        os.close(parent)
 
 
-def module_files(root: Path):
+def module_files(root: Path, location: Path, entry_name: str):
     """Copy candidates without interpreting mod declarations. The compiler resolves them."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     visited = 0
@@ -285,7 +292,7 @@ def module_files(root: Path):
             require(name.lower() not in folded, f"ambiguous module path: {relative}")
             folded.add(name.lower())
             if name.endswith(".ox"):
-                if relative != Path("src/main.ox"):
+                if relative != location / "src" / entry_name:
                     yield relative
             else:
                 child = os.open(name, flags, dir_fd=directory)
@@ -294,21 +301,14 @@ def module_files(root: Path):
                 finally:
                     os.close(child)
 
-    parent = os.open(root, flags)
-    try:
-        directory = os.open("src", flags, dir_fd=parent)
-        try:
-            yield from walk(directory, Path("src"), 0)
-        finally:
-            os.close(directory)
-    finally:
-        os.close(parent)
+    with project_directory(root, location / "src") as directory:
+        yield from walk(directory, location / "src", 0)
 
 
 def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destination: Path,
                   profile: str | None = None, timeout: int = 120, evidence: Path | None = None,
                   linker_environment: dict[str, str] | None = None) -> dict:
-    """Stage a process application with local modules or single-source libraries."""
+    """Stage a process application with local modules and libraries."""
     inputs = {}
     sources = {}
     names = set()
@@ -369,7 +369,8 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
     deps = app.get("dependencies", {})
     require(len(deps) <= 32, "expected at most 32 direct local dependencies")
     aliases = sorted(deps)
-    require(len({key.lower() for key in deps}) == len(deps), "dependency aliases must be distinct")
+    folded_aliases = {key.lower() for key in deps}
+    require(len(folded_aliases) == len(deps), "dependency aliases must be distinct")
     folders = set()
     edges = {}
     for alias in aliases:
@@ -397,21 +398,27 @@ def build_project(compiler: Path, root: Path, clang: Path, runtime: Path, destin
         # A crate with no dependencies retains the original file layout.
         # Stage only regular sources, never links or arbitrary project data.
         entry = staged / ("app-entry.ox" if aliases else "main.ox")
-        paths = {entry: Path("src/main.ox")}
+        paths = {}
         for alias, source in sources.items():
+            location = Path(deps[alias]) if alias else Path()
+            entry_name = "lib.ox" if alias else "main.ox"
             path = staged / (alias + ".ox") if alias else entry
-            if alias:
-                paths[path] = Path(deps[alias]) / "src/lib.ox"
-            path.write_bytes(source)
-        if not aliases:
-            for relative in module_files(root):
-                require(len(paths) < 128, "expected at most 128 Oxid source files under src")
-                source = read(relative, remaining)
-                remaining -= len(source)
-                path = staged / relative.relative_to("src")
+            require(len(paths) < 128, "expected at most 128 Oxid source files in the project")
+            with path.open("xb") as output:
+                output.write(source)
+            paths[path] = location / "src" / entry_name
+            for relative in module_files(root, location, entry_name):
+                module = relative.relative_to(location / "src")
+                # The alias and its directory belong only to the library.
+                require(alias or Path(module.parts[0]).stem.lower() not in folded_aliases,
+                        f"module path conflicts with a dependency: {relative}")
+                require(len(paths) < 128, "expected at most 128 Oxid source files in the project")
+                data = read(relative, remaining)
+                remaining -= len(data)
+                path = staged / alias / module
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("xb") as output:
-                    output.write(source)
+                    output.write(data)
                 paths[path] = relative
         try:
             result = build(compiler, entry, clang, runtime, destination, profile, timeout, evidence,

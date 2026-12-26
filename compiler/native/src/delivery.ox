@@ -124,6 +124,7 @@ pub fn load_packages(c: &mut Compiler) -> () {
     if c.error != 0 { return; }
     let width = vector_len(&*c.sources) - 1;
     if end - split - 1 != width * width { c.error = 64; return; }
+    c.package_count = width;
     for edge in split + 1..end {
         let flag = byte_code(&*c.package_edges, edge);
         if flag != 48 && flag != 49 { c.error = 64; return; }

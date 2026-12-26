@@ -223,7 +223,8 @@ fn discover_nominal(c: &mut Compiler, source_module: i32) -> () {
     } else { expect(&mut *c, 54); }
     let name = c.cursor;
     expect(&mut *c, 1); expect(&mut *c, 22);
-    if record(&*c, source_module, name) >= 0 || child_module(&*c, source_module, name, true) >= 0 {
+    if record(&*c, source_module, name) >= 0 || child_module(&*c, source_module, name, true) >= 0
+        || crate::model::dependency(&*c, source_module, name) > 0 {
         fail(&mut *c); return;
     }
     let body = c.cursor;
@@ -572,6 +573,9 @@ fn collect_import(c: &mut Compiler, source_module: i32, save: bool) -> () {
     }
     expect(&mut *c, 25);
     if c.error != 0 || !save { return; }
+    if crate::model::dependency(&*c, source_module, alias) > 0 {
+        c.cursor = alias; fail(&mut *c); return;
+    }
     let row = Import { scope: source_module, path_start: path_start, name: name,
         alias: alias, target: -1, record_target: -1 };
     if !grown(try_push(&mut *c.imports, row)) { c.error = 68; }
@@ -826,7 +830,9 @@ fn collect_function(c: &mut Compiler, source_module: i32, public: bool) -> () {
     expect(&mut *c, 3);
     let name = c.cursor;
     expect(&mut *c, 1);
-    if function(&*c, source_module, name) >= 0 { fail(&mut *c); return; }
+    if function(&*c, source_module, name) >= 0 || crate::model::dependency(&*c, source_module, name) > 0 {
+        fail(&mut *c); return;
+    }
     expect(&mut *c, 20);
     let first = len(&*c.params);
     let mut count = 0;
@@ -903,11 +909,11 @@ fn discover_children(c: &mut Compiler, source_module: i32) -> () {
         let public = k == 19 && next.kind == 18;
         if depth == 0 && k == 46 { collect_import(&mut *c, source_module, true); continue; }
         if depth == 0 && (k == 18 || public) {
-            if crate::model::package_mode(&*c) { fail(&mut *c); return; }
             if public { expect(&mut *c, 19); }
             let name = module_name(&mut *c);
             if c.error != 0 { return; }
-            if child_module(&*c, source_module, name, true) >= 0 {
+            if child_module(&*c, source_module, name, true) >= 0
+                || crate::model::dependency(&*c, source_module, name) > 0 {
                 c.cursor = name; fail(&mut *c); return;
             }
             if len(&*c.sources) >= 128 || input.depth >= 32 { c.error = 68; return; }

@@ -2404,6 +2404,44 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
         require((sample.returncode, sample.stdout, sample.stderr) == (42, b"", b""),
                 "standalone nested project failed")
 
+    mixed = evidence / "mixed"
+    shutil.copytree(valid, mixed)
+    (mixed / "oxid.toml").write_text(original.split("[tests]")[0])
+    api = "packages/report/src/api.ox"
+    counts_api = "packages/counts/src/api.ox"
+    mixed_sources = {
+        "src/main.ox": "mod ui;fn offset()->i32{return 2;}fn main()->i32{return crate::ui::value();}",
+        "src/ui.ox": ("use crate::report::api::subtotal;"
+                      "pub fn value()->i32{return crate::offset()+subtotal();}"),
+        "packages/report/src/lib.ox": "pub mod api;fn offset()->i32{return 3;}",
+        api: ("use crate::counts::api::value;"
+              "pub fn subtotal()->i32{return crate::offset()+value();}"),
+        "packages/counts/src/lib.ox": "pub mod api;fn offset()->i32{return 4;}",
+        counts_api: ("mod raw;pub fn value()->i32{return crate::offset()+crate::api::raw::read();}"),
+        "packages/counts/src/api/raw.ox": "pub fn read()->i32{return 33;}",
+    }
+    for path, source in mixed_sources.items():
+        (mixed / path).parent.mkdir(parents=True, exist_ok=True)
+        (mixed / path).write_text(source, encoding="ascii")
+    result["mixed"] = {}
+    for profile in ("dev", "release"):
+        receipt = installed_driver.build_project(
+            compiler, mixed, clang, installed_driver.DEFAULT_RUNTIME, evidence / ("mixed-" + profile),
+            profile, timeout, linker_environment=environment)
+        require(receipt["dependencies"] == {"report": ["counts"], "counts": []}
+                and receipt["inputs"] == {
+                    name: hashlib.sha256((mixed / name).read_bytes()).hexdigest()
+                    for name in (*mixed_sources, "oxid.toml", "packages/report/oxid.toml",
+                                 "packages/counts/oxid.toml")
+                }, "incorrect project dependencies or module hashes")
+        result["mixed"][profile] = receipt
+    retained = evidence / "mixed-retained"
+    mixed.rename(retained)
+    for receipt in result["mixed"].values():
+        sample = run([receipt["output"]], evidence, timeout)
+        require((sample.returncode, sample.stdout, sample.stderr) == (42, b"", b""),
+                "standalone project resolved a module in the wrong package")
+
     def refuse(key, root, expected):
         program = root / "rejected"
         try:
@@ -2416,6 +2454,36 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
             raise RuntimeError(key + ": invalid project accepted")
         require(not os.path.lexists(program), key + ": rejected project published a program")
         result["rejections"].append(key)
+
+    for key, filename, content, expected in (
+        ("mixed-undeclared", "packages/report/oxid.toml",
+         (retained / "packages/report/oxid.toml").read_text().split("[dependencies]")[0], api + ":"),
+        ("mixed-app-private", api, "pub fn subtotal()->i32{return crate::ui::value();}", api + ":"),
+        ("mixed-private", api, "pub fn subtotal()->i32{return crate::counts::offset();}", api + ":"),
+        ("mixed-hidden-module", api,
+         "pub fn subtotal()->i32{return crate::counts::api::raw::read();}", api + ":"),
+        ("mixed-root", counts_api, "pub fn value()->i32{return crate::main();}", counts_api + ":"),
+        ("mixed-function", "src/main.ox", mixed_sources["src/main.ox"]
+         + "fn report()->i32{return 0;}", "src/main.ox:"),
+        ("mixed-import", "src/main.ox", "use crate::ui::value as counts;"
+         + mixed_sources["src/main.ox"], "src/main.ox:"),
+        ("mixed-alias", "packages/report/src/lib.ox", "mod counts;pub mod api;",
+         "packages/report/src/lib.ox:"),
+        ("mixed-file", "src/Counts.ox", "", "module path conflicts with a dependency"),
+        ("mixed-directory", "src/counts/extra.ox", "", "module path conflicts with a dependency"),
+        ("mixed-link", "packages/counts/src/api", None, "unexpected source link"),
+        ("mixed-limit", "packages/counts/src/api/extra.ox", " " * 524288, "project input too large"),
+    ):
+        project = evidence / ("invalid-" + key)
+        shutil.copytree(retained, project)
+        target = project / filename
+        if content is None:
+            shutil.rmtree(target)
+            target.symlink_to(retained / filename)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="ascii")
+        refuse(key, project, expected)
 
     for key, filename, content, expected in (
         ("nested-private", "src/math/inner.ox", "fn value()->i32{return 42;}", "src/math.ox:"),

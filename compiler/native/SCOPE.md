@@ -19,20 +19,25 @@ python3 compiler/native/build.py --project apps/frame-filter ./frame-filter --co
 ```
 
 Use `src/main.ox`, `edition = "typed-preview"` and `entry-mode = "process"`.
-For a project without dependencies, place modules next to `src/main.ox`.
-For example, `mod math;` loads `src/math.ox`. Inside that module, `mod sums;`
-loads `src/math/sums.ox`. The driver stages up to 128 regular Oxid source
-files under `src`, including the entry file, with a total limit of 512 KiB.
-Use distinct names even on a case-insensitive file system. Links to files
-and directories are refused.
+Place modules next to `src/main.ox`. For example, `mod math;` loads
+`src/math.ox`. Inside that module, `mod sums;` loads `src/math/sums.ox`.
 
-For a project that uses packages, declare up to 32 local libraries under
-`[dependencies]`, such as `codec = "packages/codec"`. Use one source file
-per package. Each library needs an `oxid.toml` and a `src/lib.ox` file.
-A library can import another listed library by declaring the same alias
-and a sibling path such as `codec = "../codec"`.
-Use the full Oxid toolchain for locked projects, registry dependencies,
-packages with additional modules or project tests.
+Declare up to 32 local libraries under `[dependencies]`, such as
+`codec = "packages/codec"`. Each library needs an `oxid.toml` and a
+`src/lib.ox` file. A library can import another listed library by declaring
+the same alias and a sibling path such as `codec = "../codec"`.
+
+Modules inside a library use the same layout. For example, `pub mod frame;`
+in the codec library loads `packages/codec/src/frame.ox`. Call its public
+`decode` function with `crate::frame::decode()` inside the library and
+`crate::codec::frame::decode()` from the application.
+
+The driver accepts up to 128 regular Oxid source files across all the
+`src` directories, including entry files, with a total limit of 512 KiB.
+Keep module names distinct from dependency aliases, even on a
+case-insensitive file system. Links to files and directories are refused.
+Use the full Oxid toolchain for locked projects, registry dependencies
+or project tests.
 
 To set the heap limit in bytes, add the following to the application manifest.
 
