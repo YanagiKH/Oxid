@@ -3237,11 +3237,15 @@ fn help() {
     println!("  oxid build --profile dev          Build without optimization");
     println!("  oxid build --profile release      Build with optimization");
     println!("  oxid build --reproducible         Use relative runtime error locations");
+    #[cfg(target_os = "linux")]
+    println!("  oxid build --instrument-functions  Enable per-function timings in a Linux build");
     println!("  oxid build --debug-info           Include source line information for debuggers");
     println!("  oxid build --incremental          Reuse matching native objects");
     println!("  oxid fmt <file.ox>                Print formatted source");
     println!("  oxid fmt --check [--workspace]   Check project formatting");
     println!("  oxid fmt --write [--workspace]   Format project source files");
+    #[cfg(target_os = "linux")]
+    println!("  oxid profile --functions FILE      Show calls and time by function");
     println!("  oxid profile EXECUTABLE         Measure runtime, CPU time and peak resident memory");
     println!("  oxid build --timings            Show build times by stage");
     println!("  oxid lsp --stdio                 Start editor diagnostics and formatting");
