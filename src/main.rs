@@ -3247,6 +3247,7 @@ fn help() {
     println!("  oxid lsp --stdio                 Start editor diagnostics and formatting");
     println!("  oxid doctor --native              Check native build tools");
     println!("  oxid migrate rust [path]          Inspect a Cargo project before porting it");
+    println!("  oxid migrate rust --emit-oxid file.rs  Convert standalone i32 and bool functions");
     println!("  oxid check --workspace            Check all workspace members");
     println!("  oxid run --package <name-or-path>  Run one workspace member");
     println!("  oxid lock                        Record dependency inputs");
