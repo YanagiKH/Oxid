@@ -1,5 +1,6 @@
 //! Fallible connection ownership in the hosted resource registry.
 use super::*;
+use crate::frontend::builtin_catalog::experimental::Function;
 use std::ffi::c_void;
 
 unsafe extern "C" {
@@ -8,7 +9,7 @@ unsafe extern "C" {
         db: *mut c_void,
         sql: *const u8,
         length: i32,
-        query: i32,
+        operation: i32,
         value: *mut i32,
     ) -> i32;
     fn oxid_db_close(db: *mut c_void);
@@ -65,7 +66,7 @@ impl Heap {
         &self,
         value: &FileDescriptor,
         sql: &[u8],
-        query: bool,
+        operation: Function,
     ) -> Result<std::result::Result<Option<i32>, i32>> {
         let Some(node) = self.locate_file(value)? else {
             return Ok(Err(9));
@@ -81,19 +82,28 @@ impl Heap {
         let Ok(length) = i32::try_from(sql.len()) else {
             return Ok(Err(18));
         };
+        let opcode = match operation {
+            Function::SqliteExecute => 0,
+            Function::SqliteQueryI32 => 1,
+            Function::SqliteStartExecute => 2,
+            Function::SqliteStartQueryI32 => 3,
+            Function::SqlitePoll => 4,
+            Function::SqliteCancel => 5,
+            _ => return Ok(Err(21)),
+        };
         let mut number = 0;
-        // SAFETY: the adapter completes the statement and drops its temporary
-        // handles before returning. Neither borrowed pointer escapes.
+        // SAFETY: submissions copy the SQL before returning. Only the owner
+        // writes to number. Neither borrowed pointer reaches a worker.
         let code = unsafe {
             oxid_db_run(
                 connection.0.as_ptr(),
                 sql.as_ptr(),
                 length,
-                i32::from(query),
+                opcode,
                 &mut number,
             )
         };
-        Ok(match (query, code) {
+        Ok(match (matches!(opcode, 1 | 4), code) {
             (true, 100) => Ok(Some(number)),
             (true, 101) | (false, 0) => Ok(None),
             (_, code) => Err(code),

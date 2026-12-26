@@ -369,6 +369,7 @@ fn loopback_refusals_leave_the_connection_queued_and_cleanup_drops_both_handles(
 
 #[test]
 fn sqlite_lifetime_rollback_and_statement_errors_leave_a_reusable_connection() {
+    use crate::frontend::builtin_catalog::experimental::Function::{SqliteExecute, SqliteQueryI32};
     let path = Path::new();
     let mut heap = Heap::default();
     let open = |heap: &mut Heap| {
@@ -407,26 +408,32 @@ fn sqlite_lifetime_rollback_and_statement_errors_leave_a_reusable_connection() {
         "BEGIN IMMEDIATE",
         "INSERT INTO t VALUES(42)",
     ] {
-        assert_eq!(heap.sqlite_run(&db, sql.as_bytes(), false), Ok(Ok(None)));
+        assert_eq!(
+            heap.sqlite_run(&db, sql.as_bytes(), SqliteExecute),
+            Ok(Ok(None))
+        );
     }
     assert_eq!(
-        heap.sqlite_run(&other, b"BEGIN IMMEDIATE", false),
+        heap.sqlite_run(&other, b"BEGIN IMMEDIATE", SqliteExecute),
         Ok(Err(5))
     );
     assert_eq!(
-        heap.sqlite_run(&other, b"SELECT n FROM t", true),
+        heap.sqlite_run(&other, b"SELECT n FROM t", SqliteQueryI32),
         Ok(Ok(None))
     );
     assert_eq!(
-        heap.sqlite_run(&db, b"SELECT n FROM t", true),
+        heap.sqlite_run(&db, b"SELECT n FROM t", SqliteQueryI32),
         Ok(Ok(Some(42)))
     );
     let stale = db.encoding();
     assert_eq!(heap.file_close(&mut db), Ok(Ok(())));
-    assert_eq!(heap.sqlite_run(&db, b"SELECT 1", true), Ok(Err(9)));
+    assert_eq!(
+        heap.sqlite_run(&db, b"SELECT 1", SqliteQueryI32),
+        Ok(Err(9))
+    );
     assert!(heap.file_descriptor(&stale).is_err());
     assert_eq!(
-        heap.sqlite_run(&other, b"SELECT COUNT(*) FROM t", true),
+        heap.sqlite_run(&other, b"SELECT COUNT(*) FROM t", SqliteQueryI32),
         Ok(Ok(Some(0)))
     );
     for (sql, code) in [
@@ -436,10 +443,13 @@ fn sqlite_lifetime_rollback_and_statement_errors_leave_a_reusable_connection() {
         ("SELECT NULL", 20),
         ("SELECT 1; SELECT 2", 21),
     ] {
-        assert_eq!(heap.sqlite_run(&other, sql.as_bytes(), true), Ok(Err(code)));
+        assert_eq!(
+            heap.sqlite_run(&other, sql.as_bytes(), SqliteQueryI32),
+            Ok(Err(code))
+        );
     }
     assert_eq!(
-        heap.sqlite_run(&other, b"SELECT -2147483648", true),
+        heap.sqlite_run(&other, b"SELECT -2147483648", SqliteQueryI32),
         Ok(Ok(Some(i32::MIN)))
     );
     heap.cleanup();

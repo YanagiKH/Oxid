@@ -97,6 +97,20 @@ static void locked_file_lifetime(void) {
     }
     assert(unlink(path) == 0);
 }
+static void collect_statement(oxid_file *db, int tag, int value) {
+    for (int i = 0; i < 5000; ++i) {
+        oxid_binary_result result;
+        assert(operation(21, db, NULL, 0, &result) == 0);
+        if (result.tag != 2 || result.value != -1) {
+            assert(result.tag == tag && result.value == value);
+            return;
+        }
+        struct timespec delay = {0, 1000000};
+        nanosleep(&delay, NULL);
+    }
+    assert(0 && "timed out waiting for SQLite");
+}
+
 static void database_connections(void) {
     uint8_t name[] = "test.sqlite3";
     const int size = (int)sizeof(name) - 1;
@@ -163,7 +177,51 @@ static void database_connections(void) {
     assert(operation(16, NULL, name, size, &opened) == 0 && opened.tag == 0);
     db = opened.value.file;
     DB_CALL(18, db, "SELECT n FROM t", 0, 17);
+    uint8_t query[] = "SELECT 42";
+    assert(operation(21, &db, NULL, 0, &result) == 0 && result.tag == 2 && result.value == 21);
+    fuel = sizeof(query) - 1;
+    assert(__oxid_file_delivery(20, &db, query, sizeof(query)-1, &fuel, &result, 1)
+           == OXID_BUFFER_FUEL && fuel == sizeof(query)-1);
+    DB_CALL(20, db, query, 0, 0);
+    memset(query, 0, sizeof(query));
+    DB_CALL(20, db, "SELECT 0", 1, 21);
+    DB_CALL(17, db, "DELETE FROM t", 1, 21);
+    DB_CALL(18, db, "SELECT 13", 2, 21);
+    collect_statement(&db, 0, 42);
+    DB_CALL(20, db, "SELECT 1 WHERE 0", 0, 0);
+    collect_statement(&db, 1, 0);
+    DB_CALL(20, db, "SELECT 2147483648", 0, 0);
+    collect_statement(&db, 2, 25);
+    DB_CALL(20, db, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n", 0, 0);
+    assert(operation(22, &db, NULL, 0, &result) == 0 && result.tag == 0);
+    collect_statement(&db, 2, 9);
+    assert(operation(22, &db, NULL, 0, &result) == 0 && result.tag == 1 && result.value == 21);
+    DB_CALL(19, db, "BEGIN IMMEDIATE", 0, 0);
+    collect_statement(&db, 1, 0);
+    DB_CALL(19, db, "UPDATE t SET n=77", 0, 0);
+    collect_statement(&db, 1, 0);
+    DB_CALL(18, db, "SELECT n FROM t", 0, 77);
+    DB_CALL(20, db, "SELECT 42", 0, 0);
     __oxid_file_drop(&db);
+    assert(operation(21, &db, NULL, 0, &result) == 0 && result.tag == 2 && result.value == 9);
+    execution_heap.limit = 9 * charge;
+    oxid_file pool[9];
+    for (int i = 0; i < 9; ++i) {
+        assert(operation(16, NULL, name, size, &opened) == 0 && opened.tag == 0);
+        pool[i] = opened.value.file;
+        if (i < 8) DB_CALL(20, pool[i], "SELECT n FROM t", 0, 0);
+    }
+    DB_CALL(20, pool[8], "SELECT 1", 1, -2);
+    for (int i = 0; i < 8; ++i) collect_statement(&pool[i], 0, 17);
+    DB_CALL(20, pool[8], "SELECT 1", 1, -2);
+    __oxid_file_drop(&pool[0]);
+    DB_CALL(20, pool[8], "SELECT -1", 0, 0);
+    collect_statement(&pool[8], 0, -1);
+    for (int i = 1; i < 9; ++i)
+        DB_CALL(20, pool[i], "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n", 0, 0);
+    oxid_heap_cleanup(&execution_heap);
+    assert(execution_heap.ledger.live_bytes == 0);
+    assert(execution_heap.ledger.allocations == execution_heap.ledger.releases);
     assert(unlink((char *)name) == 0);
 #undef DB_CALL
 }

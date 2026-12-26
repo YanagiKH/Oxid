@@ -584,6 +584,59 @@ database returns an error so your application can retry later. See the
 [shared counter](../apps/counter-service/README.md#use-sqlite-on-linux)
 and the [SQLite API](../spec/typed-preview.md#sqlite-connections).
 
+### Run a query in the background
+
+Use `start_query_i32` for a single integer or `start_execute` for a statement
+without result columns. Once a statement starts, you can handle other work
+before calling `poll`. This example returns 42.
+
+```oxid
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::io::ReadSomeStatus;
+use std::sqlite::open;
+use std::sqlite::poll;
+use std::sqlite::start_query_i32;
+use std::time::sleep_millis;
+
+fn main() -> i32 {
+    let path = b":memory:";
+    let opened = open(&path);
+    match opened {
+        OpenResult::Opened(handle) => {
+            let mut database = handle;
+            let sql = b"SELECT 6 * 7";
+            let started = start_query_i32(&mut database, &sql);
+            match started {
+                FileStatus::Ok => {},
+                FileStatus::Error(code) => { return 2; },
+            }
+            while true {
+                let result = poll(&mut database);
+                match result {
+                    ReadSomeStatus::Data(value) => { return value; },
+                    ReadSomeStatus::Eof => { return 3; },
+                    ReadSomeStatus::Error(code) => {
+                        if code != -1 { return 4; }
+                        sleep_millis(1);
+                    },
+                }
+            }
+            return 5;
+        },
+        OpenResult::Error(code) => { return 1; },
+        OpenResult::MemoryLimit => { return 1; },
+        OpenResult::AllocationFailed => { return 1; },
+    }
+}
+```
+
+Each connection accepts one statement at a time. Use separate connections
+for concurrent work. Up to eight can use background workers. If you need
+to stop a query, call `std::sqlite::cancel(&mut database)` and keep polling
+until the result arrives. See [background statements](../spec/typed-preview.md#background-statements)
+for error codes and transaction behavior.
+
 ## Build profiles
 
 ```sh
