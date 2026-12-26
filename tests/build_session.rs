@@ -260,13 +260,13 @@ fn workspace_sessions_recheck_each_dependency_graph_and_member_selection() {
     assert_ne!(session.response(false, 2, 1), first);
     session.finish(false);
 
-    let mut session = project.start(&["--package=math"]);
-    session.response(true, 1, 0);
+    let mut session = project.start(&["--package=sample"]);
+    let selected = session.response(false, 2, 0);
     session.request(b"\n");
-    session.response(true, 0, 1);
-    project.write("math/src/lib.ox", "pub fn renamed()->i32{return false;}");
+    assert_eq!(session.response(false, 0, 2), selected);
+    project.write("math/src/lib.ox", "pub fn value()->bool{return true;}");
     session.request(b"\n");
-    session.response(false, 1, 0);
+    assert_ne!(session.response(false, 1, 1), selected);
     session.finish(false);
 }
 
@@ -280,25 +280,122 @@ fn workspace_sessions_validate_unselected_members_of_a_shared_lock() {
     );
     project.write(
         "extra/oxid.toml",
-        "[project]\nname=\"extra\"\nedition=\"typed-preview\"\nkind=\"lib\"\n",
+        "[project]\nname=\"extra\"\nedition=\"typed-preview\"\nkind=\"lib\"\n[dependencies]\nhelper=\"../helper\"\n",
     );
     project.write("extra/src/lib.ox", ONE);
+    project.write(
+        "helper/oxid.toml",
+        "[project]\nname=\"helper\"\nedition=\"typed-preview\"\nkind=\"lib\"\n",
+    );
+    project.write("helper/src/lib.ox", ONE);
     assert!(project.command().arg("lock").status().unwrap().success());
     let mut session = project.start(&["--package=sample", "--frozen"]);
-    session.response(true, 4, 0);
+    session.response(true, 5, 0);
     session.request(b"\n");
-    session.response(true, 0, 4);
+    session.response(true, 0, 5);
     project.write("extra/src/lib.ox", TWO);
     session.request(b"\n");
-    let records = session.response(false, 1, 3);
+    // A root can change, but its imported sources are covered by the shared lock.
+    session.response(true, 1, 4);
+    project.write("helper/src/lib.ox", TWO);
+    session.request(b"\n");
+    let records = session.response(false, 1, 4);
     assert!(
         records.iter().any(|row| row.to_string().contains("lock")),
         "{records:?}"
     );
     assert_eq!(project.run(), b"41\n");
-    project.write("extra/src/lib.ox", ONE);
+    project.write("helper/src/lib.ox", ONE);
     session.request(b"\n");
-    session.response(true, 4, 0);
+    session.response(true, 5, 0);
     assert_eq!(project.run(), b"41\n");
+    session.finish(true);
+}
+
+#[test]
+fn invalid_parallelism_is_rejected_before_a_build_request() {
+    let project = workspace();
+    for flags in [
+        &["--jobs"][..],
+        &["--jobs=0"],
+        &["--jobs=1", "--jobs", "2"],
+        &["--jobs", "--offline", "2"],
+        &["--jobs", "-1"],
+        &["--jobs=2.5"],
+        &["--jobs=18446744073709551616"],
+    ] {
+        let output = project
+            .command()
+            .args(["build", "--session", "--workspace", "--message-format=json"])
+            .args(flags)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            !output.status.success() && text.contains("--jobs") && !text.contains("build-session"),
+            "{text}"
+        );
+    }
+    assert!(!project.0.join("app/.oxid").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn unchanged_text_cannot_bypass_dependency_path_validation() {
+    let project = workspace();
+    let bad = "pub fn value()->bool{return true;}";
+    project.write("math/src/lib.ox", bad);
+    let mut session = project.start(&["--workspace", "--jobs=2"]);
+    let first = session.response(false, 3, 0);
+    session.request(b"\n");
+    assert_eq!(session.response(false, 0, 3), first);
+    project.write("outside.ox", bad);
+    let lib = project.0.join("math/src/lib.ox");
+    fs::remove_file(&lib).unwrap();
+    std::os::unix::fs::symlink(project.0.join("outside.ox"), &lib).unwrap();
+    session.request(b"\n");
+    let refused = session.response(false, 0, 0);
+    assert!(
+        refused
+            .iter()
+            .any(|row| row.to_string().contains("symbolic link")),
+        "{refused:?}"
+    );
+    fs::remove_file(&lib).unwrap();
+    project.write("math/src/lib.ox", bad);
+    session.request(b"\n");
+    assert_eq!(session.response(false, 3, 0), first);
+    session.finish(false);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn parallel_rebuilds_keep_a_later_semantic_failure_from_replacing_any_binary() {
+    let project = workspace();
+    project.write(
+        "oxid.toml",
+        "[workspace]\nedition=\"typed-preview\"\nmembers=[\"app\",\"extra\",\"math\"]\n",
+    );
+    project.write("extra/oxid.toml", &MANIFEST.replace("sample", "extra"));
+    project.write("extra/main.ox", "fn main()->i32{return 7;}");
+    let mut session = project.start(&["--workspace", "--jobs", "2"]);
+    let first = session.response(true, 4, 0);
+    let order = |rows: &[Value]| {
+        rows.iter()
+            .filter_map(|row| row["member"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&first), ["app", "extra", "math"]);
+    assert_eq!(project.run(), b"41\n");
+    project.write("math/src/lib.ox", TWO);
+    project.write("extra/main.ox", "fn main()->i32{return false;}");
+    session.request(b"\n");
+    session.response(false, 3, 1);
+    assert_eq!(project.run(), b"41\n");
+    project.write("extra/main.ox", "fn main()->i32{return 7;}");
+    session.request(b"\n");
+    let next = session.response(true, 1, 3);
+    assert_eq!(order(&next), order(&first));
+    assert_eq!(project.run(), b"42\n");
     session.finish(true);
 }

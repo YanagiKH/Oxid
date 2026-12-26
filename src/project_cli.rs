@@ -46,6 +46,7 @@ struct Options {
     workspace_option_error: Option<String>,
     lock_option_error: Option<String>,
     profile_value_missing: bool,
+    build_jobs_missing: bool,
     test_jobs: Option<NonZeroUsize>,
     invalid_test_jobs: bool,
     test_filter: Option<String>,
@@ -58,6 +59,7 @@ struct Options {
 
 #[derive(Clone, Copy, Default)]
 struct BuildOptions {
+    jobs: Option<NonZeroUsize>,
     incremental: bool,
     reproducible: Option<bool>,
     debug_info: Option<bool>,
@@ -125,12 +127,12 @@ impl Options {
             let name = args[index].split('=').next().unwrap_or("");
             // Preserve adjacency before the scan removes global options. A
             // later word cannot supply a value across an intervening flag.
-            if args[index] == "--profile"
-                && args
-                    .get(index + 1)
-                    .is_none_or(|value| value.is_empty() || value.starts_with('-'))
+            if args
+                .get(index + 1)
+                .is_none_or(|value| value.is_empty() || value.starts_with('-'))
             {
-                result.profile_value_missing = true;
+                result.profile_value_missing |= args[index] == "--profile";
+                result.build_jobs_missing |= args[index] == "--jobs" && result.command() == "build";
             }
             if (matches!(name, "--jobs" | "--filter") && result.command() == "test")
                 || (name == "--filter" && result.project_test_seen)
@@ -1744,6 +1746,19 @@ fn validate_build_options(options: &Options) -> Result<BuildOptions, String> {
         let (name, inline) = word
             .split_once('=')
             .map_or((word.as_str(), None), |(n, v)| (n, Some(v)));
+        if name == "--jobs" {
+            let value = inline.or_else(|| words.next().map(String::as_str));
+            let jobs = value
+                .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|value| value.parse::<NonZeroUsize>().ok());
+            if options.build_jobs_missing || result.jobs.is_some() || jobs.is_none() {
+                return Err(
+                    "--jobs requires a positive integer and may only be specified once".into(),
+                );
+            }
+            result.jobs = jobs;
+            continue;
+        }
         if name == "--profile" {
             if result.optimization.is_some() {
                 return Err("--profile may only be specified once".into());

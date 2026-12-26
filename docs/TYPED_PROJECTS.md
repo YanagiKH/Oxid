@@ -1115,7 +1115,12 @@ oxid build --workspace --frozen
 At the root, commands select the default members. Inside a member, commands
 select that member. `--workspace` selects every member; `--package` or `-p`
 selects a member by name or relative path. The shared lock covers all members.
-Libraries are checked during workspace builds; each binary gets its own output.
+Libraries are checked during workspace builds. Each binary gets its own output.
+
+Use `oxid build --workspace --jobs 4` to build up to four members at a time.
+The default is one. Values above four use four workers. Oxid checks all selected
+members before invoking native tools and prints results in selection order.
+You can combine `--jobs` with `--session`, `--frozen` and `--incremental`.
 
 ## Repeatable builds
 

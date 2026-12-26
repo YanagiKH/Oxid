@@ -3242,6 +3242,7 @@ fn help() {
     println!("  oxid build --debug-info           Include source line information for debuggers");
     println!("  oxid build --incremental          Reuse matching native objects");
     println!("  oxid build --session              Build again when you press Enter");
+    println!("  oxid build --workspace --jobs 4   Build workspace members in parallel");
     println!("  oxid fmt <file.ox>                Print formatted source");
     println!("  oxid fmt --check [--workspace]   Check project formatting");
     println!("  oxid fmt --write [--workspace]   Format project source files");

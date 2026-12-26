@@ -868,56 +868,64 @@ impl Workspace {
         if let Some(timings) = &mut timings {
             timings.record("Prepare sources and verify lock");
         }
+        let jobs = build_options.jobs.map_or(1, NonZeroUsize::get).min(4);
         let mut failed = 0;
-        for (selection, &index) in selected.iter().enumerate() {
-            let slot = scope
-                .iter()
-                .position(|candidate| *candidate == index)
-                .expect("selected session");
-            let member = &self.members[index];
-            let artifact =
-                member
-                    .root
-                    .join(".oxid/bin")
-                    .join(frontend::NativeBuildSettings::executable_name(
-                        member
-                            .snapshot
-                            .manifest
-                            .name
-                            .as_deref()
-                            .expect("admitted name"),
-                    ));
-            let command = if options.command() == "build" && !member.library() {
-                frontend::PackageCommand::Compile {
-                    output: artifact
-                        .to_str()
-                        .ok_or("workspace output path must be UTF-8")?,
-                    managed: true,
-                    incremental,
-                }
-            } else {
-                frontend::PackageCommand::Check
-            };
-            let status = if options.command() == "build" && !member.library() {
-                prepared[slot].execute_with_native_settings(
-                    command,
-                    options.json(),
-                    member.process(options),
-                    &native_settings[selection],
-                    &self.root,
-                )
-            } else {
-                prepared[slot].execute(command, options.json(), member.process(options))
-            };
-            failed += usize::from(status != 0);
-            let state = if status != 0 {
-                "failed"
-            } else if options.command() == "build" && member.library() {
-                "checked-library"
-            } else {
-                "ok"
-            };
-            output(options, &format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"workspace-member\",\"member\":{},\"status\":{}}}", json_string(&member.path), json_string(state)), &format!("{}: {state}", member.path))?;
+        let plan = selected
+            .iter()
+            .enumerate()
+            .map(|(selection, &index)| {
+                let slot = scope
+                    .iter()
+                    .position(|&candidate| candidate == index)
+                    .expect("selected session");
+                let member = &self.members[index];
+                let native = if options.command() == "build" && !member.library() {
+                    let name = member
+                        .snapshot
+                        .manifest
+                        .name
+                        .as_deref()
+                        .expect("admitted name");
+                    let artifact = member
+                        .root
+                        .join(".oxid/bin")
+                        .join(frontend::NativeBuildSettings::executable_name(name));
+                    let path = artifact
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| "workspace output path must be UTF-8")?;
+                    Some((path, native_settings[selection]))
+                } else {
+                    None
+                };
+                Ok::<_, String>((index, &prepared[slot], member.process(options), native))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let root = &self.root;
+        for batch in plan.chunks(jobs) {
+            let results = ordered_batch(batch, |(_, project, process, native)| {
+                native.as_ref().map(|(output, settings)| {
+                    project.compile_native(output, true, incremental, *process, settings, root)
+                })
+            })?;
+            for ((index, project, process, _), result) in batch.iter().zip(results) {
+                let member = &self.members[*index];
+                let status = match result {
+                    Some(build) => project.report_build(build, options.json()),
+                    None => {
+                        project.execute(frontend::PackageCommand::Check, options.json(), *process)
+                    }
+                };
+                failed += usize::from(status != 0);
+                let state = if status != 0 {
+                    "failed"
+                } else if options.command() == "build" && member.library() {
+                    "checked-library"
+                } else {
+                    "ok"
+                };
+                output(options, &format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"workspace-member\",\"member\":{},\"status\":{}}}", json_string(&member.path), json_string(state)), &format!("{}: {state}", member.path))?;
+            }
         }
         retain(prepared);
         if failed == 0 {
@@ -1029,6 +1037,37 @@ fn verify_test_dependencies(
         );
     }
     Ok(())
+}
+
+/// The caller caps each batch and completes workspace preflight before
+/// scheduling native tools. Join in input order to keep the CLI deterministic.
+fn ordered_batch<T: Sync, R: Send>(
+    inputs: &[T],
+    build: impl Fn(&T) -> R + Sync,
+) -> Result<Vec<R>, String> {
+    if inputs.len() <= 1 {
+        return Ok(inputs.iter().map(build).collect());
+    }
+    std::thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(inputs.len());
+        let build = &build;
+        for input in inputs {
+            let worker = std::thread::Builder::new()
+                .name("oxid-build".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, move || build(input))
+                .map_err(|error| format!("cannot start build worker: {error}"))?;
+            workers.push(worker);
+        }
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| "build worker stopped unexpectedly".to_owned())
+            })
+            .collect()
+    })
 }
 
 fn add_usage(

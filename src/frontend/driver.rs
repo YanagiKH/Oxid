@@ -1292,6 +1292,29 @@ impl PreparedPackageProject<'_> {
         else {
             return self.execute_with_execution(command, json, process, settings.execution());
         };
+        let build = self.compile_native(
+            output,
+            managed,
+            incremental,
+            process,
+            settings,
+            logical_root,
+        );
+        self.report_build(build, json)
+    }
+
+    /// Workers return diagnostics with their owning project. Only the calling
+    /// thread writes cache events, diagnostics and summaries.
+    pub(crate) fn compile_native(
+        &self,
+        output: &str,
+        managed: bool,
+        incremental: bool,
+        process: bool,
+        settings: &NativeBuildSettings,
+        logical_root: &Path,
+    ) -> NativeBuildResult {
+        let mut cache = None;
         let result = (|| {
             let checked = self.checked()?;
             let module = self
@@ -1299,17 +1322,29 @@ impl PreparedPackageProject<'_> {
                 .map_err(|error| vec![*error])?;
             if managed && incremental {
                 super::native::compile_managed_incremental_with_settings(&module, output, settings)
-                    .map(|outcome| report_cache(outcome, json))
+                    .map(|outcome| cache = Some(outcome))
             } else if managed {
                 super::native::compile_managed_with_settings(&module, output, settings)
             } else {
                 super::native::compile_with_settings(&module, output, settings)
             }
             .map_err(|error| vec![*error])?;
-            Ok(Summary::Compile(Some(output.to_owned())))
+            Ok(output.to_owned())
         })();
-        match result {
-            Ok(summary) => report(self.project().sources(), Vec::new(), json, summary),
+        NativeBuildResult { cache, result }
+    }
+
+    pub(crate) fn report_build(&self, build: NativeBuildResult, json: bool) -> i32 {
+        if let Some(outcome) = build.cache {
+            report_cache(outcome, json);
+        }
+        match build.result {
+            Ok(output) => report(
+                self.project().sources(),
+                Vec::new(),
+                json,
+                Summary::Compile(Some(output)),
+            ),
             Err(errors) => report(
                 self.project().sources(),
                 errors,
@@ -1792,6 +1827,11 @@ fn process_producer(request: &options::ProducerOptions) -> i32 {
             Summary::empty(request.operation),
         ),
     }
+}
+
+pub(crate) struct NativeBuildResult {
+    cache: Option<super::native_cache::Outcome>,
+    result: Result<String, Vec<Diagnostic>>,
 }
 
 enum Summary {
