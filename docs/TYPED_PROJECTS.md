@@ -535,6 +535,66 @@ of the buffer and a new deadline. `TimedRead::Error(error)` includes
 [file worker](../apps/file-worker/README.md#limit-time-spent-reading-each-file)
 for a command-line example.
 
+## Connect to an IPv4 server
+
+Run the [local listener](#accept-local-tcp-connections) below in one
+terminal, then run this client in another. It returns 0 when connected,
+1 when it runs out of retries, or 2 on failure. The socket closes when
+the function returns.
+
+```oxid
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::net::connect_ipv4;
+use std::net::poll_connect;
+use std::time::sleep_millis;
+
+fn main() -> i32 {
+    let address = b"127.0.0.1:7878";
+    let started = connect_ipv4(&address);
+    match started {
+        OpenResult::Opened(handle) => {
+            let mut stream = handle;
+            let mut tries = 500;
+            while tries > 0 {
+                let status = poll_connect(&mut stream);
+                match status {
+                    FileStatus::Ok => { return 0; },
+                    FileStatus::Error(code) => { if code != 11 { return 2; } },
+                }
+                sleep_millis(10);
+                tries = tries - 1;
+            }
+            return 1;
+        },
+        OpenResult::Error(code) => { return 2; },
+        OpenResult::MemoryLimit => { return 2; },
+        OpenResult::AllocationFailed => { return 2; },
+    }
+}
+```
+
+After a successful poll, use `std::fs::read_some` and `std::fs::write_some`
+on the stream. To stop a pending attempt, call `std::fs::close(&mut stream)`.
+Use a numeric IPv4 address and a port from 1 to 65535. This client sends
+[plain TCP](../spec/typed-preview.md#outbound-tcp) traffic. Keep passwords
+and other private data off the connection.
+
+### Verify a TLS server on Linux
+
+For an encrypted connection, replace both uses of `connect_ipv4` in the
+client above with `connect_tls_ipv4`. Set the address to a TLS server whose
+certificate lists that IP address. For example, use `b"127.0.0.1:8443"`
+with the [HTTPS counter](../apps/counter-service/README.md#use-https-on-linux)
+if its certificate includes `IP:127.0.0.1`.
+
+Install the OpenSSL 3 development headers before building the client.
+OpenSSL checks the system trust store. For a private server, set
+`SSL_CERT_FILE` to a PEM file containing the trusted CA certificate.
+Wait for `poll_connect` to succeed before sending data. Error 71 means the
+handshake failed. Check the certificate chain, expiration and IP address.
+See [TLS client behavior](../spec/typed-preview.md#tls-clients-on-linux).
+
 ## Accept local TCP connections
 
 Use `std::net::listen_loopback(port)` to listen on `127.0.0.1`. Choose a

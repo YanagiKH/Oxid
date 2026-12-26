@@ -1533,6 +1533,10 @@ jobs:
         run: |
           python3 -B scripts/verify_counter_endurance.py target/release/oxid --sample \
             --output "$RUNNER_TEMP/current-counter-service" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Check TLS clients against trusted and invalid servers
+        run: |
+          python3 -B scripts/verify_tls_client.py target/release/oxid \
+            --output "$RUNNER_TEMP/current-tls-client" --llvm-bin "$OXID_LLVM_BIN"
       - name: Verify native CPU training, gradients and checkpoint recovery
         run: |
           python3 -B scripts/verify_cpu_training.py target/debug/oxid target/release/oxid \
@@ -1643,6 +1647,7 @@ jobs:
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-file-worker
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-retry
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-counter-service
+            ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-tls-client
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-cpu-training
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-math
             ${{ env.OXID_NATIVE_EVIDENCE_ROOT }}/current-optimizer-checkpoints
@@ -1848,6 +1853,10 @@ jobs:
         run: |
           python3 -B scripts/verify_counter_endurance.py target/release/oxid --sample \
             --output "$RUNNER_TEMP/linux-arm64-native/counter-service" --llvm-bin "$OXID_LLVM_BIN"
+      - name: Check TLS clients against trusted and invalid servers
+        run: |
+          python3 -B scripts/verify_tls_client.py target/release/oxid \
+            --output "$RUNNER_TEMP/linux-arm64-native/tls-client" --llvm-bin "$OXID_LLVM_BIN"
       - name: Run the Oxid-authored compiler and its Linux ARM64 programs
         shell: bash
         run: |

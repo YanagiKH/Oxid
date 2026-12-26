@@ -169,7 +169,7 @@ mod tests {
         ] {
             for mask in group {
                 for extra in 0u128..128 {
-                    for common in [0, other | FIXED] {
+                    for common in [0, other | (FIXED & !super::super::SELECTOR_MASK)] {
                         let bits = u128::from(mask | common) | (extra << 64);
                         let inventory = Inventory::from_bits(bits);
                         assert_eq!(inventory.bits(), bits);

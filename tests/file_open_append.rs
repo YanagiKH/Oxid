@@ -709,15 +709,8 @@ fn main() -> i32 {
 }
 "#;
 
-fn check_loopback(profile: Option<&str>) {
-    use std::io::{Read, Write};
-    use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-    use std::time::{Duration, Instant};
-    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = reservation.local_addr().unwrap();
-    let project = Directory::project(&LOOPBACK.replace("PORT", &address.port().to_string()));
-    let deployment = Directory::new();
-    let mut command = if let Some(profile) = profile {
+fn tcp_command(profile: Option<&str>, project: &Directory, deployment: &Directory) -> Command {
+    if let Some(profile) = profile {
         let built = project
             .compiler(&["build", "--profile", profile])
             .env(
@@ -737,7 +730,18 @@ fn check_loopback(profile: Option<&str>) {
         cmd
     } else {
         project.compiler(&["run"])
-    };
+    }
+}
+
+fn check_loopback(profile: Option<&str>) {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    let project = Directory::project(&LOOPBACK.replace("PORT", &address.port().to_string()));
+    let deployment = Directory::new();
+    let mut command = tcp_command(profile, &project, &deployment);
     drop(reservation);
     let mut server = command
         .stdout(Stdio::piped())
@@ -806,6 +810,188 @@ fn interpreted_loopback_handles_two_clients_and_eof() {
 fn standalone_loopback_handles_two_clients_and_eof() {
     for profile in ["dev", "release"] {
         check_loopback(Some(profile));
+    }
+}
+
+const TCP_CLIENT: &str = r#"
+use std::fs::File;
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::fs::close;
+use std::fs::read_some;
+use std::fs::wait_readable;
+use std::fs::write_some;
+use std::io::ReadSomeStatus;
+use std::io::WriteSomeStatus;
+use std::net::connect_ipv4;
+use std::net::poll_connect;
+use std::time::sleep_millis;
+
+fn finish(file: &mut File) -> i32 {
+    let mut left = 6000;
+    while left > 0 {
+        let result = poll_connect(&mut *file);
+        match result {
+            FileStatus::Ok => { return 0; },
+            FileStatus::Error(code) => { if code != 11 { return code; } },
+        }
+        left = left - 1;
+        sleep_millis(1);
+    }
+    return -1;
+}
+
+fn refused(address: &[u8]) -> bool {
+    let opened = connect_ipv4(&*address);
+    match opened {
+        OpenResult::Error(code) => { return code == REFUSED; },
+        OpenResult::MemoryLimit => { return false; },
+        OpenResult::AllocationFailed => { return false; },
+        OpenResult::Opened(handle) => {
+            let mut file = handle;
+            if finish(&mut file) != REFUSED { return false; }
+            if finish(&mut file) != REFUSED { return false; }
+            let data = b"x";
+            let written = write_some(&mut file, &data);
+            match written {
+                WriteSomeStatus::Written(count) => { return false; },
+                WriteSomeStatus::Error(code) => { return code == REFUSED; },
+            }
+        },
+    }
+}
+
+fn exchange(handle: File) -> i32 {
+    let mut file = handle;
+    if finish(&mut file) != 0 { return 10; }
+    if finish(&mut file) != 0 { return 11; }
+    let data = b"\xff";
+    let sent = write_some(&mut file, &data);
+    match sent {
+        WriteSomeStatus::Written(count) => { if count != 1 { return 12; } },
+        WriteSomeStatus::Error(code) => { return 13; },
+    }
+    let wait = wait_readable(&mut file, 8000);
+    match wait {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 14; },
+    }
+    let mut reply = b" ";
+    let read = read_some(&mut file, &mut reply);
+    match read {
+        ReadSomeStatus::Data(count) => { if count != 1 { return 15; } },
+        ReadSomeStatus::Eof => { return 16; },
+        ReadSomeStatus::Error(code) => { return 17; },
+    }
+    let done = close(&mut file);
+    match done {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 18; },
+    }
+    if finish(&mut file) != 9 { return 19; }
+    if reply[0] != 0u8 { return 20; }
+    return 42;
+}
+
+fn main() -> i32 {
+    let bad = b"127.0.0.1:1\x00";
+    let invalid = connect_ipv4(&bad);
+    match invalid {
+        OpenResult::Error(code) => { if code != 22 { return 1; } },
+        OpenResult::Opened(handle) => { return 2; },
+        OpenResult::MemoryLimit => { return 3; },
+        OpenResult::AllocationFailed => { return 4; },
+    }
+    let closed = b"CLOSED";
+    if !refused(&closed) { return 5; }
+    let address = b"ADDRESS";
+    let result = connect_ipv4(&address);
+    match result {
+        OpenResult::Opened(socket) => { return exchange(socket); },
+        OpenResult::Error(code) => { return 6; },
+        OpenResult::MemoryLimit => { return 7; },
+        OpenResult::AllocationFailed => { return 8; },
+    }
+}
+"#;
+
+fn check_tcp_client(profile: Option<&str>) {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::time::{Duration, Instant};
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let refusal = if cfg!(windows) {
+        10061
+    } else {
+        libc::ECONNREFUSED
+    };
+    let source = TCP_CLIENT
+        .replace("ADDRESS", &listener.local_addr().unwrap().to_string())
+        .replace("CLOSED", &closed.local_addr().unwrap().to_string())
+        .replace("REFUSED", &refusal.to_string());
+    let project = Directory::project(&source);
+    let deployment = Directory::new();
+    let mut command = tcp_command(profile, &project, &deployment);
+    drop(closed);
+    let mut client = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exchange = (|| -> std::io::Result<()> {
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline
+                        && client.try_wait()?.is_none() =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        if byte != [255] {
+            return Err(std::io::Error::other("unexpected request"));
+        }
+        stream.write_all(&[0])?;
+        if stream.read(&mut byte)? != 0 {
+            return Err(std::io::Error::other("missing EOF"));
+        }
+        Ok(())
+    })();
+    while client.try_wait().unwrap().is_none() {
+        if exchange.is_err() || Instant::now() >= deadline {
+            let _ = client.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = client.wait_with_output().unwrap();
+    assert!(exchange.is_ok(), "{exchange:?}, {out:?}");
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n", "{out:?}");
+}
+
+#[test]
+fn interpreted_tcp_client_observes_refusal_and_exchanges_binary_data() {
+    check_tcp_client(None);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7 and a supported native target"]
+fn standalone_tcp_client_observes_refusal_and_exchanges_binary_data() {
+    for profile in ["dev", "release"] {
+        check_tcp_client(Some(profile));
     }
 }
 

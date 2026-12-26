@@ -553,6 +553,48 @@ files, with signal setup before source effects. See
 [native file ownership and I/O](../rfcs/0048-native-file-io.md) for the API and
 error contracts.
 
+## Outbound TCP
+
+`std::net::connect_ipv4(address: &[u8])` starts a nonblocking connection
+and returns `std::fs::OpenResult`. The address contains four decimal IPv4
+octets (0 through 255) separated by dots, a colon, and a decimal port
+(1 through 65535). Leading zeros in multi-digit fields, hostnames, whitespace
+and embedded NULs are invalid. Invalid input returns error 22. As with file
+paths, 4096 bytes or more return the host's filename-too-long error.
+The call reserves the return value and a 48-byte endpoint before opening
+the socket. A failed open releases the endpoint.
+
+`Opened` owns a move-only `File`. Call `std::net::poll_connect(&mut file)`
+to check the connection without waiting. It returns `FileStatus::Ok` on
+success or `FileStatus::Error(11)` while pending. Other errors report
+the host failure. A successful or failed connection attempt keeps its
+final result across repeated polls. Polling a listener, accepted stream,
+or unrelated resource returns error 22. Polling a closed handle returns
+error 9.
+
+Until connected, read, write and readiness operations return the pending
+or failed status. Connected streams use the same transfer and EOF rules
+as [accepted TCP streams](#loopback-tcp). Closing or dropping a pending
+handle cancels the attempt. The plain TCP client performs no name resolution
+or encryption.
+
+### TLS clients on Linux
+
+`std::net::connect_tls_ipv4(address: &[u8])` accepts the same numeric address
+and returns the same result type. It requires OpenSSL 3 on Linux. An
+unavailable TLS adapter returns error 38. Trust store setup can perform
+local file I/O. The TCP connection and TLS handshake are nonblocking.
+
+The client requires TLS 1.2 or later. It verifies the peer's certificate
+chain against the OpenSSL default trust paths and matches the IPv4 address
+against an IP entry in the certificate's subject alternative names.
+`poll_connect` returns error 11 until both TCP and TLS are ready. A failed
+handshake, invalid certificate or address mismatch returns error 71.
+The stream never falls back to plaintext. Before successful authentication
+no application bytes can be sent or received. For a pending transfer retry
+the same bytes. The client has no hostname or server name indication (SNI)
+support.
+
 ## Loopback TCP
 
 `std::net::listen_loopback(port: i32)` binds a nonblocking TCP listener to

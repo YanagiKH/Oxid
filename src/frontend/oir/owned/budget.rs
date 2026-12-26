@@ -140,7 +140,7 @@ pub(super) fn account_builtin_descriptors(
         limits.bounded().metadata,
         "ownership metadata",
     )?;
-    if !origin.experimental().is_empty() {
+    if origin.has_extensions() {
         program.usage.metadata_bytes = cap(
             add(
                 program.usage.metadata_bytes,

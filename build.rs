@@ -54,6 +54,7 @@ fn main() {
         .file("native/experimental_tls.c")
         .file("native/experimental_sqlite.c")
         .file("native/experimental_child.c")
+        .file("native/experimental_connect.c")
         .include("native")
         .warnings(false)
         .compile("oxidffi_c");
