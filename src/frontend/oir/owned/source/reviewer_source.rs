@@ -306,7 +306,7 @@ mod vector_fixture_ledger {
             size_of::<AdmissionGuard<9>>()
         );
         assert_eq!(size_of::<BuiltinSet>(), 9);
-        assert_eq!(size_of::<Inventory>(), 9);
+        assert_eq!(size_of::<Inventory>(), 8);
         let query_members = size_of::<&DeclarationIndex<'static>>() + 2 * size_of::<bool>();
         let query_alignment = align_of::<RangeQuery>();
         assert_eq!(

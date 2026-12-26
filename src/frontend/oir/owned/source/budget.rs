@@ -366,7 +366,7 @@ pub(super) fn preflight(
             super::vector_lower::extra_bytes(),
         )?);
     }
-    if !typed.index().builtin_set().experimental().is_empty() {
+    if typed.index().builtin_set().has_extensions() {
         scratch = scratch.max(add(
             super::builtin_lower::carrier_bytes(),
             super::experimental_lower::extra_bytes(),

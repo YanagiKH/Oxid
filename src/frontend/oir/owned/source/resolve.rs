@@ -24,7 +24,7 @@ use std::collections::HashMap;
 /// imports introduce no enum (for example only `new` and `len`).
 pub(in crate::frontend::oir) fn requires_paid_source(index: &DeclarationIndex<'_>) -> bool {
     index.enum_count() != 0
-        || !index.builtin_set().experimental().is_empty()
+        || index.builtin_set().has_extensions()
         || index.has_range_for()
         || index.has_element_ranges()
 }

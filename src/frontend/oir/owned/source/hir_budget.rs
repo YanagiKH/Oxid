@@ -1396,7 +1396,7 @@ fn preflight_hir(
     let shared_selectors = crate::frontend::builtin_catalog::termination::shared_selector_bytes();
     plan.fixed = add(plan.fixed, shared_selectors, at)?;
     plan.total = admit(plan.total, shared_selectors, MAX_HIR_BYTES, at)?;
-    if !index.builtin_set().experimental().is_empty() {
+    if index.builtin_set().has_extensions() {
         let extra = crate::frontend::builtin_catalog::experimental::compiler_carrier_bytes();
         plan.fixed = add(plan.fixed, extra, at)?;
         plan.total = admit(plan.total, extra, MAX_HIR_BYTES, at)?;
