@@ -179,7 +179,7 @@ def snapshot(app, destination):
     return config, inventory
 
 
-def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=None, export=None, batch=False):
+def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=None, export=None, batch=False, result_view=False):
     shutil.copytree(source, destination)
     config = project_config(destination)
     config['name'] += '-' + suffix
@@ -210,6 +210,9 @@ def variant(source, destination, suffix, body, fuel=None, helpers=None, profile=
     if batch:
         config['batch'] = True
         parts.append('batch = true')
+    if result_view:
+        config['result_view'] = True
+        parts.append('result_view = true')
     (destination / 'pyproject.toml').write_text('\n'.join(parts) + '\n', encoding='utf-8')
     return config
 
@@ -404,7 +407,7 @@ for row in spec['packages']:
     check(function is getattr(native, row['export']) and isinstance(function, types.BuiltinFunctionType), 'Python fallback instead of native function')
     functions[row['module']] = function
 main, peer, exhausted, zero, zerolow, wide, modules, predicate = [functions[row['module']] for row in spec['packages'][:8]]
-batch_rows = spec['packages'][8:]
+batch_rows = spec['packages'][8:11]
 check(len(batch_rows) == 3, 'incomplete batch wheel coverage')
 def method(row):
     name = row['export'] + '_batch'
@@ -451,6 +454,60 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=4) as workers:
     for i, job in enumerate(jobs):
         check(job.result(timeout=30) == [i * 2] * 256, 'batch storage aliased across callers')
         calls += 1
+view_rows = spec['packages'][11:]
+check(len(view_rows) == 3, 'incomplete result-view wheel coverage')
+def check_views():
+    import weakref
+    row, boolean, no_args = view_rows
+    package = importlib.import_module(row['module'])
+    native = weakref.ref(package._native)
+    def view_method(descriptor):
+        extension = importlib.import_module(descriptor['module'])
+        name = descriptor['export'] + '_view'
+        function = getattr(extension, name)
+        check(function is getattr(extension._native, name) and
+              isinstance(function, types.BuiltinFunctionType), 'view must be native')
+        return function
+    view, bool_view, zero_view = map(view_method, view_rows)
+    check(invoke(functions.pop(row['module']), 1250, 3, 2) == 1875, 'view scalar entry')
+    check(invoke(method(row), [(1250, 3, 2)]) == [1875], 'view list entry')
+    check(invoke(method(boolean), [(10, 2)])[0] is True, 'view list bool conversion')
+    check(invoke(bool_view, [(3, 2), (-3, 2)]).tolist() == [1, 0], 'view bool encoding')
+    check(invoke(zero_view, [(), ()]).tolist() == [73, 73], 'view zero arity')
+    rejects(RuntimeError, zero_view, [(), (), ()])
+    rejects(ZeroDivisionError, view, [(1, 2, 1), (9, 4, 0)])
+    rejects(OverflowError, view, [(2**30, 2, 1)])
+    rejects(ValueError, view, [(1, 1, 1)] * 65537)
+    rejects(TypeError, view, [(1, 1, False)])
+    with invoke(view, []) as empty_view:
+        check(empty_view.readonly and empty_view.shape == (0,) and empty_view.tolist() == [], 'empty view')
+    prices = bytearray((ctypes.c_int32 * 6)(1250, 3, 2, 450, 2, 1))
+    grid = memoryview(prices).cast('i', (2, 3))
+    result = invoke(view, grid[::-1])
+    grid[0, 0] = 0
+    check(type(result) is memoryview and result.format == 'i' and result.shape == (2,)
+          and result.strides == (4,) and result.nbytes == 8 and result.readonly
+          and result.tolist() == [900, 1875], 'strided view inputs, shape or lifetime')
+    rejects(TypeError, result.__setitem__, 0, 1)
+    rejects(TypeError, type(result.obj))
+    alias = result[::-1]
+    check(alias.obj is result.obj and memoryview(result.obj).tolist() == result.tolist(), 'view copy')
+    result.release()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        pending = [pool.submit(view, [(i, 3, 1)] * 128) for i in range(24)]
+        for i, task in enumerate(pending):
+            other = task.result(timeout=30)
+            check(other.tolist() == [i * 3] * 128 and other.obj is not alias.obj, 'shared native output')
+            pool.submit(other.release).result(timeout=30)
+    sys.modules.pop(row['module'])
+    sys.modules.pop(row['module'] + '._native')
+    return alias, native
+survivor, old_module = check_views()
+gc.collect()
+check(old_module() is None and survivor.tolist() == [1875, 900], 'slice lost storage or retained native module')
+survivor.release()
+rejects(ValueError, survivor.tolist)
+del survivor
 check(invoke(main, 1250, 3, 2) == 1875, 'pricing result')
 check(invoke(peer, 1250, 3, 2) == 1255, 'independent symbol binding')
 check(invoke(modules, 1250, 3, 2) == 1875, 'declared helper module source closure')
@@ -918,9 +975,13 @@ def main():
         for suffix, body, fuel in (
                 ('batch', (source / config['source']).read_text(), 1000000),
                 ('batchbool', f'pub fn {export}(a:i32,b:i32)->bool{{return a/b>0;}}\n', 1000000),
-                ('batchzero', zero_source, 8)):
+                ('batchzero', zero_source, 8),
+                ('view', (source / config['source']).read_text(), 1000000),
+                ('viewbool', f'pub fn {export}(a:i32,b:i32)->bool{{return a/b>0;}}\n', 1000000),
+                ('viewzero', zero_source, 8)):
             project = output / ('source-' + suffix)
-            packages.append((project, variant(source, project, suffix, body, fuel=fuel, batch=True)))
+            packages.append((project, variant(source, project, suffix, body, fuel=fuel, batch=True,
+                                              result_view=suffix.startswith('view'))))
         wheel_rows, wheels = [], []
         for index, (project, row) in enumerate(packages):
             wheelhouse = output / 'wheels' / str(index)
@@ -941,7 +1002,9 @@ def main():
                         and {item['path']: item['sha256'] for item in wheel['native_sources']} == expected_sources,
                         'multi-file compiler closure does not match both declared source identities and hashes')
             expected_abi = ('bool', 'oxid_library_call_bool_v1') if row['module'] == predicate['module'] else ('i32', 'oxid_library_call_v1')
-            if row.get('batch'):
+            if row.get('result_view'):
+                expected_abi = ('bool' if row['module'].endswith('_viewbool') else 'i32', 'oxid_library_owned_batch_v1')
+            elif row.get('batch'):
                 expected_abi = ('bool' if row['module'].endswith('_batchbool') else 'i32', 'oxid_library_batch_v1')
             require((wheel['native_result'], wheel['native_symbol']) == expected_abi,
                     'wheel selected the wrong native result type or symbol')

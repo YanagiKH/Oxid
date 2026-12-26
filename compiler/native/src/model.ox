@@ -417,9 +417,13 @@ pub fn file_sync_binding() -> i32 { return -32; }
 pub fn file_seek_binding() -> i32 { return -33; }
 pub fn file_open_regular_read_binding() -> i32 { return -51; }
 pub fn file_create_new_binding() -> i32 { return -53; }
+pub fn spawn_binding() -> i32 { return -56; }
+pub fn try_wait_binding() -> i32 { return -57; }
+pub fn terminate_binding() -> i32 { return -58; }
 pub fn is_file_operation(binding: i32) -> bool {
     return (binding >= file_seek_binding() && binding <= file_open_read_binding())
-        || binding == file_open_regular_read_binding() || binding == file_create_new_binding();
+        || binding == file_open_regular_read_binding() || binding == file_create_new_binding()
+        || binding == spawn_binding() || binding == try_wait_binding() || binding == terminate_binding();
 }
 pub fn file_open_operation(binding: i32) -> i32 {
     if binding == file_open_read_binding() { return 0; }
@@ -427,12 +431,15 @@ pub fn file_open_operation(binding: i32) -> i32 {
     if binding == file_append_binding() { return 6; }
     if binding == file_open_regular_read_binding() { return 7; }
     if binding == file_create_new_binding() { return 8; }
+    if binding == spawn_binding() { return 23; }
     return -1;
 }
 pub fn file_transfer_operation(binding: i32) -> i32 {
     if binding == file_read_binding() { return 2; }
     if binding == file_write_binding() { return 3; }
     if binding == file_sync_binding() { return 4; }
+    if binding == try_wait_binding() { return 24; }
+    if binding == terminate_binding() { return 25; }
     return 5;
 }
 pub fn is_file(c: &Compiler, ty: i32) -> bool {

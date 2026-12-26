@@ -27,3 +27,14 @@ from oxid_pricing import line_total_batch
 
 print(line_total_batch([(1250, 3, 2), (450, 2, 1)]))  # [1875, 900]
 ```
+
+For a read-only array of results, keep `batch = true` and add
+[`result_view = true`](../../docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)
+under `[tool.oxid]`. Rebuild with a compiler that supports `--owned-batch`.
+
+```python
+from oxid_pricing import line_total_view
+
+with line_total_view([(1250, 3, 2), (450, 2, 1)]) as totals:
+    print(sum(totals))  # 2775
+```
