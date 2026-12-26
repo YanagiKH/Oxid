@@ -41,6 +41,8 @@ pub(in crate::frontend) struct MemberQuery {
     path: TypePath,
     annotation: Option<TypePath>,
     constructor: Option<Span>,
+    projections: [Span; MAX_PATH_SEGMENTS],
+    first_projection: usize,
     replacement: Span,
     cursor: usize,
 }
@@ -56,6 +58,9 @@ impl MemberQuery {
     }
     pub(in crate::frontend) fn constructor(&self) -> Option<Span> {
         self.constructor
+    }
+    pub(in crate::frontend) fn projections(&self) -> &[Span] {
+        &self.projections[self.first_projection..]
     }
     pub(in crate::frontend) fn replacement(&self) -> Span {
         self.replacement
@@ -399,6 +404,7 @@ pub(in crate::frontend) struct FieldName {
 pub(in crate::frontend) struct Fields<'a> {
     reader: Reader<'a>,
     declaration: bool,
+    last_type: Option<(usize, usize)>,
     done: bool,
 }
 impl Fields<'_> {
@@ -414,7 +420,19 @@ impl Fields<'_> {
             )
         }
     }
+    /// Interpret only the selected declaration's type, in its original file.
+    pub(in crate::frontend) fn record_type(&self) -> Answer<Option<(TypePath, usize)>> {
+        let Some((start, end)) = self.last_type else {
+            return Ok(None);
+        };
+        Ok(self
+            .reader
+            .between(start, end)
+            .record_type(TypeSite::Annotation)?
+            .map(|ty| (ty.path, ty.arity)))
+    }
     pub(in crate::frontend) fn next(&mut self) -> Answer<Option<FieldName>> {
+        self.last_type = None;
         if self.done {
             return Ok(None);
         }
@@ -429,12 +447,12 @@ impl Fields<'_> {
         if name.kind != Kind::Ident || !self.reader.take(Kind::Colon)? {
             return Err(self.malformed());
         }
-        if self
-            .reader
-            .value_end(Kind::Comma, self.declaration)?
-            .is_none()
-        {
+        let start = self.reader.position;
+        let Some(end) = self.reader.value_end(Kind::Comma, self.declaration)? else {
             return Err(self.malformed());
+        };
+        if self.declaration {
+            self.last_type = Some((start, end));
         }
         if !self.reader.take(Kind::Comma)? {
             if !self.reader.take(Kind::RBrace)? {
@@ -546,6 +564,7 @@ impl EditorFile {
         Ok(Some(Fields {
             reader,
             declaration: true,
+            last_type: None,
             done: false,
         }))
     }
@@ -573,6 +592,7 @@ impl EditorFile {
         Ok(Fields {
             reader,
             declaration: false,
+            last_type: None,
             done: false,
         })
     }
@@ -621,13 +641,30 @@ impl EditorFile {
         {
             return Ok(None);
         }
-        let Some(receiver) = all.previous(&mut before)? else {
-            return Ok(None);
+        // Walk back from the cursor to the binding. A call, index expression,
+        // or malformed separator cannot supply a receiver by suffix alone.
+        let mut projections = [replacement; MAX_PATH_SEGMENTS];
+        let mut first_projection = projections.len();
+        let (receiver, receiver_index) = loop {
+            let Some(name) = all.previous(&mut before)? else {
+                return Ok(None);
+            };
+            if name.kind != Kind::Ident {
+                return Ok(None);
+            }
+            let index = before;
+            if !all
+                .previous(&mut before)?
+                .is_some_and(|t| t.kind == Kind::Dot)
+            {
+                break (name, index);
+            }
+            let Some(slot) = first_projection.checked_sub(1) else {
+                return Ok(None);
+            };
+            first_projection = slot;
+            projections[slot] = name.span;
         };
-        if receiver.kind != Kind::Ident {
-            return Ok(None);
-        }
-        let receiver_index = before;
         let mut opening = None;
         for region in &self.regions {
             work.debit(1, region.span, "editor member body")?;
@@ -820,6 +857,8 @@ impl EditorFile {
             path: path.path,
             annotation: annotation.map(|ty| ty.path),
             constructor,
+            projections,
+            first_projection,
             replacement,
             cursor,
         }))

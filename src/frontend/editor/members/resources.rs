@@ -15,7 +15,7 @@ use crate::frontend::{
             members::{Fields, PathNames, Reader, RecordType, TypePath, TypeSite},
             EditorFile,
         },
-        MAX_BLOCK_NESTING,
+        MAX_BLOCK_NESTING, MAX_PATH_SEGMENTS,
     },
 };
 use std::{
@@ -269,6 +269,35 @@ struct PositionRoles<'a> {
     caller: Positions,
 }
 
+#[repr(C)]
+#[allow(dead_code)]
+struct ProjectionRoles<'a> {
+    projections: [Span; MAX_PATH_SEGMENTS],
+    first: usize,
+    position: usize,
+    slot: Option<usize>,
+    name: Token,
+    separator: Option<Token>,
+    receiver: (Token, usize),
+    remaining: Iter<'a, Span>,
+    next: Option<&'a Span>,
+    arity: usize,
+    start: usize,
+    end: Option<usize>,
+    declared_type: Answer<Option<RecordType>>,
+    field_type: Answer<Option<(TypePath, usize)>>,
+    selected: Option<(TypePath, usize)>,
+    child_path: TypePath,
+    child_arity: usize,
+    resolved: Answer<Option<Record<'a, 'a>>>,
+    target: Option<Record<'a, 'a>>,
+    child: Record<'a, 'a>,
+    permission: Answer<bool>,
+    parent: Option<Identity>,
+    current: Identity,
+    result: (Vec<FieldName>, bool, Identity),
+}
+
 pub(super) fn fixed_bytes() -> usize {
     size_of::<CursorRoles<'_>>()
         + size_of::<DelimiterRoles<'_>>()
@@ -276,6 +305,7 @@ pub(super) fn fixed_bytes() -> usize {
         + size_of::<SortRoles<'_>>()
         + size_of::<IdentityRoles<'_>>()
         + size_of::<PositionRoles<'_>>()
+        + size_of::<ProjectionRoles<'_>>()
         + size_of::<CompletionRoles<'_>>()
         + crate::frontend::declaration_index::editor_completion::members::lookup_control_bytes()
 }
@@ -380,7 +410,16 @@ pub(super) mod tests {
             characters: std::str::CharIndices<'_>, next: Option<(usize, char)>, offset: usize, scalar: char,
             line: usize, column: usize, start: Option<(usize, usize)>, end: (usize, usize),
             selected_start: (usize, usize), returned: Answer<Positions>, caller: Positions);
+        let projections = layout!(ProjectionRoles<'_>;
+            projections: [Span; MAX_PATH_SEGMENTS], first: usize, position: usize, slot: Option<usize>,
+            name: Token, separator: Option<Token>, receiver: (Token, usize), remaining: Iter<'_, Span>,
+            next: Option<&Span>, arity: usize, start: usize, end: Option<usize>,
+            declared_type: Answer<Option<RecordType>>, field_type: Answer<Option<(TypePath, usize)>>,
+            selected: Option<(TypePath, usize)>, child_path: TypePath, child_arity: usize,
+            resolved: Answer<Option<Record<'_, '_>>>, target: Option<Record<'_, '_>>, child: Record<'_, '_>,
+            permission: Answer<bool>, parent: Option<Identity>, current: Identity, result: (Vec<FieldName>, bool, Identity));
         cursor
+            + projections
             + delimiters
             + lookup
             + sort
