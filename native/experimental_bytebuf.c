@@ -53,7 +53,21 @@ static int fail(oxid_byte_heap *heap, enum boundary boundary) {
 #endif
     return 0;
 }
+#ifdef OXID_INDEXED_HEAP
+/* A private, fixed-size hint for the generated program's single registry.
+ * A collision falls back to the list. Descriptors supply no pointer, and a
+ * hit still goes through the complete vector layout and length checks. */
+enum { OXID_VECTOR_SLOTS = 64 };
+static struct {
+    oxid_allocation *vectors[OXID_VECTOR_SLOTS];
+    uintptr_t first, last;
+} execution_index;
+#endif
+
 void oxid_heap_init(oxid_byte_heap *heap) {
+#ifdef OXID_INDEXED_HEAP
+    if (heap == OXID_INDEXED_HEAP) memset(&execution_index, 0, sizeof execution_index);
+#endif
     memset(heap, 0, sizeof *heap);
     heap->next_identity = 1;
     heap->limit = OXID_BYTEBUF_LIMIT;
@@ -88,7 +102,36 @@ static void close_database(oxid_allocation *node);
 static void close_endpoint(oxid_allocation *node);
 #endif
 #endif
+/* Every kind of node is linked before initialization can fail. The address
+ * interval includes complete allocations, including headers and padding.
+ * Removing a node may leave a wider interval, never a narrower one. */
+static void oxid_link_allocation(oxid_byte_heap *heap, oxid_allocation *node, uint64_t charge) {
+#ifdef OXID_INDEXED_HEAP
+    if (heap == OXID_INDEXED_HEAP) {
+        uintptr_t first = (uintptr_t)node;
+        uintptr_t last = first + (uintptr_t)(charge - 1);
+        if (!heap->head || first < execution_index.first) execution_index.first = first;
+        if (!heap->head || last > execution_index.last) execution_index.last = last;
+        if (node->capacity == OXID_VECTOR_NODE)
+            execution_index.vectors[node->identity % OXID_VECTOR_SLOTS] = node;
+    }
+#endif
+    if (heap->head) heap->head->previous = node;
+    heap->head = node;
+    heap->ledger.live_bytes += charge;
+    ++heap->ledger.live_allocations;
+    ++heap->ledger.allocations;
+    if (heap->ledger.live_bytes > heap->ledger.peak_bytes)
+        heap->ledger.peak_bytes = heap->ledger.live_bytes;
+}
+
 static void unlink_node(oxid_byte_heap *heap, oxid_allocation *node) {
+#ifdef OXID_INDEXED_HEAP
+    if (heap == OXID_INDEXED_HEAP) {
+        size_t slot = node->identity % OXID_VECTOR_SLOTS;
+        if (execution_index.vectors[slot] == node) execution_index.vectors[slot] = NULL;
+    }
+#endif
     if (node->previous) node->previous->next = node->next;
     else heap->head = node->next;
     if (node->next) node->next->previous = node->previous;
@@ -185,13 +228,7 @@ static int32_t change(oxid_byte_heap *heap, oxid_bytebuf *value, int32_t require
         if (!target) return OXID_ALLOCATION_FAILED;
         /* No fallible operation can occur between malloc and registry linking. */
         *target = (oxid_allocation){heap->head, NULL, heap->next_identity++, (uint32_t)capacity, 0};
-        if (heap->head) heap->head->previous = target;
-        heap->head = target;
-        heap->ledger.live_bytes += charge;
-        ++heap->ledger.live_allocations;
-        ++heap->ledger.allocations;
-        if (heap->ledger.live_bytes > heap->ledger.peak_bytes)
-            heap->ledger.peak_bytes = heap->ledger.live_bytes;
+        oxid_link_allocation(heap, target, charge);
         if (fail(heap, INITIALIZE)) { unlink_node(heap, target); return OXID_ALLOCATION_FAILED; }
     }
     if (fail(heap, COMMIT)) {

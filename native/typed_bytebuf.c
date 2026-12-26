@@ -1,10 +1,12 @@
 /* Private generated-program adapter. One process entry owns one execution.
  * Included only when a sealed native module declares resource operations. */
 #define OXID_FILE_RUNTIME
+#include "experimental_bytebuf.h"
+static oxid_byte_heap execution_heap;
+#define OXID_INDEXED_HEAP (&execution_heap)
 #include "experimental_bytebuf.c"
 #include "experimental_vector.h"
 
-static oxid_byte_heap execution_heap;
 #include "experimental_files.c"
 #ifdef OXID_OWNED_VECTOR_RUNTIME
 #include "experimental_owned_vector.c"

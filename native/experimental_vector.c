@@ -177,7 +177,14 @@ static int32_t locate_vector(oxid_byte_heap *heap, const oxid_vector *value,
         return !value->length && !value->capacity ? 0 : OXID_BUFFER_DESCRIPTOR;
     if (value->length < 0 || value->capacity <= 0 || value->length > value->capacity)
         return OXID_BUFFER_DESCRIPTOR;
-    for (oxid_allocation *node = heap->head; node; node = node->next) {
+    oxid_allocation *candidate = heap->head;
+#ifdef OXID_INDEXED_HEAP
+    if (heap == OXID_INDEXED_HEAP) {
+        oxid_allocation *cached = execution_index.vectors[value->identity % OXID_VECTOR_SLOTS];
+        if (cached && cached->identity == value->identity) candidate = cached;
+    }
+#endif
+    for (oxid_allocation *node = candidate; node; node = node->next) {
         if (node->identity == value->identity) {
             if (node->capacity != OXID_VECTOR_NODE || (uintptr_t)node % 16u)
                 return OXID_BUFFER_DESCRIPTOR;
@@ -283,13 +290,7 @@ static int32_t change_vector(oxid_byte_heap *heap, oxid_vector *value, uint32_t 
             (uint32_t)capacity, element, charge
         };
         target = &header->prefix;
-        if (heap->head) heap->head->previous = target;
-        heap->head = target;
-        heap->ledger.live_bytes += charge;
-        ++heap->ledger.live_allocations;
-        ++heap->ledger.allocations;
-        if (heap->ledger.live_bytes > heap->ledger.peak_bytes)
-            heap->ledger.peak_bytes = heap->ledger.live_bytes;
+        oxid_link_allocation(heap, target, charge);
         if (fail(heap, INITIALIZE)) { unlink_node(heap, target); return OXID_ALLOCATION_FAILED; }
     }
     if (fail(heap, COMMIT)) {

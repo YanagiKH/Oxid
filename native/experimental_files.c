@@ -357,14 +357,8 @@ static int32_t reserve_file_node(oxid_byte_heap *heap, uint32_t kind,
     oxid_allocation *node = malloc((size_t)charge);
     if (!node) { result->tag = 3; return 0; }
     *node = (oxid_allocation){ heap->head, NULL, heap->next_identity, kind, UINT32_MAX };
-    if (heap->head) heap->head->previous = node;
-    heap->head = node;
     ++heap->next_identity;
-    heap->ledger.live_bytes += charge;
-    ++heap->ledger.live_allocations;
-    ++heap->ledger.allocations;
-    if (heap->ledger.live_bytes > heap->ledger.peak_bytes)
-        heap->ledger.peak_bytes = heap->ledger.live_bytes;
+    oxid_link_allocation(heap, node, charge);
     /* Every injected failure precedes open, including its O_TRUNC side effect. */
     if (fail(heap, INITIALIZE) || fail(heap, COMMIT)) {
         unlink_node(heap, node); result->tag = 3; return 0;

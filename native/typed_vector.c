@@ -10,12 +10,26 @@ typedef struct {
 } oxid_vector_delivery;
 _Static_assert(sizeof(oxid_vector_delivery) == 48, "vector delivery control");
 
+#ifdef OXID_INDEXED_HEAP
+static int vector_outside_allocations(const void *address, size_t bytes) {
+    uintptr_t start = (uintptr_t)address;
+    return !bytes || start > execution_index.last ||
+        (start < execution_index.first && execution_index.first - start >= bytes);
+}
+#endif
+
 /* Check both view outputs against every allocation in one traversal. The
  * second extent is empty for operations that publish only one result. */
 static int vector_outputs_overlap_heap(const void *first, size_t first_size,
     const void *second, size_t second_size) {
     if (vector_overlaps(first, first_size, &execution_heap, sizeof execution_heap)
         || vector_overlaps(second, second_size, &execution_heap, sizeof execution_heap)) return 1;
+#ifdef OXID_INDEXED_HEAP
+    if (vector_overlaps(first, first_size, &execution_index, sizeof execution_index)
+        || vector_overlaps(second, second_size, &execution_index, sizeof execution_index)) return 1;
+    if (vector_outside_allocations(first, first_size)
+        && vector_outside_allocations(second, second_size)) return 0;
+#endif
     for (oxid_allocation *node = execution_heap.head; node; node = node->next) {
         uint64_t charge = node->capacity == OXID_VECTOR_NODE ? oxid_vector_node_charge(node)
 #ifdef OXID_OWNED_VECTOR_RUNTIME

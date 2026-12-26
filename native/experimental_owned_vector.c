@@ -243,11 +243,7 @@ int32_t oxid_owned_vector_reserve(oxid_byte_heap *heap, oxid_owned_vector *value
         {heap->head, NULL, heap->next_identity++, OXID_OWNED_VECTOR_NODE, 0},
         (uint32_t)capacity, record, schema->stride, bytes, offset
     };
-    if (heap->head) heap->head->previous = &target->prefix;
-    heap->head = &target->prefix;
-    heap->ledger.live_bytes += bytes;
-    ++heap->ledger.live_allocations; ++heap->ledger.allocations;
-    if (heap->ledger.live_bytes > heap->ledger.peak_bytes) heap->ledger.peak_bytes = heap->ledger.live_bytes;
+    oxid_link_allocation(heap, &target->prefix, bytes);
     if (fail(heap, INITIALIZE)) { unlink_node(heap, &target->prefix); return OXID_ALLOCATION_FAILED; }
     memset(owned_vector_data(&target->prefix), 0, bytes - 64u);
     if (fail(heap, COMMIT)) { unlink_node(heap, &target->prefix); return OXID_ALLOCATION_FAILED; }
