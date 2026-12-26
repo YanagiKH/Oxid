@@ -39,11 +39,8 @@ pub fn parameter_elements(model: &Model) -> i32 {
     return almost + fourth;
 }
 
-fn copy_parameter(source: &Tensor, target: &mut Tensor, start: i32) -> () {
-    for index in 0..source.rows * source.columns {
-        let value = source.data[index];
-        target.data[start + index] = value;
-    }
+fn copy_parameter(source: &[f64], target: &mut [f64], start: i32) -> () {
+    for index in 0..source.len() { target[start + index] = source[index]; }
     return;
 }
 
@@ -57,21 +54,18 @@ pub fn parameters(model: &Model) -> TensorResult<Tensor>{
             let first = model.weights1.rows * model.weights1.columns;
             let second = model.bias1.rows * model.bias1.columns;
             let third = model.weights2.rows * model.weights2.columns;
-            copy_parameter(&*model.weights1, &mut output, 0);
-            copy_parameter(&*model.bias1, &mut output, first);
-            copy_parameter(&*model.weights2, &mut output, first + second);
-            copy_parameter(&*model.bias2, &mut output, first + second + third);
+            copy_parameter(&*model.weights1.data, &mut output.data, 0);
+            copy_parameter(&*model.bias1.data, &mut output.data, first);
+            copy_parameter(&*model.weights2.data, &mut output.data, first + second);
+            copy_parameter(&*model.bias2.data, &mut output.data, first + second + third);
             return TensorResult::Ok(output);
         },
         TensorResult::Err(error) => { return TensorResult::<Tensor>:: Err(error); }
     }
 }
 
-fn restore_parameter(source: &Tensor, target: &mut Tensor, start: i32) -> () {
-    for index in 0..target.rows * target.columns {
-        let value = source.data[start + index];
-        target.data[index] = value;
-    }
+fn restore_parameter(source: &[f64], target: &mut [f64], start: i32) -> () {
+    for index in 0..target.len() { target[index] = source[start + index]; }
     return;
 }
 
@@ -79,10 +73,10 @@ fn commit_parameters(model: &mut Model, source: &Tensor) -> () {
     let first = model.weights1.rows * model.weights1.columns;
     let second = model.bias1.rows * model.bias1.columns;
     let third = model.weights2.rows * model.weights2.columns;
-    restore_parameter(&*source, &mut *model.weights1, 0);
-    restore_parameter(&*source, &mut *model.bias1, first);
-    restore_parameter(&*source, &mut *model.weights2, first + second);
-    restore_parameter(&*source, &mut *model.bias2, first + second + third);
+    restore_parameter(&*source.data, &mut *model.weights1.data, 0);
+    restore_parameter(&*source.data, &mut *model.bias1.data, first);
+    restore_parameter(&*source.data, &mut *model.weights2.data, first + second);
+    restore_parameter(&*source.data, &mut *model.bias2.data, first + second + third);
     return;
 }
 
@@ -301,11 +295,65 @@ pub fn loss(model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<f6
     }
 }
 
+// With one output each unit has exactly one upstream contribution. Accumulate
+// it directly, keeping the same reduction order as the general matrix path.
+fn regression_mse(inputs: &[f64], targets: &[f64], first: &[f64], offsets: &[f64],
+                  second: &[f64], bias: &[f64], storage: &mut [f64],
+                  rows: i32, features: i32, hidden: i32, training: bool) -> f64 {
+    let first_bias = features * hidden;
+    let second_weights = first_bias + hidden;
+    let second_bias = second_weights + hidden;
+    let activations = second_bias + 1;
+    let scale = 2.0 / rows.to_f64();
+    let intercept = bias[0];
+    let mut squared = 0.0;
+    for row in 0..rows {
+        let x = row * features;
+        let mut total = 0.0;
+        for unit in 0..hidden {
+            let mut projection = 0.0;
+            for column in 0..features {
+                projection = projection + inputs[x + column] * first[column * hidden + unit];
+            }
+            let mut value = projection + offsets[unit];
+            if value < 0.0 { value = 0.0; }
+            if training { storage[activations + unit] = value; }
+            total = total + value * second[unit];
+        }
+        let residual = total + intercept - targets[row];
+        squared = squared + residual * residual;
+        if !training { continue; }
+        let delta = scale * residual;
+        let previous_bias = storage[second_bias];
+        storage[second_bias] = previous_bias + delta;
+        for unit in 0..hidden {
+            let value = storage[activations + unit];
+            let previous = storage[second_weights + unit];
+            storage[second_weights + unit] = previous + value * delta;
+            let mut derivative = 0.0;
+            if value > 0.0 { derivative = 1.0; }
+            let upstream = (0.0 + delta * second[unit]) * derivative;
+            let previous_unit = storage[first_bias + unit];
+            storage[first_bias + unit] = previous_unit + upstream;
+            for column in 0..features {
+                let slot = column * hidden + unit;
+                let old = storage[slot];
+                storage[slot] = old + inputs[x + column] * upstream;
+            }
+        }
+    }
+    return squared / rows.to_f64();
+}
+
 // Accumulate a row at a time in the same order as the two linear layers
 // and the MSE node. Only the current row's activations and adjoints are live.
 fn batch_mse(inputs: &[f64], targets: &[f64], first: &[f64], offsets: &[f64],
                    second: &[f64], bias: &[f64], storage: &mut [f64],
                    rows: i32, features: i32, hidden: i32, outputs: i32, training: bool) -> f64 {
+    if outputs == 1 {
+        return regression_mse(&*inputs, &*targets, &*first, &*offsets, &*second, &*bias,
+            &mut *storage, rows, features, hidden, training);
+    }
     let first_bias = features * hidden;
     let second_weights = first_bias + hidden;
     let second_bias = second_weights + hidden * outputs;
@@ -395,7 +443,9 @@ pub fn streaming_loss(model: &Model, input: &Tensor, expected: &Tensor) -> Tenso
         TensorResult::Ok(count) => {},
     }
     let hidden = model.weights1.columns;
-    let allocated = crate::filled(1, hidden, 0.0);
+    let mut scratch = hidden;
+    if expected.columns == 1 { scratch = 0; }
+    let allocated = crate::filled(1, scratch, 0.0);
     match allocated {
         TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
         TensorResult::Ok(buffer) => {
@@ -421,8 +471,10 @@ pub fn train_streaming_step(model: &mut Model, input: &Tensor, expected: &Tensor
     }
     let hidden = model.weights1.columns;
     let outputs = model.weights2.columns;
-    if hidden > (268435455 - total_parameters) / 2 { return TensorResult::<f64>::Err(Error::SizeOverflow); }
-    let allocated = crate::filled(1, total_parameters + 2 * hidden, 0.0);
+    let mut buffers = 2;
+    if outputs == 1 { buffers = 1; }
+    if hidden > (268435455 - total_parameters) / buffers { return TensorResult::<f64>::Err(Error::SizeOverflow); }
+    let allocated = crate::filled(1, total_parameters + buffers * hidden, 0.0);
     match allocated {
         TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
         TensorResult::Ok(buffer) => {
