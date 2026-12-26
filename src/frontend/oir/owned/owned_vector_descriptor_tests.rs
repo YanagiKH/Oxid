@@ -599,7 +599,7 @@ fn owned_vector_raw_empty_extension_preserves_the_old_core_and_representations()
     assert!(verify_owned(wrapper.program, &sources).is_ok());
     #[cfg(target_pointer_width = "64")]
     {
-        // The catalog is ten bytes, padded to sixteen beside
+        // The unchanged catalog is nine bytes, padded to sixteen beside
         // the four 24-byte Vec headers: 16 + 4 * 24 = 112.
         assert_eq!(size_of::<RawOwnedProgram>(), 112);
         assert_eq!(size_of::<OwnedInstruction>(), 128);
