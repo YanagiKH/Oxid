@@ -808,3 +808,126 @@ fn standalone_loopback_handles_two_clients_and_eof() {
         check_loopback(Some(profile));
     }
 }
+
+#[cfg(target_os = "linux")]
+const BACKGROUND_SQLITE: &str = r#"
+use std::fs::File;
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::io::ReadSomeStatus;
+use std::sqlite::open;
+use std::sqlite::start_query_i32;
+use std::sqlite::start_execute;
+use std::sqlite::query_i32;
+use std::sqlite::cancel;
+use std::sqlite::poll;
+use std::time::sleep_millis;
+
+fn collect_result(db: &mut File) -> i32 {
+    for attempt in 0..5000 {
+        let result = poll(&mut *db);
+        match result {
+            ReadSomeStatus::Data(value) => { return value; },
+            ReadSomeStatus::Eof => { return 0; },
+            ReadSomeStatus::Error(code) => {
+                if code != -1 { return 0 - code; }
+                sleep_millis(1);
+            },
+        }
+    }
+    return -100;
+}
+
+fn run(initial: File) -> i32 {
+    let mut connection = initial;
+    let mut query = b"SELECT 42";
+    let pending = start_query_i32(&mut connection, &query);
+    match pending {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 1; },
+    }
+    query[7] = 57u8;
+    let mut db = connection;
+    let duplicate = query_i32(&mut db, &query);
+    match duplicate {
+        ReadSomeStatus::Data(value) => { return 2; },
+        ReadSomeStatus::Eof => { return 3; },
+        ReadSomeStatus::Error(code) => { if code != 21 { return 4; } },
+    }
+    if collect_result(&mut db) != 42 || collect_result(&mut db) != -21 { return 5; }
+    let create = b"CREATE TABLE t AS SELECT 37 AS value";
+    let started = start_execute(&mut db, &create);
+    match started {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 6; },
+    }
+    if collect_result(&mut db) != 0 { return 7; }
+    let work = b"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n";
+    let running = start_query_i32(&mut db, &work);
+    match running {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 8; },
+    }
+    let stop = cancel(&mut db);
+    match stop {
+        FileStatus::Ok => {},
+        FileStatus::Error(code) => { return 9; },
+    }
+    if collect_result(&mut db) != -9 { return 10; }
+    let read = b"SELECT value + 5 FROM t";
+    let last = start_query_i32(&mut db, &read);
+    match last {
+        FileStatus::Ok => { return collect_result(&mut db); },
+        FileStatus::Error(code) => { return 11; },
+    }
+}
+
+fn main() -> i32 {
+    let path = b":memory:";
+    let opened = open(&path);
+    match opened {
+        OpenResult::Opened(db) => { return run(db); },
+        OpenResult::Error(code) => { return 12; },
+        OpenResult::MemoryLimit => { return 13; },
+        OpenResult::AllocationFailed => { return 14; },
+    }
+}
+"#;
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires SQLite 3.31+ headers, libsqlite3.so.0 and LLVM 19.1.7"]
+fn background_sqlite_preserves_inputs_and_allows_reuse_after_cancellation() {
+    let check = |result: Output| {
+        assert!(
+            result.status.success() && result.stderr.is_empty(),
+            "{result:?}"
+        );
+        assert_eq!(result.stdout, b"42\n", "{result:?}");
+    };
+    let project = Directory::project(BACKGROUND_SQLITE);
+    check(project.compiler(&["run"]).output().unwrap());
+    for profile in ["dev", "release"] {
+        let project = Directory::project(BACKGROUND_SQLITE);
+        let built = project
+            .compiler(&["build", "--profile", profile])
+            .env(
+                "OXID_LLVM_BIN",
+                std::env::var_os("OXID_TEST_LLVM_BIN").unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let deployment = Directory::new();
+        let executable = deployment.0.join("app");
+        fs::copy(project.0.join(".oxid/bin/append"), &executable).unwrap();
+        drop(project);
+        check(
+            Command::new(executable)
+                .env_clear()
+                .current_dir(&deployment.0)
+                .output()
+                .unwrap(),
+        );
+    }
+}

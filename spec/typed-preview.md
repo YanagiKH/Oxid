@@ -625,7 +625,7 @@ Closing or dropping a connection rolls back any uncommitted transaction.
   statement with one column. It returns `std::io::ReadSomeStatus::Data(n)`
   for one signed 32-bit integer or `Eof` for no rows.
 
-Each call compiles, runs and finalizes one statement synchronously. Use
+These two calls compile, run and finalize one statement synchronously. Use
 trusted SQL only. Statements cannot contain a NUL, a second statement
 or unbound parameters. The maximum length is 65536 bytes. The progress
 handler requests cancellation after 2000 callbacks at intervals of about
@@ -635,6 +635,35 @@ SQLite failures report primary result codes. Busy or locked returns 5 or 6.
 A second row returns 18, a column or type mismatch returns 20 and an
 out-of-range integer returns 25. Calls on a closed handle return error 9.
 Calling a database operation on a different kind of file returns 22.
+
+### Background statements
+
+On Linux with a thread-safe build of SQLite, each connection can run one
+statement at a time on a dedicated worker. The first submission starts the
+worker. Reusing that connection reuses the worker. A process can have up to
+eight such connections. Each worker uses a system thread and a private
+65536-byte SQL buffer outside the language heap. A connection opened for
+synchronous use needs no worker.
+
+- `std::sqlite::start_execute(database: &mut File, sql: &[u8])` and
+  `std::sqlite::start_query_i32(database: &mut File, sql: &[u8])` return
+  `FileStatus`. Success means the worker owns a copy of the statement.
+  The same SQL limits and result rules apply as for the synchronous calls.
+  Error -2 means all eight workers are in use.
+- `std::sqlite::poll(database: &mut File)` returns `ReadSomeStatus`.
+  `Error(-1)` means the result is pending. `Data(n)` returns the signed
+  integer, including negative values. `Eof` means a successful execution
+  without a row. Any other error reports a failed statement. A terminal
+  result is consumed once. A new statement or a synchronous call before
+  collection returns error 21. Polling an idle connection also returns 21.
+- `std::sqlite::cancel(database: &mut File)` returns `FileStatus`. An idle
+  connection returns error 21. Otherwise cancellation is requested and the
+  result must still be collected. An interrupted statement reports error 9.
+  A statement that finished first retains its result. Cancellation cannot
+  undo a completed commit. SQLite may roll back a transaction on interruption.
+- Closing or dropping the handle requests cancellation, waits for the worker
+  to stop, releases its slot and closes the database. An outstanding result
+  is discarded. A blocked operating system call can delay shutdown.
 
 ## Scalar native libraries
 

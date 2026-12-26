@@ -486,7 +486,7 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
  * 5=close, 6=open_append, 7=open_regular_read, 8=create_new, 9=try_open_locked,
  * 10=open_async, 11=try_read_some, 12=wait_readable (scalar milliseconds),
  * 13=listen_loopback, 14=try_accept, 15=enable_tls,
- * 16=sqlite open, 17=execute, 18=query_i32. */
+ * 16=sqlite open, 17=execute, 18=query_i32, 19/20=submit, 21=poll, 22=cancel. */
 int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     int32_t length, uint64_t *fuel, void *result, uint64_t return_cost) {
     if (!fuel || !result) return OXID_BUFFER_DESCRIPTOR;
@@ -503,9 +503,10 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
         && operation != 15
 #endif
 #ifdef OXID_SQLITE_RUNTIME
-        && (operation < 16 || operation > 18)
+        && (operation < 16 || operation > 22)
 #endif
     )) return OXID_BUFFER_DESCRIPTOR;
+    if (operation >= 21 && (bytes || length)) return OXID_BUFFER_DESCRIPTOR;
     int32_t milliseconds = 0;
     if (operation == 12) {
         if (bytes) return OXID_BUFFER_DESCRIPTOR;
@@ -543,12 +544,12 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
             (void)close_file(&execution_heap, file, &error);
             if (error) { status->tag = 1; status->value = error; }
         } else if (!node) {
-            status->tag = (reading || operation == 18) ? 2 : 1; status->value = 9;
+            status->tag = (reading || operation == 18 || operation == 21) ? 2 : 1; status->value = 9;
 #ifdef OXID_SQLITE_RUNTIME
-        } else if (operation == 17 || operation == 18) {
-            int32_t query = operation == 18;
+        } else if (operation >= 17 && operation <= 22) {
+            int32_t query = operation == 18 || operation == 21;
             int32_t rc = node->capacity == OXID_DB_NODE
-                ? oxid_db_run(*database_handle(node), bytes, length, query, &status->value) : 22;
+                ? oxid_db_run(*database_handle(node), bytes, length, operation - 17, &status->value) : 22;
             if (query && rc == 101) status->tag = 1;
             else if (rc != (query ? 100 : 0)) {
                 status->tag = query ? 2 : 1;
