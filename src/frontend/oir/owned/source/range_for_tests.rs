@@ -6,6 +6,7 @@ use crate::frontend::{
 };
 
 const SUM: &str = "fn main()->i32{let mut sum=0;for index in 0..7{sum=sum+index;}return sum;}";
+const ELEMENTS: &str = "struct Row{items:[i32;3]}fn main()->i32{let row=Row{items:[5,7,9]};let mut sum=0;for value in row.items{sum=sum+value;}return sum;}";
 const RESOURCES: &str = "use alloc::bytes::new;use alloc::bytes::try_push;use alloc::bytes::len;fn main()->i32{let mut count=0;for index in 0..4{let mut bytes=new();try_push(&mut bytes,index.to_u8_checked());if index==1{continue;}if index==3{break;}count=count+len(&bytes);}return count+40;}";
 
 #[test]
@@ -53,7 +54,14 @@ fn trusted_range_lowering_keeps_its_step_independent_of_other_valid_raw_code() {
 
 #[test]
 fn pure_range_loops_reclaim_every_failed_paid_typing_reservation() {
-    with_typed(SUM, |typed, _| {
+    check_typing_reservations(SUM);
+}
+#[test]
+fn projected_collection_loops_reclaim_every_failed_paid_typing_reservation() {
+    check_typing_reservations(ELEMENTS);
+}
+fn check_typing_reservations(source: &str) {
+    with_typed(source, |typed, _| {
         let index = typed.index();
         let mut baseline = Allocator::default();
         drop(resolve::type_enum_source(index, &WorkMeter::default(), &mut baseline).unwrap());
@@ -82,7 +90,14 @@ fn pure_range_loops_reclaim_every_failed_paid_typing_reservation() {
 
 #[test]
 fn range_lowering_reclaims_every_failed_raw_reservation() {
-    with_typed(SUM, |typed, sources| {
+    check_lowering_reservations(SUM);
+}
+#[test]
+fn projected_collection_lowering_reclaims_every_failed_raw_reservation() {
+    check_lowering_reservations(ELEMENTS);
+}
+fn check_lowering_reservations(source: &str) {
+    with_typed(source, |typed, sources| {
         let mut completed = false;
         for failure in 0..400 {
             let (result, (_, live, _)) = super::reviewer_source::integration_measured(|| {
@@ -110,7 +125,18 @@ fn range_lowering_reclaims_every_failed_raw_reservation() {
 
 #[test]
 fn range_transfers_release_resources_at_every_fuel_boundary() {
-    let checked = super::resource_fixtures::checked_enum_project(RESOURCES);
+    check_transfer_cleanup(RESOURCES);
+}
+#[test]
+fn collection_transfers_release_resources_at_every_fuel_boundary() {
+    let source = RESOURCES.replace(
+        "for index in 0..4",
+        "let values=[0,1,2,3];for index in values",
+    );
+    check_transfer_cleanup(&source);
+}
+fn check_transfer_cleanup(source: &str) {
+    let checked = super::resource_fixtures::checked_enum_project(source);
     for policy in [ExecutionPolicy::Bounded, ExecutionPolicy::Hosted] {
         let mut completed = false;
         for fuel in 0..1800 {

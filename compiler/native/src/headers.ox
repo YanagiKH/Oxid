@@ -45,6 +45,9 @@ use crate::model::file_open_read_binding;
 use crate::model::file_open_regular_read_binding;
 use crate::model::file_read_binding;
 use crate::model::file_close_binding;
+use crate::model::spawn_binding;
+use crate::model::try_wait_binding;
+use crate::model::terminate_binding;
 use crate::model::file_create_binding;
 use crate::model::file_create_new_binding;
 use crate::model::file_append_binding;
@@ -471,6 +474,12 @@ fn process_import(c: &mut Compiler, item: Token) -> i32 {
     let requested = b"termination_requested";
     let wait = b"wait_for_termination";
     let stdin = b"wait_for_stdin";
+    let spawn_name = b"spawn";
+    let try_wait_name = b"try_wait";
+    let terminate_name = b"terminate";
+    if word(&*c.source, item.start, item.end, &spawn_name) { return spawn_binding(); }
+    if word(&*c.source, item.start, item.end, &try_wait_name) { return try_wait_binding(); }
+    if word(&*c.source, item.start, item.end, &terminate_name) { return terminate_binding(); }
     if word(&*c.source, item.start, item.end, &enable) { return enable_termination_binding(); }
     if word(&*c.source, item.start, item.end, &requested) { return termination_requested_binding(); }
     if word(&*c.source, item.start, item.end, &wait) { return wait_for_termination_binding(); }
@@ -617,7 +626,7 @@ fn register_file_types(c: &mut Compiler) -> () {
         let binding = row.path_start;
         open = open || file_open_operation(binding) >= 0 || binding == file_open_result_binding();
         status = status || binding == file_close_binding() || binding == file_status_binding()
-            || binding == file_sync_binding() || binding == file_seek_binding();
+            || binding == file_sync_binding() || binding == file_seek_binding() || binding == terminate_binding();
         file = file || binding == file_owner_binding() || is_file_operation(binding);
     }
     if file || open { c.file_owner = register_resource(&mut *c, file_owner_binding(), 0); }
@@ -655,7 +664,7 @@ fn register_standard_types(c: &mut Compiler) -> () {
         let row = c.imports[index];
         let binding = row.path_start;
         read = read || binding == read_some_binding() || binding == read_status_binding()
-            || binding == file_read_binding() || binding == environment_binding();
+            || binding == file_read_binding() || binding == try_wait_binding() || binding == environment_binding();
         write = write || binding == write_some_binding() || binding == write_stderr_binding()
             || binding == write_status_binding() || binding == file_write_binding();
         arguments = arguments || binding == argument_bytes_binding() || binding == argument_status_binding();

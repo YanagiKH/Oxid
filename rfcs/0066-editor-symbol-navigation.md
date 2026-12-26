@@ -33,6 +33,19 @@ per admitted entry and returns at most 32 distinct locations; a larger result
 set reports the limit rather than publishing an incomplete result.
 Aggregate source visits use the same 1024-file and 8 MiB limits as diagnostics.
 
+## Find references
+
+Use `textDocument/references` on the name of a function, enum variant or local
+binding, or on a field of a record. Selecting a variant in a declaration, constructor or `match` arm
+finds uses of that variant across the project. Generic instantiations share
+the original declaration. Equal names in other enums stay separate. Set
+`context.includeDeclaration` to include the declaration in the results.
+
+Field searches use the checked receiver type for each step in a dotted path.
+They include field initializers, destructuring patterns, assignments and
+borrowed fields. Selecting a shorthand binding searches for the local variable.
+A request for more than 512 locations reports an error without a partial list.
+
 ## Document and workspace symbols
 
 Document symbols list source functions, modules, structs and their fields, enums

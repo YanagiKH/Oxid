@@ -317,39 +317,6 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
         }
     }
 
-    fn authority_handle(
-        &self,
-        frame: usize,
-        base: AccessBase,
-        span: Span,
-    ) -> Result<Option<ReferenceHandle>> {
-        match base {
-            AccessBase::Owner(_) => Ok(None),
-            AccessBase::Parameter(reference) => self.frames[frame]
-                .references
-                .get(reference.0)
-                .copied()
-                .map(Some)
-                .ok_or_else(|| bad("vector parent reference", span)),
-            AccessBase::Loan(loan) => self.reference_from_loan(frame, loan, span).map(Some),
-        }
-    }
-    fn authority_referent(&self, frame: usize, base: AccessBase, span: Span) -> Result<BorrowedTy> {
-        let function = self.function(self.frames[frame].function);
-        match base {
-            AccessBase::Owner(owner) => function
-                .owners
-                .get(owner.0)
-                .map(|row| BorrowedTy::Exact(row.aggregate())),
-            AccessBase::Parameter(reference) => function
-                .references
-                .get(reference.0)
-                .map(ReferenceDecl::referent),
-            AccessBase::Loan(loan) => function.loans.get(loan.0).map(LoanDecl::referent),
-        }
-        .ok_or_else(|| bad("vector authority type", span))
-    }
-
     fn vector_slice_proof(
         &self,
         mut handle: ReferenceHandle,

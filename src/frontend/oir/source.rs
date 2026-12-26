@@ -18,7 +18,8 @@ pub(in crate::frontend::oir) use sealed::{
 };
 pub(in crate::frontend) use sealed::{check_scalar_library, CheckedScalarLibrary};
 pub(in crate::frontend) use sealed::{
-    check_source, record_projection_definition, CheckedSourceProgram, ProcessFailure,
+    check_source, record_field_references, record_projection_definition, CheckedSourceProgram,
+    ProcessFailure,
 };
 
 #[cfg(test)]

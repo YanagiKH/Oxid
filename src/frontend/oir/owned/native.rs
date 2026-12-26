@@ -288,6 +288,7 @@ impl Limits {
         if policy.hosted() {
             Self {
                 functions: super::super::native::MAX_HOSTED_FUNCTIONS,
+                function_slots: super::super::native::MAX_HOSTED_FUNCTION_LOCALS,
                 scalar_slots: super::super::native::MAX_HOSTED_LOCALS,
                 blocks: super::super::native::MAX_HOSTED_BLOCKS,
                 inventory_items: MAX_HOSTED_NATIVE_INVENTORY_ITEMS,
@@ -1298,6 +1299,10 @@ fn runtime_storage_bytes<W: PlanWitness>(
                 experimental::ENVIRONMENT_DELIVERY_BYTES
             } else {
                 0
+            } + if plan.has_tcp() {
+                byte_buffer::tcp_control_bytes()
+            } else {
+                0
             } + if plan.has_regular_file_open() {
                 byte_buffer::file_regular_control_bytes()
             } else {
@@ -1983,7 +1988,8 @@ fn diagnostic_occurrences<W: PlanWitness>(
                             plan::instruction_span(statement),
                         )?;
                     }
-                    OwnedInstruction::PrepareBorrowRange { .. } => {
+                    OwnedInstruction::PrepareBorrowRange { .. }
+                    | OwnedInstruction::AcquireLocalRange { .. } => {
                         visit(FailureKind::Bounds, plan::instruction_span(statement))?
                     }
                     OwnedInstruction::PrepareBorrow { loan, .. }
@@ -4328,7 +4334,8 @@ fn continuation<W: PlanWitness>(
             Continuation::Vector
         }
         OwnedInstruction::DestructureRecord { .. } => Continuation::Aggregate,
-        OwnedInstruction::PrepareBorrowRange { .. } => Continuation::Bounds,
+        OwnedInstruction::PrepareBorrowRange { .. }
+        | OwnedInstruction::AcquireLocalRange { .. } => Continuation::Bounds,
         OwnedInstruction::Experimental { .. } => Continuation::Unsplit,
         OwnedInstruction::ReadStdin { .. } => Continuation::Input,
         OwnedInstruction::WriteStdout { .. } => Continuation::Output,
@@ -5827,7 +5834,8 @@ fn emit_statement<W: PlanWitness>(
         }
         OwnedInstruction::PrepareBorrowRange {
             loan, start, end, ..
-        } => experimental::borrow(
+        }
+        | OwnedInstruction::AcquireLocalRange { loan, start, end } => experimental::borrow(
             storage,
             name,
             *loan,

@@ -3,7 +3,7 @@
 
 Copies the existing three-package application outside the repository. Native
 mode checks object reuse, failure preservation and source-free ELF deployment.
-This is R1 workspace regression evidence, not v1 or reproducible-artifact proof.
+Two additional projects verify parallel native builds and ordered reports.
 """
 import linux_native_target as native_target
 import argparse
@@ -192,7 +192,81 @@ class WorkspaceRunner(Runner):
                 and header[16:20] == native_target.elf_identity(3), "native output must be a host ELF PIE")
         return executable
 
+    def parallel(self):
+        project = self.output / "parallel"
+        project.mkdir()
+        names = ["alpha", "beta"]
+        for name, status in zip(names, [7, 9]):
+            self.command("new-" + name, [self.compiler, "new", name, "--edition", "typed-preview"], project)
+            (project / name / "src/main.ox").write_text(f"fn main() -> i32 {{ return {status}; }}\n")
+        (project / "oxid.toml").write_text('[workspace]\nedition = "typed-preview"\nmembers = ["alpha", "beta"]\n')
+        self.command("parallel-lock", [self.compiler, "lock", "--offline"], project)
+        lock = digest(project / "oxid.lock")
+        paths = [project / name / ".oxid/bin" / name for name in names]
+        args = [self.compiler, "build", "--workspace", "--frozen", "--reproducible", "--message-format=json"]
+        serial = self.command("serial", [*args, "--jobs", "1"], project)
+        binaries = [digest(path) for path in paths]
+
+        # Both independent clang invocations must arrive before either can
+        # proceed. Forward every argument to the real pinned toolchain.
+        tools = self.output / "tools"
+        tools.mkdir()
+        configured = os.environ.get("OXID_LLVM_BIN")
+        for tool in ("clang", "opt", "ld.lld"):
+            real = Path(configured).absolute() / tool if configured else Path(shutil.which(tool + "-19") or "")
+            require(real.is_file(), f"missing LLVM tool {tool}")
+            if tool == "clang":
+                (tools / "real-clang").symlink_to(real)
+                continue
+            (tools / tool).symlink_to(real)
+        (tools / "clang").write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+    case "$PWD" in
+        */alpha/.oxid/bin/*) me=alpha; peer=beta ;;
+        */beta/.oxid/bin/*) me=beta; peer=alpha ;;
+        *) exit 89 ;;
+    esac
+    : > "$OXID_LLVM_BIN/$me"
+    wait_count=0
+    while [ ! -f "$OXID_LLVM_BIN/$peer" ]; do
+        wait_count=$((wait_count + 1))
+        [ "$wait_count" -le 600 ] || exit 90
+        sleep .05
+    done
+fi
+exec "$OXID_LLVM_BIN/real-clang" "$@"
+""")
+        (tools / "clang").chmod(0o700)
+        for path in paths:
+            path.unlink()
+        parallel = self.command("parallel-build", [*args, "--jobs=2"], project, env={"OXID_LLVM_BIN": str(tools)})
+        require(all((tools / name).is_file() for name in names), "native tools did not overlap")
+        require(parallel.stdout == serial.stdout and not parallel.stderr and not serial.stderr,
+                "parallel member diagnostics differ from serial order")
+        require([digest(path) for path in paths] == binaries, "parallel build changed executable bytes")
+        for stage, jobs, expected in [("cold", 2, "miss"), ("warm", 4, "hit")]:
+            result = self.command("parallel-" + stage, [*args, "--incremental", "--jobs", str(jobs)], project)
+            rows = records(result)
+            require([row["member"] for row in rows if row["kind"] == "workspace-member"] == names,
+                    "parallel member order changed")
+            require([row["status"] for row in rows if row["kind"] == "build-cache"] == [expected] * len(names),
+                    "parallel cache status mismatch")
+            require([digest(path) for path in paths] == binaries, "cache reuse changed executable bytes")
+        (project / "alpha/src/main.ox").write_text("fn main() -> i32 { return 44; }\n")
+        (project / "beta/src/main.ox").write_text("fn main() -> i32 { return false; }\n")
+        self.rejected("parallel-preflight", ["build", "--workspace", "--frozen", "--jobs=2"], project)
+        require([digest(path) for path in paths] == binaries and digest(project / "oxid.lock") == lock,
+                "failed workspace preflight published partial outputs")
+        for name, path, status in zip(names, paths, [7, 9]):
+            result = self.command("parallel-exec-" + name, [path], project, failure=True)
+            require(result.returncode == status and not result.stdout and not result.stderr,
+                    "unexpected workspace process status or streams")
+        self.report["parallel"] = {"tool_overlap": True, "member_order": names, "executable_sha256": binaries}
+
     def check(self, native):
+        if native:
+            self.parallel()
         project = self.output / "workspace"
         shutil.copytree(APPLICATION, project, ignore=shutil.ignore_patterns(".oxid", "oxid.lock"))
         with (project / "oxid.toml").open("a") as stream:
@@ -302,7 +376,7 @@ def verify(args):
     controllers = {name: digest(ROOT / "scripts" / name) for name in
                    (Path(__file__).name, "verify_typed_package_app.py", "verify_typed_package_lock.py")}
     report = {"schema": "oxid-typed-workspace-application-v1", "status": "running",
-              "scope": "R1 real workspace regression; not v1 acceptance or native reproducibility",
+              "scope": "workspace locks, native builds and deployment",
               "native": args.native, "source_sha256": sources, "controllers_sha256": controllers,
               "cases_per_execution": len(CASES), "compilers": []}
     try:

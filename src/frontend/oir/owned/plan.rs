@@ -399,6 +399,55 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
         self.witness
             .experimental_function(Function::OpenRegularRead)
             .is_some()
+            || self
+                .witness
+                .experimental_function(Function::TryOpenLocked)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::OpenAsync)
+                .is_some()
+    }
+    pub(super) fn has_tcp(&self) -> bool {
+        use crate::frontend::builtin_catalog::experimental::Function;
+        self.witness
+            .experimental_function(Function::ListenLoopback)
+            .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectTlsHost)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectTlsHostAsync)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectTlsIpv4)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectIpv4)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::PollConnect)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::TryAccept)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::EnableTls)
+                .is_some()
+    }
+    pub(super) fn has_file_wait(&self) -> bool {
+        self.witness
+            .experimental_function(
+                crate::frontend::builtin_catalog::experimental::Function::WaitReadable,
+            )
+            .is_some()
     }
     pub(super) fn has_file_seek(&self) -> bool {
         self.witness
@@ -673,7 +722,8 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .iter()
                 .flat_map(|b| &b.statements)
                 .any(|s| match s.kind {
-                    OwnedInstruction::PrepareBorrowRange { loan, .. } => {
+                    OwnedInstruction::PrepareBorrowRange { loan, .. }
+                    | OwnedInstruction::AcquireLocalRange { loan, .. } => {
                         matches!(f.loans[loan.0].referent(),
                             BorrowedTy::ScalarSlice(ty) if ty != hir::Ty::U8)
                     }

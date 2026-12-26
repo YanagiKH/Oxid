@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import verify_checked_hir_import_native as gate
 
@@ -35,11 +36,25 @@ class DriverTests(unittest.TestCase):
 
     def test_timeout_kills_spawned_descendant(self):
         import time
-        child = "import os, pathlib, time; pathlib.Path('descendant.pid').write_text(str(os.getpid())); time.sleep(30)"
+        pid_file = self.root / "descendant.pid"
+        child = ("import os, pathlib, time; temp = pathlib.Path('child.tmp'); "
+                 "temp.write_text(str(os.getpid())); temp.rename('descendant.pid'); time.sleep(30)")
         leader = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(30)"
-        with self.assertRaisesRegex(RuntimeError, "exceeded"):
+        popen = gate.subprocess.Popen
+
+        def start_group(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            # Start the real wait timeout after both Python interpreters have
+            # launched. Fall through to the normal group cleanup on startup failure.
+            deadline = time.monotonic() + 10
+            while not pid_file.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return process
+
+        with patch.object(gate.subprocess, "Popen", start_group), self.assertRaisesRegex(RuntimeError, "exceeded"):
             self.run_python(leader, seconds=0.5)
-        pid = int((self.root / "descendant.pid").read_text())
+        self.assertTrue(pid_file.exists(), "descendant did not signal readiness")
+        pid = int(pid_file.read_text())
         state = Path(f"/proc/{pid}/stat")
         for _ in range(100):
             try:

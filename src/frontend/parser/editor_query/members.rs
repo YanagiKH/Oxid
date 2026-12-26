@@ -2,10 +2,11 @@
 //! These handles describe names; they cannot become executable syntax or types.
 use super::{DeclarationKind, EditorFile};
 use crate::frontend::{
+    ast::IntegerTypeSyntax,
     declaration_index::WorkMeter,
     diagnostic::Diagnostic,
     lexer::{Kind, Token},
-    parser::{MAX_BLOCK_NESTING, MAX_PATH_SEGMENTS},
+    parser::{MAX_BLOCK_NESTING, MAX_PARAMS, MAX_PATH_SEGMENTS},
     source::{SourceFile, Span},
 };
 
@@ -18,15 +19,37 @@ pub(in crate::frontend) struct TypePath {
     span: Span,
 }
 
+/// Only spans and token positions from this editor file are retained. The
+/// arguments identify scalar spellings without instantiating compiler types.
+#[derive(Clone, Copy)]
+pub(in crate::frontend) struct RecordType {
+    path: TypePath,
+    first_argument: usize,
+    arity: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::frontend) enum TypeSite {
+    Parameter,
+    Annotation,
+    Constructor,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(in crate::frontend) struct MemberQuery {
+    arity: usize,
     path: TypePath,
     annotation: Option<TypePath>,
     constructor: Option<Span>,
+    projections: [Span; MAX_PATH_SEGMENTS],
+    first_projection: usize,
     replacement: Span,
     cursor: usize,
 }
 impl MemberQuery {
+    pub(in crate::frontend) fn arity(&self) -> usize {
+        self.arity
+    }
     pub(in crate::frontend) fn path(&self) -> TypePath {
         self.path
     }
@@ -35,6 +58,9 @@ impl MemberQuery {
     }
     pub(in crate::frontend) fn constructor(&self) -> Option<Span> {
         self.constructor
+    }
+    pub(in crate::frontend) fn projections(&self) -> &[Span] {
+        &self.projections[self.first_projection..]
     }
     pub(in crate::frontend) fn replacement(&self) -> Span {
         self.replacement
@@ -190,6 +216,141 @@ impl<'a> Reader<'a> {
         Ok(None)
     }
 
+    fn record_type(mut self, site: TypeSite) -> Answer<Option<RecordType>> {
+        let start = self.position;
+        let mut end = self.end;
+        while let Some(token) = self.peek()? {
+            if token.kind == Kind::Less {
+                end = self.position;
+                break;
+            }
+            self.position += 1;
+        }
+        let applied = self.take(Kind::Less)?;
+        if applied && matches!(site, TypeSite::Constructor) {
+            // Value positions require the explicit type separator in Pair::<T>.
+            let Some(right) = self.previous(&mut end)? else {
+                return Ok(None);
+            };
+            let Some(left) = self.previous(&mut end)? else {
+                return Ok(None);
+            };
+            if end < start
+                || left.kind != Kind::Colon
+                || right.kind != Kind::Colon
+                || left.span.end != right.span.start
+            {
+                return Ok(None);
+            }
+        }
+        let Some(path) = self
+            .between(start, end)
+            .type_path(matches!(site, TypeSite::Parameter))?
+        else {
+            return Ok(None);
+        };
+        let first_argument = self.position;
+        let mut arity = 0;
+        if applied {
+            loop {
+                let Some(argument) = self.next()? else {
+                    return Ok(None);
+                };
+                let name = self.source.text_at(argument.span);
+                if argument.kind != Kind::Ident
+                    || arity == MAX_PARAMS
+                    || !(matches!(name, "bool" | "char" | "f32" | "f64")
+                        || IntegerTypeSyntax::from_spelling(name).is_some())
+                {
+                    return Ok(None);
+                }
+                arity += 1;
+                if self.take(Kind::Greater)? {
+                    break;
+                }
+                if !self.take(Kind::Comma)? {
+                    return Ok(None);
+                }
+                if self.take(Kind::Greater)? {
+                    break;
+                }
+            }
+            if self.peek()?.is_some() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(RecordType {
+            path,
+            first_argument,
+            arity,
+        }))
+    }
+
+    fn same_arguments(&self, a: RecordType, b: RecordType) -> Answer<bool> {
+        if a.arity != b.arity {
+            return Ok(false);
+        }
+        let mut left = self.between(a.first_argument, self.end);
+        let mut right = self.between(b.first_argument, self.end);
+        for index in 0..a.arity {
+            if index > 0 && (!left.take(Kind::Comma)? || !right.take(Kind::Comma)?) {
+                return Err(invalid());
+            }
+            let a = left.next()?.ok_or_else(invalid)?;
+            let b = right.next()?.ok_or_else(invalid)?;
+            if !self.same_name(a.span, b.span)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn record_parameters(&mut self, arity: usize) -> Answer<bool> {
+        if arity == 0 {
+            return Ok(!self.take(Kind::Less)?);
+        }
+        if !self.take(Kind::Less)? {
+            return Ok(false);
+        }
+        let first = self.position;
+        for position in 0..arity {
+            if position > 0 && !self.take(Kind::Comma)? {
+                return Ok(false);
+            }
+            let mut previous = self.between(first, self.position);
+            let Some(name) = self.next()? else {
+                return Ok(false);
+            };
+            if name.kind != Kind::Ident {
+                return Ok(false);
+            }
+            // Revisit only the already parsed parameter prefix. The work
+            // meter covers comparisons, including comments and long names.
+            for _ in 0..position {
+                let earlier = previous.next()?.ok_or_else(invalid)?;
+                if self.same_name(earlier.span, name.span)? {
+                    return Ok(false);
+                }
+                if previous.take(Kind::Colon)? {
+                    previous.next()?.ok_or_else(invalid)?;
+                }
+                if !previous.take(Kind::Comma)? {
+                    return Err(invalid());
+                }
+            }
+            if self.take(Kind::Colon)? {
+                let Some(bound) = self.next()? else {
+                    return Ok(false);
+                };
+                if bound.kind != Kind::Ident || self.source.text_at(bound.span) != "Copy" {
+                    return Ok(false);
+                }
+            }
+        }
+        self.take(Kind::Comma)?;
+        self.take(Kind::Greater)
+    }
+
     fn type_path(mut self, allow_reference: bool) -> Answer<Option<TypePath>> {
         if allow_reference && self.take(Kind::Ampersand)? {
             self.take(Kind::Mut)?;
@@ -243,6 +404,7 @@ pub(in crate::frontend) struct FieldName {
 pub(in crate::frontend) struct Fields<'a> {
     reader: Reader<'a>,
     declaration: bool,
+    last_type: Option<(usize, usize)>,
     done: bool,
 }
 impl Fields<'_> {
@@ -258,7 +420,19 @@ impl Fields<'_> {
             )
         }
     }
+    /// Interpret only the selected declaration's type, in its original file.
+    pub(in crate::frontend) fn record_type(&self) -> Answer<Option<(TypePath, usize)>> {
+        let Some((start, end)) = self.last_type else {
+            return Ok(None);
+        };
+        Ok(self
+            .reader
+            .between(start, end)
+            .record_type(TypeSite::Annotation)?
+            .map(|ty| (ty.path, ty.arity)))
+    }
     pub(in crate::frontend) fn next(&mut self) -> Answer<Option<FieldName>> {
+        self.last_type = None;
         if self.done {
             return Ok(None);
         }
@@ -273,12 +447,12 @@ impl Fields<'_> {
         if name.kind != Kind::Ident || !self.reader.take(Kind::Colon)? {
             return Err(self.malformed());
         }
-        if self
-            .reader
-            .value_end(Kind::Comma, self.declaration)?
-            .is_none()
-        {
+        let start = self.reader.position;
+        let Some(end) = self.reader.value_end(Kind::Comma, self.declaration)? else {
             return Err(self.malformed());
+        };
+        if self.declaration {
+            self.last_type = Some((start, end));
         }
         if !self.reader.take(Kind::Comma)? {
             if !self.reader.take(Kind::RBrace)? {
@@ -369,6 +543,7 @@ impl EditorFile {
         &'a self,
         source: &'a SourceFile,
         name: Span,
+        arity: usize,
         work: &'a WorkMeter,
     ) -> Answer<Option<Fields<'a>>> {
         let mut reader = self.member_reader(source, work)?;
@@ -383,13 +558,13 @@ impl EditorFile {
             return Err(invalid());
         }
         reader.position = self.token_at(name, work)?.ok_or_else(invalid)? + 1;
-        // Applied and unapplied generic records are deliberately outside this query.
-        if !reader.take(Kind::LBrace)? {
+        if !reader.record_parameters(arity)? || !reader.take(Kind::LBrace)? {
             return Ok(None);
         }
         Ok(Some(Fields {
             reader,
             declaration: true,
+            last_type: None,
             done: false,
         }))
     }
@@ -417,6 +592,7 @@ impl EditorFile {
         Ok(Fields {
             reader,
             declaration: false,
+            last_type: None,
             done: false,
         })
     }
@@ -465,13 +641,30 @@ impl EditorFile {
         {
             return Ok(None);
         }
-        let Some(receiver) = all.previous(&mut before)? else {
-            return Ok(None);
+        // Walk back from the cursor to the binding. A call, index expression,
+        // or malformed separator cannot supply a receiver by suffix alone.
+        let mut projections = [replacement; MAX_PATH_SEGMENTS];
+        let mut first_projection = projections.len();
+        let (receiver, receiver_index) = loop {
+            let Some(name) = all.previous(&mut before)? else {
+                return Ok(None);
+            };
+            if name.kind != Kind::Ident {
+                return Ok(None);
+            }
+            let index = before;
+            if !all
+                .previous(&mut before)?
+                .is_some_and(|t| t.kind == Kind::Dot)
+            {
+                break (name, index);
+            }
+            let Some(slot) = first_projection.checked_sub(1) else {
+                return Ok(None);
+            };
+            first_projection = slot;
+            projections[slot] = name.span;
         };
-        if receiver.kind != Kind::Ident {
-            return Ok(None);
-        }
-        let receiver_index = before;
         let mut opening = None;
         for region in &self.regions {
             work.debit(1, region.span, "editor member body")?;
@@ -535,7 +728,9 @@ impl EditorFile {
                     return Ok(None);
                 }
                 bound = true;
-                path = all.between(start, header.position).type_path(true)?;
+                path = all
+                    .between(start, header.position)
+                    .record_type(TypeSite::Parameter)?;
             }
             if !header.take(Kind::Comma)? {
                 if !header.take(Kind::RParen)? {
@@ -575,7 +770,9 @@ impl EditorFile {
                     }
                     body.position += 1;
                 }
-                declared = all.between(start, body.position).type_path(false)?;
+                declared = all
+                    .between(start, body.position)
+                    .record_type(TypeSite::Annotation)?;
                 if declared.is_none() && same {
                     return Ok(None);
                 }
@@ -614,7 +811,9 @@ impl EditorFile {
                     }
                     value.position += 1;
                 }
-                path = all.between(path_start, value.position).type_path(false)?;
+                path = all
+                    .between(path_start, value.position)
+                    .record_type(TypeSite::Constructor)?;
                 annotation = declared;
                 let Some(open) = value.next()? else {
                     return Ok(None);
@@ -648,10 +847,18 @@ impl EditorFile {
         let Some(path) = path else {
             return Ok(None);
         };
+        if let Some(declared) = annotation {
+            if !all.same_arguments(path, declared)? {
+                return Ok(None);
+            }
+        }
         Ok(Some(MemberQuery {
-            path,
-            annotation,
+            arity: path.arity,
+            path: path.path,
+            annotation: annotation.map(|ty| ty.path),
             constructor,
+            projections,
+            first_projection,
             replacement,
             cursor,
         }))
