@@ -345,6 +345,111 @@
       "section": "Project execution policy",
       "source": "fn sum(n: i32) -> i32 { if n == 0 { return 0; } return n + sum(n - 1); }\nfn main() -> i32 { return sum(10); }\n",
       "value": "55"
+    },
+    {
+      "name": "named-slice",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let numbers = [20, 22]; let all: &[i32] = &numbers; return all[0] + all[1]; }\n",
+      "value": "42"
+    },
+    {
+      "name": "named-slice-scope",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut scores = [7, 19, 22]; if true { let pair = &mut scores[1..3]; pair[1] = pair[1] + 1; } return scores[1] + scores[2]; }\n",
+      "value": "42"
+    },
+    {
+      "name": "nested-slice",
+      "section": "Local slice bindings",
+      "source": "fn choose(values: &[i32]) -> i32 { let one = &*values[1..2]; return one[0]; }\nfn main() -> i32 { let numbers = [7, 9, 42, 5]; let tail = &numbers[1..4]; return choose(&*tail); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-at-end",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [42, 1]; let empty = &data[2..2]; return data[0] + empty.len(); }\n",
+      "value": "42"
+    },
+    {
+      "name": "fixed-slice-bounds",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut i = 1; let a = [0, 41, 7]; let one = &a[i..i + 1]; i = 2; return one[0] + one.len(); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-generic",
+      "section": "Local slice bindings",
+      "source": "fn head<T: Copy>(values: &[T]) -> T { let first: &[T] = &*values[0..1]; return first[0]; }\nfn main() -> i32 { let a = [42, 1]; return head::<i32>(&a); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-byte-buffer",
+      "section": "Local slice bindings",
+      "source": "use alloc::bytes::new;\nuse alloc::bytes::try_push;\nfn main() -> i32 { let mut b = new(); try_push(&mut b, 1u8); try_push(&mut b, 40u8); let tail = &mut b[1..2]; tail[0] = tail[0] + 1u8; let n = tail[0]; return n.to_i32() + tail.len(); }\n",
+      "value": "42"
+    },
+    {
+      "name": "slice-exclusive-upgrade",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut data = [1, 2]; let view = &data[0..1]; let child = &mut *view[0..1]; return child[0]; }\n",
+      "reject": "E0313",
+      "at": "&mut *view"
+    },
+    {
+      "name": "slice-index-type",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [1, 2]; let part = &data[false..1]; return part.len(); }\n",
+      "reject": "E0300",
+      "at": "false"
+    },
+    {
+      "name": "slice-disallows-container",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [1, 2]; let part: &[i32; 1] = &data[0..1]; return part.len(); }\n",
+      "reject": "E0300",
+      "at": "&data"
+    },
+    {
+      "name": "slice-owner-write",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let mut data = [1, 2]; let part = &data[0..1]; data[0] = 4; return part[0]; }\n",
+      "reject": "E0311",
+      "at": "data[0] = 4"
+    },
+    {
+      "name": "slice-negative",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [0, 1, 2]; let unused = &data[0 - 1..1]; return 0; }\n",
+      "runtime": "E0606",
+      "at": "&data[0 - 1..1]"
+    },
+    {
+      "name": "slice-reversed",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [0, 1, 2]; let unused = &data[2..1]; return 0; }\n",
+      "runtime": "E0606",
+      "at": "&data[2..1]"
+    },
+    {
+      "name": "slice-too-long",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [0, 1, 2]; let unused = &data[0..4]; return 0; }\n",
+      "runtime": "E0606",
+      "at": "&data[0..4]"
+    },
+    {
+      "name": "slice-parent-bound",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [3, 2, 1]; let one = &data[1..2]; let more = &*one[0..2]; return more.len(); }\n",
+      "runtime": "E0606",
+      "at": "&*one[0..2]"
+    },
+    {
+      "name": "empty-slice-index",
+      "section": "Local slice bindings",
+      "source": "fn main() -> i32 { let data = [3, 2, 1]; let empty = &data[1..1]; return empty[0]; }\n",
+      "runtime": "E0606",
+      "at": "empty[0]"
     }
   ]
 }
