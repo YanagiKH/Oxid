@@ -66,9 +66,7 @@ const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
     }
 }
 
-const LINK_ARGUMENT_COUNT: usize = if cfg!(target_os = "macos") {
-    16
-} else if cfg!(windows) {
+const LINK_ARGUMENT_COUNT: usize = if cfg!(any(target_os = "macos", windows)) {
     16
 } else {
     14
