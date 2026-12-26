@@ -237,6 +237,7 @@ TYPED_MANIFEST_PROJECTS = {
         "apps/counter-service/src/main.ox",
         "apps/counter-service/src/http.ox",
         "apps/counter-service/src/storage.ox",
+        "apps/counter-service/src/db.ox",
         "apps/counter-service/src/requests_test.ox",
     ),
     "apps/file-worker": (

@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "file_read_ahead.rs"]
 mod ahead;
+#[path = "sqlite.rs"]
+mod sqlite;
 #[path = "tcp.rs"]
 mod tcp;
 use ahead::Worker;
@@ -35,6 +37,8 @@ pub(super) const fn supported_host() -> bool {
 }
 
 pub(super) const FILE_NODE: u32 = u32::MAX;
+pub(super) const DB_NODE: u32 = u32::MAX - 5;
+pub(super) const DB_CONTROL: u32 = 8;
 pub(super) const TCP_NODE: u32 = u32::MAX - 4;
 pub(super) const TCP_CONTROL: u32 = 16;
 pub(super) const ASYNC_NODE: u32 = u32::MAX - 3;
@@ -64,6 +68,7 @@ pub(in crate::frontend::oir::owned) enum FileOpenMode {
     Create,
     CreateNew,
     Append,
+    Sqlite,
 }
 
 pub(in crate::frontend::oir::owned) enum OpenValue {
@@ -219,7 +224,7 @@ impl Heap {
             // SAFETY: Only this execution links and releases these live nodes.
             let header = unsafe { node.as_ref() };
             if header.identity == value.identity {
-                return if matches!(header.capacity, FILE_NODE | ASYNC_NODE | TCP_NODE)
+                return if matches!(header.capacity, FILE_NODE | ASYNC_NODE | TCP_NODE | DB_NODE)
                     && header.initialized <= i32::MAX as u32
                 {
                     Ok(Some(node))
@@ -370,6 +375,9 @@ impl Heap {
         if path.contains(&0) {
             return Ok(OpenValue::Error(22));
         }
+        if matches!(mode, FileOpenMode::Sqlite) {
+            return self.sqlite_open(path);
+        }
         #[cfg(not(any(
             all(
                 target_os = "windows",
@@ -445,6 +453,7 @@ impl Heap {
             let flags = libc::O_CLOEXEC
                 | libc::O_NOCTTY
                 | match mode {
+                    FileOpenMode::Sqlite => unreachable!("database opened separately"),
                     FileOpenMode::Read => libc::O_RDONLY,
                     FileOpenMode::Locked => libc::O_RDWR | libc::O_NONBLOCK | libc::O_CREAT,
                     FileOpenMode::ReadRegular | FileOpenMode::Async => {
@@ -552,6 +561,7 @@ impl Heap {
                 let worker = unsafe { &*node.as_ptr().add(1).cast::<Worker>() };
                 FileKind::Buffered(Arc::clone(&worker.reader))
             }
+            DB_NODE => FileKind::Ordinary(None),
             TCP_NODE => {
                 // SAFETY: A registered socket owns one initialized endpoint.
                 let endpoint = unsafe { &*node.as_ptr().add(1).cast::<tcp::Endpoint>() };
@@ -731,6 +741,11 @@ pub(super) unsafe fn close_node(node: NonNull<Header>) -> std::result::Result<()
     if header.initialized == u32::MAX {
         return Ok(());
     }
+    if header.capacity == DB_NODE {
+        // SAFETY: a live database node owns one initialized connection.
+        unsafe { ptr::drop_in_place(node.as_ptr().add(1).cast::<sqlite::Connection>()) };
+        return Ok(());
+    }
     if header.capacity == TCP_NODE {
         // SAFETY: The live node owns one initialized endpoint. It is dropped
         // once here and the caller prevents another close before unlinking.
@@ -795,6 +810,8 @@ enum FileKind {
     Buffered(Arc<ahead::Reader>),
     Listening(tcp::Handle),
     Stream(tcp::Handle),
+    #[cfg(target_os = "linux")]
+    Encrypted(std::rc::Rc<tcp::tls::Session>),
 }
 
 /// A short-lived capability validated before the byte loan becomes active.
@@ -817,6 +834,8 @@ impl FileAccess {
         match self.kind {
             FileKind::Buffered(reader) => reader.wait(milliseconds),
             FileKind::Listening(socket) | FileKind::Stream(socket) => socket.wait(milliseconds),
+            #[cfg(target_os = "linux")]
+            FileKind::Encrypted(socket) => socket.wait(milliseconds),
             FileKind::Ordinary(fd) => Err(if fd.is_some() { 22 } else { 9 }),
         }
     }
@@ -836,6 +855,8 @@ impl FileAccess {
             FileKind::Buffered(reader) => return Ok(reader.read(bytes, self.poll)),
             FileKind::Listening(_) => return Ok(Err(22)),
             FileKind::Stream(socket) => return Ok(socket.read(bytes)),
+            #[cfg(target_os = "linux")]
+            FileKind::Encrypted(socket) => return Ok(socket.read(bytes)),
             FileKind::Ordinary(fd) => fd,
         };
         if self.poll && fd.is_some() {
@@ -902,6 +923,8 @@ impl FileAccess {
             FileKind::Buffered(_) => return Ok(Err(9)),
             FileKind::Listening(_) => return Ok(Err(22)),
             FileKind::Stream(socket) => return Ok(socket.write(bytes)),
+            #[cfg(target_os = "linux")]
+            FileKind::Encrypted(socket) => return Ok(socket.write(bytes)),
             FileKind::Ordinary(fd) => fd,
         };
         let Some(fd) = fd else {

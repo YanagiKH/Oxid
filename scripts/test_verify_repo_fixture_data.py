@@ -164,7 +164,7 @@ FILE_WORKER_MEMBERS = tuple(f"{FILE_WORKER}/src/{name}.ox"
                             for name in ("main", "jobs", "report", "records_test"))
 COUNTER_SERVICE = "apps/counter-service"
 COUNTER_SERVICE_MEMBERS = tuple(f"{COUNTER_SERVICE}/src/{name}.ox"
-                                for name in ("main", "http", "storage", "requests_test"))
+                                for name in ("main", "http", "storage", "db", "requests_test"))
 SERVICE_PROJECTS = {FILE_WORKER: FILE_WORKER_MEMBERS, COUNTER_SERVICE: COUNTER_SERVICE_MEMBERS}
 SERVICE_MEMBER_COUNT = sum(map(len, SERVICE_PROJECTS.values()))
 

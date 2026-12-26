@@ -78,6 +78,9 @@ static int32_t locate(oxid_byte_heap *heap, const oxid_bytebuf *value,
 }
 #ifdef OXID_FILE_RUNTIME
 static void stop_reader(oxid_allocation *node);
+#ifdef OXID_SQLITE_RUNTIME
+static void close_database(oxid_allocation *node);
+#endif
 #ifdef OXID_TCP_RUNTIME
 static void close_endpoint(oxid_allocation *node);
 #endif
@@ -98,6 +101,10 @@ static void unlink_node(oxid_byte_heap *heap, oxid_allocation *node) {
         if (OXID_FILE_CLASS(capacity) && node->initialized != UINT32_MAX) {
 #ifdef OXID_FILE_RUNTIME
             if (capacity == OXID_ASYNC_FILE_NODE) stop_reader(node);
+#endif
+#ifdef OXID_SQLITE_RUNTIME
+            if (capacity == OXID_DB_NODE) close_database(node);
+            else
 #endif
 #ifdef OXID_TCP_RUNTIME
             if (capacity == OXID_TCP_NODE) close_endpoint(node);

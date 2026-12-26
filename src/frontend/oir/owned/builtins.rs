@@ -367,60 +367,60 @@ mod transport_tests {
 
     #[test]
     fn builtin_ids_nine_closed_inventories_keep_independent_suffix_ranks() {
-        use BuiltinOrigins::*;
+        use BuiltinOrigins as Origins;
         // Expected identities are independent of the catalog rank helpers.
         // These inert values never enter check(), verification, or a consumer.
         for (inventory, enums, functions, visits) in [
             (
-                None,
+                Origins::None,
                 [Option::None, Option::None],
                 [Option::None, Option::None],
                 0,
             ),
             (
-                ReadStatus,
+                Origins::ReadStatus,
                 [Some(11), Option::None],
                 [Option::None, Option::None],
                 5,
             ),
             (
-                ReadStdin,
+                Origins::ReadStdin,
                 [Some(11), Option::None],
                 [Some(23), Option::None],
                 12,
             ),
             (
-                WriteStatus,
+                Origins::WriteStatus,
                 [Option::None, Some(11)],
                 [Option::None, Option::None],
                 5,
             ),
             (
-                WriteStdout,
+                Origins::WriteStdout,
                 [Option::None, Some(11)],
                 [Option::None, Some(23)],
                 12,
             ),
             (
-                ReadStatusWriteStatus,
+                Origins::ReadStatusWriteStatus,
                 [Some(11), Some(12)],
                 [Option::None, Option::None],
                 9,
             ),
             (
-                ReadStatusWriteStdout,
+                Origins::ReadStatusWriteStdout,
                 [Some(11), Some(12)],
                 [Option::None, Some(23)],
                 16,
             ),
             (
-                ReadStdinWriteStatus,
+                Origins::ReadStdinWriteStatus,
                 [Some(11), Some(12)],
                 [Some(23), Option::None],
                 16,
             ),
             (
-                ReadStdinWriteStdout,
+                Origins::ReadStdinWriteStdout,
                 [Some(11), Some(12)],
                 [Some(23), Some(24)],
                 23,

@@ -5,6 +5,8 @@
 #define _POSIX_C_SOURCE 200809L
 #define OXID_BYTEBUF_TESTING
 #define OXID_TCP_RUNTIME
+#define OXID_TLS_RUNTIME
+#define OXID_SQLITE_RUNTIME
 #include <assert.h>
 #include <pthread.h>
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -95,6 +97,77 @@ static void locked_file_lifetime(void) {
     }
     assert(unlink(path) == 0);
 }
+static void database_connections(void) {
+    uint8_t name[] = "test.sqlite3";
+    const int size = (int)sizeof(name) - 1;
+    oxid_file_open_result opened, second;
+    oxid_binary_result result;
+    uint64_t charge = OXID_BYTEBUF_HEADER + OXID_DB_STORAGE;
+    execution_heap.limit = charge - 1;
+    assert(operation(16, NULL, name, size, &opened) == 0 && opened.tag == 2);
+    execution_heap.limit = 2 * charge;
+    for (int failure = ALLOCATE; failure <= COMMIT; ++failure) {
+        execution_heap.fault_boundary = failure;
+        assert(operation(16, NULL, name, size, &opened) == 0 && opened.tag == 3);
+        assert(access((char *)name, F_OK) == -1 && errno == ENOENT);
+    }
+    execution_heap.fault_boundary = 0;
+    assert(operation(16, NULL, name, size, &opened) == 0);
+    if (opened.tag == 1 && opened.value.error == 38) return;
+    assert(opened.tag == 0);
+    oxid_file db = opened.value.file;
+    assert(operation(16, NULL, name, size, &second) == 0 && second.tag == 0);
+    oxid_file other = second.value.file;
+    assert(execution_heap.ledger.live_bytes == 2 * charge);
+    assert(operation(3, &db, name, size, &result) == 0 && result.tag == 1 && result.value == 9);
+    assert(operation(11, &db, name, size, &result) == 0 && result.tag == 2 && result.value == 9);
+    uint8_t create[] = "CREATE TABLE t(n INTEGER)";
+    uint64_t cost = sizeof(create) - 1 + 7;
+    uint64_t fuel = cost - 1;
+    assert(__oxid_file_delivery(17, &db, create, sizeof(create) - 1, &fuel, &result, 7)
+           == OXID_BUFFER_FUEL && fuel == cost - 1);
+    fuel = cost;
+    assert(__oxid_file_delivery(17, &db, create, sizeof(create) - 1, &fuel, &result, 7) == 0 &&
+           result.tag == 0 && fuel == 0);
+#define DB_CALL(op, file, sql, tagno, value_) do { \
+        assert(operation(op, &(file), (void *)(sql), (int)sizeof(sql) - 1, &result) == 0); \
+        assert(result.tag == (tagno) && result.value == (value_)); \
+    } while (0)
+    DB_CALL(17, db, "BEGIN IMMEDIATE", 0, 0);
+    DB_CALL(17, other, "BEGIN IMMEDIATE", 1, 5);
+    DB_CALL(17, db, "INSERT INTO t VALUES(7)", 0, 0);
+    DB_CALL(18, db, "SELECT n FROM t", 0, 7);
+    DB_CALL(18, other, "SELECT n FROM t", 1, 0);
+    __oxid_file_drop(&db);
+    DB_CALL(18, db, "SELECT 1", 2, 9);
+    DB_CALL(18, other, "SELECT COUNT(*) FROM t", 0, 0);
+    DB_CALL(17, other, "INSERT INTO t VALUES(2); DELETE FROM t", 1, 21);
+    DB_CALL(18, other, "INSERT INTO t VALUES(3) RETURNING n", 2, 8);
+    DB_CALL(18, other, "SELECT COUNT(*) FROM t", 0, 0);
+    DB_CALL(18, other, "SELECT NULL", 2, 20);
+    DB_CALL(18, other, "SELECT 42.5", 2, 20);
+    DB_CALL(18, other, "SELECT 1,2", 2, 20);
+    DB_CALL(18, other, "SELECT 1 UNION ALL SELECT 2", 2, 18);
+    DB_CALL(18, other, "SELECT 1\0", 2, 21);
+    DB_CALL(18, other, "SELECT ?1", 2, 21);
+    DB_CALL(18, other, "SELECT 2147483648", 2, 25);
+    DB_CALL(18, other, "SELECT -2147483648", 0, INT32_MIN);
+    DB_CALL(18, other, "SELECT 2147483647", 0, INT32_MAX);
+    DB_CALL(18, other, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n", 2, 9);
+    DB_CALL(18, other, "SELECT 42", 0, 42);
+    DB_CALL(17, other, "BEGIN IMMEDIATE", 0, 0);
+    DB_CALL(17, other, "INSERT INTO t VALUES(17)", 0, 0);
+    DB_CALL(17, other, "COMMIT", 0, 0);
+    oxid_heap_cleanup(&execution_heap);
+    assert(execution_heap.ledger.live_bytes == 0);
+    assert(operation(16, NULL, name, size, &opened) == 0 && opened.tag == 0);
+    db = opened.value.file;
+    DB_CALL(18, db, "SELECT n FROM t", 0, 17);
+    __oxid_file_drop(&db);
+    assert(unlink((char *)name) == 0);
+#undef DB_CALL
+}
+
 static void loopback_connections(void) {
     struct sockaddr_in address;
     memset(&address, 0, sizeof(address));
@@ -117,6 +190,14 @@ static void loopback_connections(void) {
     execution_heap.limit = charge * 2;
     assert(operation(13, NULL, NULL, port, &bound) == 0 && bound.tag == 0);
     oxid_file server = bound.value.file;
+    uint8_t invalid_path[] = {'a', 0, 'b'};
+    uint64_t tls_fuel = 9;
+    assert(__oxid_file_delivery(15, &server, invalid_path, 3, &tls_fuel, &result, 7)
+           == OXID_BUFFER_FUEL && tls_fuel == 9);
+    ++tls_fuel;
+    assert(__oxid_file_delivery(15, &server, invalid_path, 3, &tls_fuel, &result, 7) == 0 &&
+           tls_fuel == 0 && result.tag == 1 && (result.value == 22 || result.value == 38));
+    assert(operation(15, &server, (uint8_t *)&server, 1, &result) == OXID_BUFFER_DESCRIPTOR);
     oxid_socket local = endpoint_for(execution_heap.head)->handle;
     assert((fcntl(local, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(local, F_GETFL) & O_NONBLOCK) != 0);
     struct sockaddr_in actual;
@@ -146,6 +227,7 @@ static void loopback_connections(void) {
     oxid_socket peer = endpoint_for(execution_heap.head)->handle;
     assert((fcntl(peer, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(peer, F_GETFL) & O_NONBLOCK) != 0);
     assert(operation(14, &stream, NULL, 0, &accepted) == 0 && accepted.tag == 1 && accepted.value.error == EINVAL);
+    assert(operation(15, &stream, invalid_path, 3, &result) == 0 && result.tag == 1 && result.value == EINVAL);
     uint8_t byte = 0;
     assert(operation(11, &stream, &byte, 1, &result) == 0 && result.tag == 2 && result.value == 11);
     assert(operation(4, &stream, NULL, 0, &result) == 0 && result.tag == 1 && result.value == EBADF);
@@ -156,6 +238,7 @@ static void loopback_connections(void) {
     assert(recv(client, &byte, 1, 0) == 1 && byte == 'x');
     __oxid_file_drop(&server);
     assert(operation(14, &server, NULL, 0, &accepted) == 0 && accepted.tag == 1 && accepted.value.error == EBADF);
+    assert(operation(15, &server, invalid_path, 3, &result) == 0 && result.tag == 1 && result.value == EBADF);
     oxid_heap_cleanup(&execution_heap);
     assert(__oxid_file_valid(&stream) == OXID_BUFFER_DESCRIPTOR);
     assert(fcntl(peer, F_GETFD) < 0 && errno == EBADF);
@@ -342,6 +425,9 @@ int main(void) {
     assert(unlink("keep.bin") == 0);
     __oxid_bytebuf_start();
     locked_file_lifetime();
+    __oxid_bytebuf_cleanup();
+    __oxid_bytebuf_start();
+    database_connections();
     __oxid_bytebuf_cleanup();
     __oxid_bytebuf_start();
     loopback_connections();

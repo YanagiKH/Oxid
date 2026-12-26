@@ -515,8 +515,74 @@ Use `std::fs::read_some` and `std::fs::write_some` on an accepted client.
 Both return immediately. Keep any unsent bytes after a short write.
 Error 11 means the operation would block. Handle another client or try
 again later. Use `wait_readable` on a client to wait for data or EOF.
-Closing the listener leaves accepted clients connected. TCP sends plain
-bytes. See the [socket rules](../spec/typed-preview.md#loopback-tcp).
+Closing the listener leaves accepted clients connected. See the
+[socket rules](../spec/typed-preview.md#loopback-tcp).
+
+### Serve HTTPS on Linux
+
+Install the OpenSSL 3 development headers before building Oxid or your native
+program. Use `std::net::enable_tls(&mut listener, &path)` before the first
+`try_accept`. The path points to a PEM file containing a certificate chain
+and its matching unencrypted private key. Keep this file outside your project.
+Only start accepting clients after `FileStatus::Ok`. On error, close the
+listener. See the [HTTPS example](../apps/counter-service/README.md#use-https-on-linux).
+
+Handshake progress happens during reads and writes. On error 11, give other
+clients time to run and retry the operation. Retry a pending write with the
+same bytes. Close the connection if the handshake fails or the deadline
+expires.
+
+### Use SQLite on Linux
+
+Install SQLite 3.31 or later and its development headers before building
+Oxid or a native program. On Debian or Ubuntu the package is `libsqlite3-dev`.
+Open a file with `std::sqlite::open`. For a temporary database, pass
+`b":memory:"`.
+
+```oxid
+use std::sqlite::open;
+use std::sqlite::execute;
+use std::sqlite::query_i32;
+use std::fs::OpenResult;
+use std::fs::FileStatus;
+use std::io::ReadSomeStatus;
+
+fn main() -> i32 {
+    let path = b":memory:";
+    let opened = open(&path);
+    match opened {
+        OpenResult::Opened(handle) => {
+            let mut database = handle;
+            let create = b"CREATE TABLE items(id INTEGER PRIMARY KEY)";
+            let created = execute(&mut database, &create);
+            match created {
+                FileStatus::Ok => {},
+                FileStatus::Error(code) => { return 2; },
+            }
+            let count = b"SELECT count(*) FROM items";
+            let rows = query_i32(&mut database, &count);
+            match rows {
+                ReadSomeStatus::Data(value) => { return value; },
+                ReadSomeStatus::Eof => { return 3; },
+                ReadSomeStatus::Error(code) => { return 4; },
+            }
+        },
+        OpenResult::Error(code) => { return 1; },
+        OpenResult::MemoryLimit => { return 1; },
+        OpenResult::AllocationFailed => { return 1; },
+    }
+}
+```
+
+Use one trusted SQL statement per call. The interface does not bind parameters.
+Keep user input out of SQL text. `execute` takes a statement without result
+columns. `query_i32` reads one integer or returns `Eof` for an empty result.
+Extra rows, multiple columns and out-of-range values return errors.
+
+Use `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK` to group writes. A busy
+database returns an error so your application can retry later. See the
+[shared counter](../apps/counter-service/README.md#use-sqlite-on-linux)
+and the [SQLite API](../spec/typed-preview.md#sqlite-connections).
 
 ## Build profiles
 
