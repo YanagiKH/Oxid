@@ -2559,15 +2559,11 @@ impl Parser<'_> {
                     ));
                 }
                 self.expect(Kind::LParen, "from_bits requires `(`")?;
-                let name = self
-                    .expect(Kind::Ident, "from_bits requires a named integer value")?
-                    .span;
-                self.node()?;
-                let operand = self.push_expr(ExprKind::Name(name), name)?;
+                let operand = self.expression(depth + 1, LiteralContext::Allowed)?;
                 end = self
                     .expect(
                         Kind::RParen,
-                        "from_bits requires one named integer value and `)`",
+                        "from_bits requires one integer expression and `)`",
                     )?
                     .span
                     .end;
