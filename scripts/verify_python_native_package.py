@@ -565,20 +565,41 @@ for row in spec['packages'][:2]:
     package = importlib.import_module(row['module'])
     importlib.reload(package)
     check(invoke(getattr(package, row['export']), 1250, 3, 2) == row['expected'], 'import/reload')
-import _xxsubinterpreters as interpreters
+if sys.version_info >= (3, 13):
+    import _interpreters as interpreters
+    mode = 'legacy-shared-GIL'
+else:
+    import _xxsubinterpreters as interpreters
+    mode = 'explicit-shared-GIL-isolated-False'
+pricing = spec['packages'][0]
+owned = view_rows[0]
+code = '\n'.join((
+    'import sys',
+    'sys.path.insert(0, ' + repr(str(site)) + ')',
+    'import ' + pricing['module'] + ' as package',
+    'assert package.' + pricing['export'] + '(1250,3,2) == 1875',
+    'import ' + owned['module'] + ' as views',
+    'result = views.' + owned['export'] + '_view([(1250,3,2), (450,2,1)])',
+    'assert result.tolist() == [1875, 900]',
+))
 for _ in range(3):
-    try:
+    if sys.version_info >= (3, 13):
+        interpreter = interpreters.create(interpreters.new_config('legacy'))
+    else:
         interpreter = interpreters.create(isolated=False)
-    except TypeError as error:
-        raise RuntimeError('shared-GIL lifecycle API seam: this host does not accept explicit create(isolated=False); classify the API before qualifying lifecycle support') from error
     try:
-        code = 'import sys; sys.path.insert(0, ' + repr(str(site)) + '); import ' + spec['packages'][0]['module'] + ' as package; assert package.' + spec['packages'][0]['export'] + '(1250,3,2)==1875'
-        interpreters.run_string(interpreter, code)
-        checks += 1
-        calls += 1
-    finally: interpreters.destroy(interpreter)
+        if sys.version_info >= (3, 13):
+            check(interpreters.get_config(interpreter).gil == 'shared', 'expected a shared GIL')
+        # Older versions raise on failure. The newer API returns exception details.
+        error = interpreters.run_string(interpreter, code)
+        if error is not None:
+            raise RuntimeError('subinterpreter probe failed: ' + str(error))
+        checks += 2
+        calls += 2
+    finally:
+        interpreters.destroy(interpreter)
 check(checks > 0 and calls > 0, 'empty qualification is forbidden')
-print(json.dumps({'status': 'passed', 'checks': checks, 'native_calls': calls, 'active_future_gc_checks': active_gc_checks, 'subinterpreter_mode': 'explicit-shared-GIL-isolated-False', 'executable': sys.executable, 'prefix': str(prefix)}))
+print(json.dumps({'status': 'passed', 'checks': checks, 'native_calls': calls, 'active_future_gc_checks': active_gc_checks, 'subinterpreter_mode': mode, 'executable': sys.executable, 'prefix': str(prefix)}))
 '''
 
 
