@@ -892,12 +892,95 @@ fn view_products(source: &Tensor) -> i32 {
     }
 }
 
+fn seeded_gather(tape: &mut Graph, input: &Variable, selected: &Variable, seed: &Tensor) -> bool {
+    let output = crate::tensor::graph::values(&*tape, &*selected);
+    match output {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(matrix) => {
+            let expected = [4.0, 6.0, 4.0, 6.0, 1.0, 3.0, 1.0, 3.0];
+            if !same_values(&matrix, &expected) { return false; }
+        },
+    }
+    let squared = crate::tensor::graph::multiply(&mut *tape, &*selected, &*selected);
+    match squared {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(root) => {
+            for iteration in 0..2 {
+                let done = backward_with(&mut *tape, &root, &*seed);
+                if rejected_shape(done) { return false; }
+                let expected = [24.0, 0.0, 84.0, 32.0, 0.0, 72.0];
+                if !matches_gradient(&*tape, &*input, &expected) { return false; }
+            }
+        },
+    }
+    if rejected_shape(backward_with(&mut *tape, &*selected, &*seed)) { return false; }
+    let direct = [12.0, 0.0, 14.0, 4.0, 0.0, 6.0];
+    return matches_gradient(&*tape, &*input, &direct);
+}
+
+fn gather_once(tape: &mut Graph, input: &Variable, source: &Tensor, rows: i32) -> TensorResult<Variable> {
+    let shape = [2, 2, 2];
+    let steps = [-3, 0, 2];
+    let mapped = crate::tensor::view::strided(&*source, &shape, &steps, 3);
+    match mapped {
+        TensorResult::Err(error) => { return TensorResult::<Variable>::Err(error); },
+        TensorResult::Ok(layout) => {
+            return crate::tensor::graph::gather(&mut *tape, &*input, layout, rows, 4);
+        },
+    }
+}
+
+fn gather_checks(tape: &mut Graph, input: &Variable, source: &Tensor) -> bool {
+    let invalid = gather_once(&mut *tape, &*input, &*source, 3);
+    match invalid {
+        TensorResult::Ok(node) => { return false; },
+        TensorResult::Err(error) => { if !expected_error(error, false) { return false; } },
+    }
+    let mut foreign = crate::tensor::graph::create();
+    let rejected = gather_once(&mut foreign, &*input, &*source, 2);
+    match rejected {
+        TensorResult::Ok(node) => { return false; },
+        TensorResult::Err(error) => {},
+    }
+    if crate::tensor::graph::count(&foreign) != 0 || crate::tensor::graph::count(&*tape) != 1 { return false; }
+    // Grow the layout table and leave the earlier views disconnected.
+    for iteration in 0..3 {
+        let unused = gather_once(&mut *tape, &*input, &*source, 2);
+        match unused {
+            TensorResult::Ok(node) => {},
+            TensorResult::Err(error) => { return false; },
+        }
+    }
+    let selected = gather_once(&mut *tape, &*input, &*source, 2);
+    match selected {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(variable) => {
+            let weights = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+            let made = crate::tensor::from_slice(2, 4, &weights);
+            match made {
+                TensorResult::Err(error) => { return false; },
+                TensorResult::Ok(seed) => { return seeded_gather(&mut *tape, &*input, &variable, &seed); },
+            }
+        },
+    }
+}
+
+fn gather_gradient(source: &Tensor) -> bool {
+    let mut tape = crate::tensor::graph::create();
+    let added = crate::tensor::graph::input(&mut tape, &*source);
+    match added {
+        TensorResult::Err(error) => { return false; },
+        TensorResult::Ok(variable) => { return gather_checks(&mut tape, &variable, &*source); },
+    }
+}
+
 fn tensor_views() -> i32 {
     let numbers = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
     let made = crate::tensor::from_slice(2, 3, &numbers);
     match made {
         TensorResult::Err(error) => { return 238; },
         TensorResult::Ok(source) => {
+            if !gather_gradient(&source) { return 250; }
             let products = view_products(&source);
             if products != 0 { return products; }
             let checked = strided_views(&source);

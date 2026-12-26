@@ -56,6 +56,7 @@ original tensor. A zero stride repeats one element along that axis.
 | `narrow(&mut layout, axis, start, end)` | Keep positions from `start` up to but excluding `end`. |
 | `broadcast(&layout, &shape)` | Create a new layout. Trailing dimensions must match or have input length one. |
 | `read(&layout, &tensor, &indices)` and `read_flat(&layout, &tensor, index)` | Read a checked coordinate or a flat row-major position. |
+| `storage_len(&layout)` and `storage_index(&layout, index)` | Required storage length and the source position for a flat index. An invalid index gives -1. |
 | `sum(&layout, &tensor)` | Add the logical elements in row-major order, counting repetitions. |
 | `matmul(&a, &x, &b, &y)` | Multiply two rank-two views, allocating only the output matrix. |
 | `materialize(&layout, &tensor, rows, columns)` | Copy the logical elements into an independent matrix. |
@@ -74,6 +75,13 @@ For example, 32 rows of 4 inputs, a 4 × 8 weight matrix and a 1 × 8 bias row
 produce 32 rows of 8 outputs. Use `graph::linear_relu` with the same arguments
 to set negative outputs to zero. Each call adds one node and propagates
 gradients to all three inputs. The ReLU derivative at zero is zero.
+
+Use `graph::gather(&mut graph, &input, layout, rows, columns)` to read a
+view into a new matrix in the graph. The graph takes ownership of the layout.
+The input must have the same element count as the original storage, and the
+output shape must match the number of logical elements. Backpropagation adds
+the gradients of all repeated positions. Unselected input positions receive
+zero from this operation.
 
 The `graph::slice_rows` and `graph::concat_rows` operations send gradients
 back to the selected or joined input rows.

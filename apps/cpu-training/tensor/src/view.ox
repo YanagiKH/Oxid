@@ -15,6 +15,7 @@ pub struct Layout { axes: Vec<Axis>, offset: i32, elements: i32, storage: i32 }
 
 pub fn rank(layout: &Layout) -> i32 { return len(&*layout.axes); }
 pub fn count(layout: &Layout) -> i32 { return layout.elements; }
+pub fn storage_len(layout: &Layout) -> i32 { return layout.storage; }
 
 pub fn extent(layout: &Layout, axis: i32) -> TensorResult<i32> {
     if axis < 0 || axis >= rank(&*layout) { return TensorResult::<i32>::Err(Error::Bounds); }
@@ -198,6 +199,12 @@ fn position(layout: &Layout, index: i32) -> i32 {
         remaining = remaining / entry.size;
     }
     return at;
+}
+
+/// Map a flat logical index to storage. Out-of-range indices return -1.
+pub fn storage_index(layout: &Layout, index: i32) -> i32 {
+    if index < 0 || index >= layout.elements { return -1; }
+    return position(&*layout, index);
 }
 
 pub fn read_flat(layout: &Layout, source: &Tensor, index: i32) -> TensorResult<f64> {
