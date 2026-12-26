@@ -14,7 +14,7 @@ use std::process::termination_requested;
 use std::process::wait_for_stdin;
 use std::process::wait_for_termination;
 
-fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8]) -> i32 {
+fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8], timeout: i64) -> i32 {
     let mut used = 0;
     let mut too_long = false;
     while !termination_requested() {
@@ -28,7 +28,7 @@ fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8]) -> i32 {
                         if byte == 10u8 {
                             let mut length = used;
                             if length > 0 && path[length - 1] == 13u8 { length = length - 1; }
-                            let status = crate::jobs::submit(&*path[0..length], too_long || length > 4095, &mut *file_bytes);
+                            let status = crate::jobs::submit(&*path[0..length], too_long || length > 4095, &mut *file_bytes, timeout);
                             if status != 0 { return status; }
                             used = 0;
                             too_long = false;
@@ -43,7 +43,7 @@ fn serve(input: &mut [u8], path: &mut [u8], file_bytes: &mut [u8]) -> i32 {
                 },
                 ReadSomeStatus::Eof => {
                     if used == 0 { return 0; }
-                    return crate::jobs::submit(&*path[0..used], too_long || used > 4095, &mut *file_bytes);
+                    return crate::jobs::submit(&*path[0..used], too_long || used > 4095, &mut *file_bytes, timeout);
                 },
                 ReadSomeStatus::Error(code) => {
                     if code != 4 {
@@ -69,10 +69,8 @@ fn initialized(status: GrowStatus) -> bool {
     }
 }
 
-fn help_requested() -> bool {
-    if arg_count() != 2 { return false; }
-    let mut value = b"      ";
-    let expected = b"--help";
+fn option(expected: &[u8]) -> bool {
+    let mut value = b"            ";
     let copied = arg_bytes(1, &mut value);
     match copied {
         ArgStatus::Copied(length) => {
@@ -88,15 +86,42 @@ fn help_requested() -> bool {
     }
 }
 
+fn timeout_argument() -> i64 {
+    let mut digits = b"          ";
+    let copied = arg_bytes(2, &mut digits);
+    match copied {
+        ArgStatus::Copied(length) => {
+            if length == 0 { return -1i64; }
+            let mut value = 0i64;
+            for index in 0..length {
+                let byte = digits[index];
+                if byte < 48u8 || byte > 57u8 { return -1i64; }
+                value = value * 10i64 + byte.to_i64_checked() - 48i64;
+                if value > 2147483647i64 { return -1i64; }
+            }
+            return value;
+        },
+        ArgStatus::Missing => { return -1i64; },
+        ArgStatus::TooSmall(required) => { return -1i64; },
+        ArgStatus::TooLong => { return -1i64; },
+    }
+}
+
 fn main() -> i32 {
+    let mut timeout = -1i64;
     if arg_count() != 1 {
-        let usage = b"Usage: file-worker [--help] < paths.txt\n";
-        if help_requested() {
+        let usage = b"Usage: file-worker [--help | --timeout-ms N] < paths.txt\n";
+        let help = b"--help";
+        if arg_count() == 2 && option(&help) {
             if crate::report::write(&usage, false) { return 0; }
             return 74;
         }
-        crate::report::write(&usage, true);
-        return 64;
+        let limit = b"--timeout-ms";
+        if arg_count() == 3 && option(&limit) { timeout = timeout_argument(); }
+        if timeout < 0i64 {
+            crate::report::write(&usage, true);
+            return 64;
+        }
     }
     if !enable_termination_notifications() {
         let problem = b"file-worker: could not enable shutdown notifications\n";
@@ -113,5 +138,5 @@ fn main() -> i32 {
         crate::report::write(&problem, true);
         return 74;
     }
-    return serve(&mut input, &mut path, &mut file_bytes);
+    return serve(&mut input, &mut path, &mut file_bytes, timeout);
 }

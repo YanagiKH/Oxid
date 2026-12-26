@@ -113,6 +113,9 @@ static void roundtrip(void) {
     close_checked(&input);
     input = opened(path, (int)sizeof(path) - 1, 10);
     memset(bytes, 0xcc, sizeof bytes);
+    assert(operation(12, &input, NULL, -1).value == EINVAL);
+    assert(operation(12, &input, NULL, 10000).tag == 0);
+    assert(operation(12, &input, NULL, 0).tag == 0);
     result = operation(11, &input, bytes, 3);
     if (result.tag == 2) {
         assert(result.value == 11 && bytes[0] == 0xcc);
