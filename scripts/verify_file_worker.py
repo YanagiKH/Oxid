@@ -77,20 +77,31 @@ def stop_worker(command, cwd, environment, signum, partial):
                 child.wait()
 
 
-def stop_during_read(command, cwd, environment, path):
+def stop_during_read(command, cwd, environment, path, jobs=1):
     with subprocess.Popen(list(map(str, command)), cwd=cwd, env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
-            child.stdin.write(b"empty\nlarge\nempty\n")
+            child.stdin.write(b"empty\n")
             child.stdin.flush()
             require(read_line(child, 15) == b"OK 0 1\n", "worker did not start")
+            # Submit more paths than the configured limit in a single pipe write.
+            child.stdin.write(b"large\n" * (jobs + 2) + b"empty\n")
+            child.stdin.flush()
             deadline = time.monotonic() + 10
             handles = Path("/proc") / str(child.pid) / "fd"
-            while True:
+            samples = 0
+            while samples < 5:
                 require(child.poll() is None and time.monotonic() < deadline,
-                        "worker never opened the large input")
-                if any(handle.resolve() == path for handle in handles.iterdir()):
-                    break
+                        f"worker never reached {jobs} simultaneous inputs")
+                opened = 0
+                for handle in handles.iterdir():
+                    try:
+                        opened += os.readlink(handle) == str(path)
+                    except FileNotFoundError:
+                        continue
+                require(opened <= jobs, f"worker opened {opened} files with a limit of {jobs}")
+                if opened == jobs:
+                    samples += 1
                 time.sleep(0.001)
             child.send_signal(signal.SIGTERM)
             require(child.wait(timeout=5) == 130, "worker failed to stop during a timed read")
@@ -173,7 +184,7 @@ def exercise(command, cwd, environment, *, native):
     run(command, cwd, environment, payload=b"pipe\npipe-link\nfile-link\n",
         stdout=absent * 2 + b"OK 131328 1\n")
     run(command, cwd, environment, stdout=b"")
-    usage = b"Usage: file-worker [--help | --timeout-ms N] < paths.txt\n"
+    usage = b"Usage: file-worker [--jobs N] [--timeout-ms N] < paths.txt\n       file-worker --help\n"
     timed = [*command, "--timeout-ms"]
     for args in ([], [""], ["-1"], ["3s"], ["2147483648"], ["00000000001"], ["1", "2"]):
         run([*timed, *args], cwd, environment, status=64, stdout=b"", stderr=usage)
@@ -189,12 +200,33 @@ def exercise(command, cwd, environment, *, native):
     stop_worker(command, cwd, environment, signal.SIGINT, partial=True)
     cases = ["records-and-retries", "file-and-pipe-links", "eof", "help", "usage", "sigterm", "sigint",
              "timeout-arguments", "expired-read", "timed-multiblock", "timed-sigterm"]
+    parallel = [*command, "--jobs"]
+    for args in ([], [""], ["0"], ["-1"], ["9"], ["x"], ["01", "--jobs", "1"],
+                 ["2", "--timeout-ms"], ["2", "--help"], ["2", "--unknown", "3"]):
+        run([*parallel, *args], cwd, environment, status=64, stdout=b"", stderr=usage)
+    run([*timed, "1", "--timeout-ms", "2"], cwd, environment, status=64, stdout=b"", stderr=usage)
+    run([*parallel, "1"], cwd, environment, payload=b"empty\nfile-link", stdout=b"OK 0 1\nOK 131328 1\n")
+    run([*parallel, "3"], cwd, environment, payload=payload, stdout=expected)
+    run([*parallel, "3"], cwd, environment,
+        payload=b"data with spaces\r\nempty\nfile-link\nempty\npipe\nfile-link\n\0\nempty",
+        stdout=b"OK 131328 1\nOK 0 1\nOK 131328 1\nOK 0 1\n" + absent
+        + b"OK 131328 1\nERR invalid-path 0\nOK 0 1\n")
+    for args in (["--jobs", "8", "--timeout-ms", "0"], ["--timeout-ms", "0", "--jobs", "8"]):
+        run([*command, *args], cwd, environment, payload=b"empty\nfile-link\npipe\nempty\n",
+            stdout=b"ERR timeout 1\n" * 2 + absent + b"ERR timeout 1\n")
+    stop_worker([*parallel, "8"], cwd, environment, signal.SIGINT, partial=True)
+    cases += ["jobs-arguments", "single-job", "parallel-retries", "parallel-order",
+              "parallel-immediate-timeout", "parallel-open-stdin"]
     if native:
         run(command, cwd, environment, payload=b"empty\npipe\nempty\n" * 500,
             stdout=(b"OK 0 1\n" + absent + b"OK 0 1\n") * 500, preexec=limit_files)
         run([*timed, "15000"], cwd, environment, payload=b"file-link\nempty\n" * 32,
             stdout=b"OK 131328 1\nOK 0 1\n" * 32, preexec=limit_files)
-        cases.append("timed-jobs-under-24-descriptors")
+        run([*parallel, "8"], cwd, environment, payload=b"empty\nfile-link\nempty\n" * 500,
+            stdout=b"OK 0 1\nOK 131328 1\nOK 0 1\n" * 500, preexec=limit_files)
+        closed_output([*parallel, "8"], cwd, environment)
+        cases += ["timed-jobs-under-24-descriptors", "parallel-1500-under-24-descriptors",
+                  "parallel-closed-output"]
         closed_output(command, cwd, environment)
         cases += ["1500-jobs-under-24-descriptors", "closed-output"]
         if platform.system() == "Linux":
@@ -206,7 +238,13 @@ def exercise(command, cwd, environment, *, native):
                 run([*timed, "200"], cwd, environment, payload=b"large\nempty\n",
                     stdout=b"ERR timeout 1\nOK 0 1\n")
                 require(time.monotonic() - started >= 0.19, "worker expired its read too early")
-                stop_during_read([*timed, "60000"], cwd, environment, large.resolve())
+                run([*parallel, "3", "--timeout-ms", "300"], cwd, environment,
+                    payload=b"large\nempty\nfile-link\nempty\n",
+                    stdout=b"ERR timeout 1\nOK 0 1\nOK 131328 1\nOK 0 1\n")
+                for jobs in (1, 3, 8):
+                    stop_during_read([*timed, "60000", "--jobs", str(jobs)],
+                                     cwd, environment, large.resolve(), jobs)
+                cases += ["parallel-independent-deadlines", "sigterm-with-3-files", "sigterm-with-8-files"]
             finally:
                 large.unlink()
             cases += ["timeout-and-next-job", "sigterm-during-read"]
