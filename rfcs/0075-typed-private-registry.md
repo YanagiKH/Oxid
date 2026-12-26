@@ -2,11 +2,10 @@
 
 ## Supported workflow
 
-Linux typed projects can publish and consume immutable library releases from an
-explicit `file:///` registry. The workflow includes aliases, transitive
-dependencies, multiple versions, verified caching, project/workspace locks and
-portable source bundles. It remains experimental. HTTPS registries, search,
-mirrors, publisher authentication and registry features are outside this contract.
+Typed projects on Linux and macOS can publish immutable library releases to a
+file registry and consume them from a file registry or an HTTPS server. The
+workflow includes aliases, transitive dependencies, multiple versions, verified
+caching, project/workspace locks and portable source bundles.
 
 `oxid registry init NEW_DIRECTORY` creates a registry and refuses an existing
 destination. `oxid publish --registry file:///DIRECTORY` publishes a library
@@ -16,17 +15,43 @@ Publication requires a matching complete author lock, explicit
 The default entry is `src/lib.ox`. Normal library and declared-test entries are
 checked before publication. No test body, hook, build script or user program runs.
 
-A consumer declares a dependency with three required fields:
+For HTTPS publication, use `oxid publish --registry HTTPS_BASE --token-env NAME`.
+The author supplies a publish token and dependencies from the same origin.
+After local verification the client sends the canonical archive in one
+`PUT /packages/NAME/VERSION/artifact.tar` with `If-None-Match: *`,
+`Content-Type: application/x-tar` and the lowercase `X-Oxid-SHA256` digest.
+The server requires a declared length of at most 64 MiB. It calls
+`oxid registry import FILE_URI PACKAGE VERSION ARCHIVE --sha256 HEX` to verify
+the format, manifest identity, canonical encoding and digest, derive the
+release record and atomically create the release directory. Import does not
+run the author's code. Creation returns HTTP 201. An existing release returns
+HTTP 412. The client reads back both the record and the archive before
+reporting success. A failed readback leaves the published version in place.
+
+A file registry dependency has three required fields.
 
 ```toml
 [dependencies]
 math = { registry = "file:///srv/oxid", package = "math", version = "1.2.0" }
 ```
 
+For HTTPS, a fourth field, `sha256`, binds the artifact to 64 lowercase hexadecimal
+digits. The version must be exact. Use a lowercase DNS name or dotted IPv4
+address, an optional decimal port and plain path segments. Credentials, queries,
+fragments, escaped paths, dot segments and trailing slashes are rejected.
+
+`oxid registry fetch HTTPS_BASE PACKAGE VERSION --sha256 HEX` admits one release.
+The caller may supply `--token-env NAME`. A manifest cannot choose credentials,
+request a download or follow a redirect. Each transitive dependency needs a
+separate fetch with its own trusted digest. An existing cache entry must match
+the request, record, archive and extracted files. Once locked, `oxid registry
+repair-cache HTTPS_BASE --all` restores releases from this origin using the
+recorded digest and length of each artifact. Both commands preserve the lock.
+
 Unknown, duplicate or mixed descriptor fields are refused. Package names use
 at most 64 lowercase ASCII letters, digits, `_` or `-`, starting with a letter.
 Versions have exactly three canonical unsigned 32-bit decimal components.
-A dependency may use a compatible range such as `^1.2.0`. An existing lock
+A file registry dependency may use a compatible range such as `^1.2.0`. An existing lock
 pins its exact release until a compatible update is requested. Leading zeroes,
 prereleases and build metadata are unsupported.
 Aliases keep the existing package namespace rules. Quoted string dependencies
@@ -98,7 +123,7 @@ Cache reuse does not contact the registry and does not trust a marker alone.
 ## Commands and locks
 
 Ordinary check, run, build, test and lock operations may materialize a missing
-exact release. Plain commands do not create a lock automatically. An existing
+exact release from a file registry. Plain commands do not create a lock automatically. An existing
 lock remains authoritative. `--locked`, `--offline` and `--frozen` never fetch,
 including from a local file registry. Default documentation, doctor and editor
 operations are registry no-fetch too. Existing Git command behavior is preserved.

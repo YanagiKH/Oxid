@@ -337,7 +337,8 @@ fn manifest_capacity_kind(
                 alias.capacity()
                     + dependency.source.capacity()
                     + dependency.name.capacity()
-                    + dependency.version.capacity(),
+                    + dependency.version.capacity()
+                    + dependency.sha256.as_ref().map_or(0, String::capacity),
             )?;
         }
     }
@@ -380,6 +381,7 @@ pub(super) fn replacement_bound(entries: &[(String, Dependency)]) -> Result<usiz
                 + 4096
                 + dependency.name.len() * 2
                 + dependency.version.len() * 2
+                + dependency.sha256.as_ref().map_or(0, String::len) * 2
                 + 256,
         )?;
     }
