@@ -174,6 +174,10 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             command.append("-DOXID_SCALAR_TERMINATION")
         if runtime == DEFAULT_RUNTIME and b"\ndeclare void @__oxid_bytebuf_start()\n" in module:
             command.append("-DOXID_SCALAR_HEAP")
+            if (b"call i32 @__oxid_scalar_file_open(i32 23," in module
+                    or b"call i64 @__oxid_scalar_file_io(i32 24," in module
+                    or b"call i64 @__oxid_scalar_file_io(i32 25," in module):
+                command.append("-DOXID_CHILD_RUNTIME")
             if b"\n@__oxid_record_vector_schemas = " in module:
                 command.append("-DOXID_RECORD_VECTOR_SCHEMAS")
             if b"\ndeclare i64 @__oxid_scalar_environment_bytes(ptr, i32, ptr, i32)\n" in module:

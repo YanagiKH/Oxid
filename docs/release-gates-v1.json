@@ -82,7 +82,7 @@
         "Migration tooling explicitly reports unsupported features, and Python native extensions support standard packaging."
       ],
       "remaining": [
-        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks and caller-owned batches. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts standalone i32 and bool functions. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration of dependent Rust code remain incomplete."
+        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks and caller-owned batches. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts i32 and bool functions with direct calls within one source file. Resource-bearing ownership, callbacks from Oxid source, broader ABI support and migration of dependent Rust code remain incomplete."
       ]
     },
     {
@@ -94,7 +94,7 @@
         "Reproducible same-target C1/C2/C3 compiler rebuilds demonstrate a C2/C3 fixed point and compile other supported programs."
       ],
       "remaining": [
-        "The Oxid-authored native compiler reproducibly rebuilds its own Linux compiler source and can rebuild from an offline seed package. Rebuilding the complete Oxid toolchain and standard library and publishing and qualifying their seeds remain incomplete."
+        "The Oxid-authored native compiler reproducibly rebuilds its own Linux compiler source and can rebuild from an offline seed package. On Linux with glibc 2.34 or newer the rebuilt compiler can build the retry application. Rebuilding the complete Oxid toolchain and standard library and publishing and qualifying their seeds remain incomplete."
       ]
     },
     {
