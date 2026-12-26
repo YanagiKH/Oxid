@@ -63,7 +63,7 @@ int32_t oxid_tls_client(int fd, const uint8_t *ip, const char *host, void **out)
 int32_t oxid_tls_handshake(void *session);
 void oxid_tls_free_session(void *session);
 #endif
-enum { OXID_HANDSHAKING = -3 };
+enum { OXID_HANDSHAKING = -3, OXID_RESOLVING = -4 };
 
 /* Accept exactly four canonical decimal octets and a nonzero decimal port.
  * Never pass untrusted input to a resolver. */
@@ -110,11 +110,14 @@ static int connect_status(int error) {
 
 #ifdef OXID_CLIENT_TLS
 #include <netdb.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
 
-/* Keep the validated reference identity for both SNI and certificate checks.
- * DNS lookup is explicit and synchronous. The connection stays nonblocking. */
-static int resolve_tls_host(const uint8_t *bytes, int32_t length, char *host,
-    struct sockaddr_in *out) {
+/* Validate the name and port before starting any lookup. AI_NUMERICHOST
+ * only parses numeric spellings and never consults a name server. */
+static int parse_tls_host(const uint8_t *bytes, int32_t length, char *host,
+    uint16_t *service) {
     if (!bytes || length < 3 || length > 259) return EINVAL;
     int32_t end = 0;
     int label = 0;
@@ -158,8 +161,17 @@ static int resolve_tls_host(const uint8_t *bytes, int32_t length, char *host,
         return EINVAL;
     }
     if (error != EAI_NONAME) return error == EAI_MEMORY ? ENOMEM : EIO;
-    hints.ai_flags = 0;
-    error = getaddrinfo(host, NULL, &hints, &addresses);
+    *service = (uint16_t)port;
+    return 0;
+}
+
+static int resolve_tls_host(const char *host, uint16_t port, struct sockaddr_in *out) {
+    struct addrinfo hints = {0};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    struct addrinfo *addresses = NULL;
+    int error = getaddrinfo(host, NULL, &hints, &addresses);
     if (error) {
         if (error == EAI_AGAIN) return EAGAIN;
         if (error == EAI_NONAME) return ENOENT;
@@ -178,7 +190,88 @@ static int resolve_tls_host(const uint8_t *bytes, int32_t length, char *host,
     freeaddrinfo(addresses);
     return result;
 }
+
+/* The endpoint and the detached worker have one reference each. Only the
+ * endpoint touches TLS or starts TCP. Closing during a lookup cannot connect
+ * a reused descriptor, even when the system resolver returns much later. */
+enum { OXID_MAX_LOOKUPS = 8 };
+static _Atomic unsigned live_lookups;
+typedef struct {
+    _Atomic unsigned references;
+    _Atomic int done;
+    char host[254];
+    uint16_t port;
+    struct sockaddr_in address;
+    int error;
+    void *session;
+} oxid_lookup;
+
+static void release_lookup(oxid_lookup *lookup) {
+    if (atomic_fetch_sub(&lookup->references, 1) == 1) {
+        free(lookup);
+        atomic_fetch_sub(&live_lookups, 1);
+    }
+}
+
+static void *lookup_worker(void *context) {
+    oxid_lookup *lookup = context;
+    int error = resolve_tls_host(lookup->host, lookup->port, &lookup->address);
+    /* Error 11 is reserved for an unfinished poll. */
+    lookup->error = error == EAGAIN ? EHOSTUNREACH : error;
+    atomic_store_explicit(&lookup->done, 1, memory_order_release);
+    release_lookup(lookup);
+    return NULL;
+}
+
+static int begin_lookup(const char *host, uint16_t port, void **slot) {
+    if (atomic_fetch_add(&live_lookups, 1) >= OXID_MAX_LOOKUPS) {
+        atomic_fetch_sub(&live_lookups, 1);
+        return EAGAIN;
+    }
+    oxid_lookup *lookup = calloc(1, sizeof(*lookup));
+    if (!lookup) {
+        atomic_fetch_sub(&live_lookups, 1);
+        return ENOMEM;
+    }
+    atomic_init(&lookup->references, 2);
+    atomic_init(&lookup->done, 0);
+    memcpy(lookup->host, host, strlen(host) + 1);
+    lookup->port = port;
+    lookup->session = *slot;
+    pthread_attr_t attr;
+    int error = pthread_attr_init(&attr);
+    if (!error) {
+        pthread_t thread;
+        error = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (!error) error = pthread_attr_setstacksize(&attr, 1024 * 1024);
+        if (!error) error = pthread_create(&thread, &attr, lookup_worker, lookup);
+        pthread_attr_destroy(&attr);
+    }
+    if (error) {
+        free(lookup);
+        atomic_fetch_sub(&live_lookups, 1);
+        return error;
+    }
+    *slot = lookup;
+    return 0;
+}
+
+/* Only OXID_RESOLVING stores a lookup in the endpoint's TLS slot. */
+void oxid_connect_free_session(void *slot, int32_t state) {
+    if (state == OXID_RESOLVING) {
+        oxid_lookup *lookup = slot;
+        slot = lookup->session;
+        release_lookup(lookup);
+    }
+    oxid_tls_free_session(slot);
+}
 #endif
+
+static int begin_tcp(oxid_socket handle, const struct sockaddr_in *address) {
+    if (connect(handle, (const struct sockaddr *)address, sizeof(*address)) == 0) return 0;
+    int error = connect_status(socket_error());
+    return error == 4 ? 11 : error;
+}
 
 int32_t oxid_connect_open(const uint8_t *bytes, int32_t length, int32_t resolve_host,
     uintptr_t *socket_out, int32_t *state, void **tls) {
@@ -186,11 +279,13 @@ int32_t oxid_connect_open(const uint8_t *bytes, int32_t length, int32_t resolve_
     int error;
 #ifdef OXID_CLIENT_TLS
     char host[254];
+    uint16_t port = 0;
 #endif
     if (resolve_host) {
 #ifdef OXID_CLIENT_TLS
-        if (!tls) return EINVAL;
-        error = resolve_tls_host(bytes, length, host, &address);
+        if (!tls || (resolve_host != 1 && resolve_host != 2)) return EINVAL;
+        error = parse_tls_host(bytes, length, host, &port);
+        if (!error && resolve_host == 1) error = resolve_tls_host(host, port, &address);
 #else
         return 38;
 #endif
@@ -211,7 +306,7 @@ int32_t oxid_connect_open(const uint8_t *bytes, int32_t length, int32_t resolve_
     }
     if (tls) {
 #ifdef OXID_CLIENT_TLS
-        error = oxid_tls_client(handle, (const uint8_t *)&address.sin_addr,
+        error = oxid_tls_client(handle, resolve_host ? NULL : (const uint8_t *)&address.sin_addr,
                                 resolve_host ? host : NULL, tls);
 #else
         error = 38;
@@ -221,10 +316,20 @@ int32_t oxid_connect_open(const uint8_t *bytes, int32_t length, int32_t resolve_
             return error;
         }
     }
-    if (connect(handle, (const struct sockaddr *)&address, sizeof(address)) != 0) {
-        error = connect_status(socket_error());
-        if (error == 4) error = 11;
+#ifdef OXID_CLIENT_TLS
+    if (resolve_host == 2) {
+        error = begin_lookup(host, port, tls);
+        if (error) {
+            oxid_tls_free_session(*tls);
+            release_socket(handle);
+            return error;
+        }
+        *socket_out = (uintptr_t)handle;
+        *state = OXID_RESOLVING;
+        return 0;
     }
+#endif
+    error = begin_tcp(handle, &address);
     if (error && error != 11) {
 #ifdef OXID_CLIENT_TLS
         if (tls) oxid_tls_free_session(*tls);
@@ -266,7 +371,19 @@ static int32_t poll_tcp(uintptr_t raw) {
 
 /* Only TCP completion reads SO_ERROR. Later polls drive the TLS handshake
  * or return the stored result, never restarting either stage. */
-int32_t oxid_connect_poll(uintptr_t raw, void *tls, int32_t *state) {
+int32_t oxid_connect_poll(uintptr_t raw, void **slot, int32_t *state) {
+#ifdef OXID_CLIENT_TLS
+    if (*state == OXID_RESOLVING) {
+        oxid_lookup *lookup = *slot;
+        if (!atomic_load_explicit(&lookup->done, memory_order_acquire)) return 11;
+        *slot = lookup->session;
+        int error = lookup->error;
+        if (!error) error = begin_tcp((oxid_socket)raw, &lookup->address);
+        release_lookup(lookup);
+        *state = error ? error : OXID_HANDSHAKING;
+    }
+#endif
+    void *tls = slot ? *slot : NULL;
     if (*state == 11) {
         *state = poll_tcp(raw);
         if (!*state && tls) *state = OXID_HANDSHAKING;

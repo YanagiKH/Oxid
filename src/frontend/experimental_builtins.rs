@@ -69,9 +69,10 @@ pub(in crate::frontend) enum Item {
     PollConnect,
     ConnectTlsIpv4,
     ConnectTlsHost,
+    ConnectTlsHostAsync,
 }
 impl Item {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -127,6 +128,7 @@ impl Item {
         Self::PollConnect,
         Self::ConnectTlsIpv4,
         Self::ConnectTlsHost,
+        Self::ConnectTlsHostAsync,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -172,6 +174,7 @@ impl Item {
             Self::PollConnect => "poll_connect",
             Self::ConnectTlsIpv4 => "connect_tls_ipv4",
             Self::ConnectTlsHost => "connect_tls_host",
+            Self::ConnectTlsHostAsync => "connect_tls_host_async",
             Self::TryWait => "try_wait",
             Self::Spawn => "spawn",
             Self::AllocationId => "allocation_id",
@@ -222,6 +225,7 @@ impl Item {
             | Self::ConnectIpv4
             | Self::ConnectTlsIpv4
             | Self::ConnectTlsHost
+            | Self::ConnectTlsHostAsync
             | Self::TryWait
             | Self::Terminate
             | Self::PollConnect
@@ -254,6 +258,7 @@ impl Item {
                     | Self::ConnectIpv4
                     | Self::ConnectTlsIpv4
                     | Self::ConnectTlsHost
+                    | Self::ConnectTlsHostAsync
                     | Self::PollConnect
             ) =>
             {
@@ -320,6 +325,7 @@ impl Item {
             Self::PollConnect => Function::PollConnect,
             Self::ConnectTlsIpv4 => Function::ConnectTlsIpv4,
             Self::ConnectTlsHost => Function::ConnectTlsHost,
+            Self::ConnectTlsHostAsync => Function::ConnectTlsHostAsync,
             Self::TryWait => Function::TryWait,
             Self::Spawn => Function::Spawn,
             Self::AllocationId => Function::AllocationId,
@@ -470,6 +476,7 @@ pub(in crate::frontend) enum Function {
     PollConnect,
     ConnectTlsIpv4,
     ConnectTlsHost,
+    ConnectTlsHostAsync,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -513,7 +520,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -561,6 +568,7 @@ impl Function {
         Self::PollConnect,
         Self::ConnectTlsIpv4,
         Self::ConnectTlsHost,
+        Self::ConnectTlsHostAsync,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -599,6 +607,7 @@ impl Function {
             Self::PollConnect => Item::PollConnect,
             Self::ConnectTlsIpv4 => Item::ConnectTlsIpv4,
             Self::ConnectTlsHost => Item::ConnectTlsHost,
+            Self::ConnectTlsHostAsync => Item::ConnectTlsHostAsync,
             Self::TryWait => Item::TryWait,
             Self::Spawn => Item::Spawn,
             Self::AllocationId => Item::AllocationId,
@@ -645,6 +654,7 @@ impl Function {
             | Self::ConnectIpv4
             | Self::ConnectTlsIpv4
             | Self::ConnectTlsHost
+            | Self::ConnectTlsHostAsync
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll
             | Self::Close
@@ -697,7 +707,9 @@ impl Function {
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
             | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn | ConnectIpv4
-            | ConnectTlsIpv4 | ConnectTlsHost => ([bytes(BorrowKind::Shared), unit, unit], 1),
+            | ConnectTlsIpv4 | ConnectTlsHost | ConnectTlsHostAsync => {
+                ([bytes(BorrowKind::Shared), unit, unit], 1)
+            }
             ReadVariable => (
                 [
                     bytes(BorrowKind::Shared),
@@ -828,6 +840,7 @@ impl Item {
             Self::PollConnect => POLL_CONNECT_ITEM_BIT,
             Self::ConnectTlsIpv4 => CONNECT_TLS_ITEM_BIT,
             Self::ConnectTlsHost => TLS_HOST_ITEM_BIT,
+            Self::ConnectTlsHostAsync => 71,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
             Self::EnableTermination

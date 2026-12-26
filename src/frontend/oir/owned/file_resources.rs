@@ -77,6 +77,7 @@ pub(in crate::frontend::oir::owned) enum FileOpenMode {
     Connect,
     ConnectTls,
     ConnectTlsHost,
+    ConnectTlsHostAsync,
 }
 
 pub(in crate::frontend::oir::owned) enum OpenValue {
@@ -375,12 +376,19 @@ impl Heap {
         *fuel = fuel.checked_sub(work).ok_or(Failure::Fuel)?;
         if matches!(
             mode,
-            FileOpenMode::Connect | FileOpenMode::ConnectTls | FileOpenMode::ConnectTlsHost
+            FileOpenMode::Connect
+                | FileOpenMode::ConnectTls
+                | FileOpenMode::ConnectTlsHost
+                | FileOpenMode::ConnectTlsHostAsync
         ) {
             return self.connect_ipv4(
                 path,
                 !matches!(mode, FileOpenMode::Connect),
-                matches!(mode, FileOpenMode::ConnectTlsHost),
+                match mode {
+                    FileOpenMode::ConnectTlsHost => 1,
+                    FileOpenMode::ConnectTlsHostAsync => 2,
+                    _ => 0,
+                },
             );
         }
         if matches!(mode, FileOpenMode::Child) {
@@ -469,7 +477,8 @@ impl Heap {
                 | match mode {
                     FileOpenMode::Connect
                     | FileOpenMode::ConnectTls
-                    | FileOpenMode::ConnectTlsHost => {
+                    | FileOpenMode::ConnectTlsHost
+                    | FileOpenMode::ConnectTlsHostAsync => {
                         unreachable!("socket opened separately")
                     }
                     FileOpenMode::Child => unreachable!("child spawned separately"),

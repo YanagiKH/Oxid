@@ -646,6 +646,13 @@ Oxid looks up the name with the system resolver, connects to the first IPv4
 address and verifies the certificate against the original name. The lookup
 can block. Use the numeric API for certificates issued to an IP address.
 
+To keep working while the system looks up a name, call
+`std::net::connect_tls_host_async` with the same address. Call
+`std::net::poll_connect` on the returned file until it succeeds. Error 11
+means the lookup, connection or TLS handshake is still pending. Other errors
+end the attempt. Close the file to cancel. If all eight lookup slots are
+busy, opening the file returns error 11. Try opening it again later.
+
 Install the OpenSSL 3 development headers before building the client.
 OpenSSL checks the system trust store. For a private server, set
 `SSL_CERT_FILE` to a PEM file containing the trusted CA certificate.
