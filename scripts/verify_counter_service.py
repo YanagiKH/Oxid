@@ -161,6 +161,21 @@ def race(port, current, context=None):
     return winner
 
 
+def oversized_body(port):
+    # Leave more than one read buffer pending when the server rejects the
+    # headers. A reset after the response is also a failure.
+    content = b"x" * 16384
+    headers = (b"PUT /counter HTTP/1.1\r\nHost: localhost\r\n"
+               b"Content-Length: 16384\r\nConnection: close\r\n\r\n")
+    with socket.create_connection((HOST, port), timeout=5) as client:
+        client.sendall(headers + content)
+        client.shutdown(socket.SHUT_WR)
+        reply = http.client.HTTPResponse(client)
+        reply.begin()
+        require(response(reply) == (413, {"error": True}), "missing oversized request response")
+        require(client.recv(1) == b"", "expected an orderly close after 413")
+
+
 def connections(port, value):
     with ExitStack() as stack:
         def connect():
@@ -296,6 +311,88 @@ def pooled_requests(command, cwd, env):
     return ["sqlite-read-pool", "sqlite-writer-queue", "sqlite-reuse-after-exhaustion"]
 
 
+def interrupted_transaction(command, cwd, env):
+    """Stop the service after SQLite writes the journal but before it can commit."""
+    database = cwd / "counter.sqlite3"
+    journal = cwd / "counter.sqlite3-journal"
+    children = []
+    with test_identity() as (identity, cert, _):
+        trust = ssl.create_default_context(cafile=str(cert))
+        options = {"identity": identity, "context": trust, "sqlite": True}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with serving(command, cwd, env, 0, signum=signal.SIGKILL, processes=children, **options) as port:
+                server = children[0]
+                require(update(port, 0, 41, trust) == (200, {"value": 41}), "initial commit failed")
+                reader = sqlite3.connect(database, isolation_level=None, timeout=2)
+                try:
+                    reader.execute("BEGIN")
+                    require(reader.execute("SELECT value FROM counter").fetchone() == (41,), "wrong baseline")
+                    # A shared read lock allows the writer to journal a change but
+                    # prevents it from updating the main database file.
+                    for _ in range(10):
+                        paused = False
+                        future = pool.submit(update, port, 41, 99, trust)
+                        deadline = time.monotonic() + 5
+                        while not future.done():
+                            require(time.monotonic() < deadline, "no write observed")
+                            try:
+                                pending = journal.stat().st_size > 512
+                            except FileNotFoundError:
+                                pending = False
+                            if not pending:
+                                time.sleep(.0005)
+                                continue
+                            server.send_signal(signal.SIGSTOP)
+                            pid, status = os.waitpid(server.pid, os.WUNTRACED)
+                            require(pid == server.pid and os.WIFSTOPPED(status), "server did not pause")
+                            if journal.exists() and journal.stat().st_size > 512 and not future.done():
+                                paused = True
+                                break
+                            server.send_signal(signal.SIGCONT)
+                        if paused:
+                            break
+                        require(future.result() == (503, {"error": True}), "unexpected blocked commit")
+                    else:
+                        raise ValueError("could not interrupt an in-flight SQLite update")
+                    server.kill()
+                    require(server.wait(timeout=5) == -signal.SIGKILL, "server did not stop")
+                    require(journal.stat().st_size > 512, "no interrupted journal")
+                    try:
+                        future.result(timeout=5)
+                    except (ConnectionError, http.client.RemoteDisconnected, ssl.SSLEOFError):
+                        pass
+                    else:
+                        raise ValueError("interrupted request returned a response")
+                finally:
+                    reader.close()
+        with serving(command, cwd, env, 41, **options) as port, ThreadPoolExecutor(max_workers=1) as pool:
+            # A short transaction in another process may delay publication.
+            # Once it ends, the pending update must commit exactly once.
+            reader = sqlite3.connect(database, isolation_level=None, timeout=2)
+            try:
+                reader.execute("BEGIN")
+                require(reader.execute("SELECT value FROM counter").fetchone() == (41,), "lost commit")
+                pending = pool.submit(update, port, 41, 42, trust)
+                deadline = time.monotonic() + 5
+                while not journal.exists():
+                    require(not pending.done() and time.monotonic() < deadline, "no pending journal")
+                    time.sleep(.001)
+                time.sleep(.06)
+                reader.execute("ROLLBACK")
+            finally:
+                reader.close()
+            require(pending.result(timeout=5) == (200, {"value": 42}), "write failed after crash")
+            metrics(port, trust, updates=1, busy=0, timeouts=0)
+        check = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)
+        try:
+            require(check.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "bad recovery")
+            require(check.execute("SELECT id,value FROM counter").fetchall() == [(1, 42)], "lost commit")
+        finally:
+            check.close()
+    database.unlink()
+    return ["sqlite-kill-during-update", "sqlite-restart-after-interruption", "sqlite-short-reader-lock"]
+
+
 def database_requests(command, cwd, env, native):
     database = cwd / "counter.sqlite3"
     with test_identity() as (identity, cert, _):
@@ -395,6 +492,8 @@ def exercise(command, cwd, env, native):
             metrics(port, reads=3, updates=2, conflicts=8, busy=0)
             cases += ["eight-simultaneous-updates", "metrics"]
             if native:
+                oversized_body(port)
+                cases.append("oversized-body-orderly-close")
                 connections(port, winner)
                 metrics(port, peak=8, timeouts=1)
                 cases.append("metrics-timeout")
@@ -448,6 +547,8 @@ def exercise(command, cwd, env, native):
     if platform.system() == "Linux":
         cases += secure_requests(command, cwd, env)
         cases += database_requests(command, cwd, env, native)
+        if native:
+            cases += interrupted_transaction(command, cwd, env)
     return cases
 
 

@@ -269,11 +269,15 @@ build Rust code.
 
 ### Convert standalone Rust functions
 
-Save this Rust function in `range.rs`.
+Save these Rust functions in `range.rs`.
 
 ```rust
 pub fn clamp(x: i32, low: i32, high: i32) -> i32 {
-    if x < low { low } else if x > high { high } else { x }
+    if x < low { low } else { at_most(x, high) }
+}
+
+fn at_most(x: i32, high: i32) -> i32 {
+    if x > high { high } else { x }
 }
 ```
 
@@ -289,14 +293,18 @@ compare both versions with your own tests.
 
 Use `i32` and `bool` parameters and results, immutable bindings, comparisons,
 logical operators and a final expression or `return`. A conditional result
-needs both `if` and `else` branches. Public functions stay public. For addition,
+needs both `if` and `else` branches. Public functions stay public.
+Functions can call each other directly by name within the same file,
+including recursive calls and calls to functions declared later.
+For addition,
 subtraction, multiplication, division, remainder or negating a variable, add
 `--checked-arithmetic`. Oxid reports integer overflow even in optimized builds.
 Check code that depends on Rust's wrapping or panic behavior before porting it.
 
 The command rejects the entire input if a function needs manual changes.
-Examples include calls, mutable parameters, borrowed values, lifetimes, trait
-bounds, unsafe blocks, attributes, documentation comments and macros. Ordinary
+Examples include methods, indirect calls, calls to external or qualified names,
+mutable parameters, borrowed values, lifetimes, trait bounds, unsafe blocks,
+attributes, documentation comments and macros. Ordinary
 comments are omitted. Each file can contain up to 64 KiB of source, 256 Rust
 tokens and 24 nested groups.
 

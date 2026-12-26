@@ -1,6 +1,11 @@
 //! Translate only closed scalar functions. Unsupported syntax rejects the entire file.
 use proc_macro2::{TokenStream, TokenTree};
-use std::{fs, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::Path,
+};
 use syn::{visit::Visit, BinOp, Expr, FnArg, Item, Lit, Pat, ReturnType, Stmt, Type, UnOp};
 
 const MAX_BYTES: u64 = 64 * 1024;
@@ -33,16 +38,33 @@ pub(super) fn module(path: &Path, checked: bool) -> Result<String, String> {
     if file.items.is_empty() {
         return Err("expected at least one function".into());
     }
-    let mut output = String::new();
+    // Collect the whole file first so a forward call has the same meaning
+    // as a call to a preceding declaration. No dependencies are loaded.
+    let mut signatures = BTreeMap::new();
+    let mut functions = Vec::new();
     for item in &file.items {
         let Item::Fn(function) = item else {
             return Err("only standalone functions can be converted. Move imports, types, constants and macros to a separate file".into());
         };
+        let id = &function.sig.ident;
+        if signatures
+            .insert(id.to_string(), function.sig.inputs.len())
+            .is_some()
+        {
+            return Err(format!(
+                "line {}: duplicate function {id}",
+                id.span().start().line
+            ));
+        }
+        functions.push(function);
+    }
+    let mut output = String::new();
+    for function in functions {
         let name = &function.sig.ident;
         if !output.is_empty() {
             output.push('\n');
         }
-        emit_function(function, checked, &mut output)
+        emit_function(function, checked, &signatures, &mut output)
             .map_err(|e| format!("line {}: function {name}: {e}", name.span().start().line))?;
     }
     crate::frontend::check_generated_module(&output)
@@ -107,7 +129,24 @@ fn binding(pat: &Pat) -> Unsupported<String> {
     Err("use an immutable name without a pattern")
 }
 
-fn emit_function(f: &syn::ItemFn, checked: bool, out: &mut String) -> Unsupported<()> {
+#[derive(Clone)]
+struct Scope<'a> {
+    checked: bool,
+    functions: &'a BTreeMap<String, usize>,
+    locals: BTreeSet<String>,
+}
+
+fn emit_function(
+    f: &syn::ItemFn,
+    checked: bool,
+    functions: &BTreeMap<String, usize>,
+    out: &mut String,
+) -> Unsupported<()> {
+    let mut scope = Scope {
+        checked,
+        functions,
+        locals: BTreeSet::new(),
+    };
     let sig = &f.sig;
     if !matches!(sig.safety, syn::Safety::Default) || sig.abi.is_some() || sig.variadic.is_some() {
         return Err("unsafe code and external calling conventions require manual review");
@@ -128,7 +167,11 @@ fn emit_function(f: &syn::ItemFn, checked: bool, out: &mut String) -> Unsupporte
         let FnArg::Typed(arg) = input else {
             return Err("methods require manual review");
         };
-        params.push(format!("{}: {}", binding(&arg.pat)?, scalar(&arg.ty)?));
+        let param = binding(&arg.pat)?;
+        if !scope.locals.insert(param.clone()) {
+            return Err("duplicate parameter name");
+        }
+        params.push(format!("{param}: {}", scalar(&arg.ty)?));
     }
     let ReturnType::Type(_, ty) = &sig.output else {
         return Err("specify an i32 or bool return type");
@@ -139,20 +182,21 @@ fn emit_function(f: &syn::ItemFn, checked: bool, out: &mut String) -> Unsupporte
         params.join(", "),
         scalar(ty)?
     ));
-    emit_block(&f.block, checked, "    ", out)?;
+    emit_block(&f.block, &scope, "    ", out)?;
     out.push_str("}\n");
     Ok(())
 }
 
 fn emit_block(
     block: &syn::Block,
-    checked: bool,
+    scope: &Scope<'_>,
     indent: &str,
     out: &mut String,
 ) -> Unsupported<()> {
     let Some((Stmt::Expr(tail, semi), statements)) = block.stmts.split_last() else {
         return Err("end the block with a value or return statement");
     };
+    let mut block_scope = scope.clone();
     for stmt in statements {
         let Stmt::Local(local) = stmt else {
             return Err("only immutable let bindings may precede the result");
@@ -161,11 +205,14 @@ fn emit_block(
         if init.diverge.is_some() || local.modifiers.require_empty().is_err() {
             return Err("let modifiers and let-else require manual review");
         }
-        let target = match &local.pat {
-            Pat::Type(typed) => format!("{}: {}", binding(&typed.pat)?, scalar(&typed.ty)?),
-            pat => binding(pat)?,
+        let (local_name, annotation) = match &local.pat {
+            Pat::Type(typed) => (binding(&typed.pat)?, format!(": {}", scalar(&typed.ty)?)),
+            pat => (binding(pat)?, String::new()),
         };
-        let value = expression(&init.expr, checked)?;
+        // A binding starts after its initializer and ends at this block.
+        let value = expression(&init.expr, &block_scope)?;
+        let target = format!("{local_name}{annotation}");
+        block_scope.locals.insert(local_name);
         out.push_str(&format!("{indent}let {target} = {value};\n"));
     }
     let result = match tail {
@@ -173,39 +220,39 @@ fn emit_block(
         _ if semi.is_none() => tail,
         _ => return Err("remove the final semicolon or use return"),
     };
-    emit_result(result, checked, indent, out)
+    emit_result(result, &block_scope, indent, out)
 }
 
-fn emit_result(expr: &Expr, checked: bool, indent: &str, out: &mut String) -> Unsupported<()> {
+fn emit_result(expr: &Expr, scope: &Scope<'_>, indent: &str, out: &mut String) -> Unsupported<()> {
     if let Expr::If(branch) = expr {
         let (_, otherwise) = branch
             .else_branch
             .as_ref()
             .ok_or("a conditional result requires else")?;
-        let condition = expression(&branch.cond, checked)?;
+        let condition = expression(&branch.cond, scope)?;
         let nested = format!("{indent}    ");
         out.push_str(&format!("{indent}if {condition} {{\n"));
-        emit_block(&branch.then_branch, checked, &nested, out)?;
+        emit_block(&branch.then_branch, scope, &nested, out)?;
         out.push_str(&format!("{indent}}} else {{\n"));
         match otherwise.as_ref() {
             Expr::Block(block) if block.label.is_none() => {
-                emit_block(&block.block, checked, &nested, out)?
+                emit_block(&block.block, scope, &nested, out)?
             }
-            Expr::If(_) => emit_result(otherwise, checked, &nested, out)?,
+            Expr::If(_) => emit_result(otherwise, scope, &nested, out)?,
             _ => return Err("unsupported else expression"),
         }
         out.push_str(&format!("{indent}}}\n"));
     } else {
-        out.push_str(&format!("{indent}return {};\n", expression(expr, checked)?));
+        out.push_str(&format!("{indent}return {};\n", expression(expr, scope)?));
     }
     Ok(())
 }
 
 const ARITHMETIC: &str = "Oxid checks i32 overflow. Use --checked-arithmetic to accept checked addition, subtraction, multiplication, division, remainder and negation";
 
-fn expression(expr: &Expr, checked: bool) -> Unsupported<String> {
+fn expression(expr: &Expr, scope: &Scope<'_>) -> Unsupported<String> {
     match expr {
-        Expr::Paren(inner) => expression(&inner.expr, checked),
+        Expr::Paren(inner) => expression(&inner.expr, scope),
         Expr::Path(path) if path.qself.is_none() => name(
             path.path
                 .get_ident()
@@ -220,11 +267,11 @@ fn expression(expr: &Expr, checked: bool) -> Unsupported<String> {
             let op = match unary.op {
                 UnOp::Not(_) => "!",
                 UnOp::Neg(_) if matches!(unary.expr.as_ref(), Expr::Lit(_)) => "-",
-                UnOp::Neg(_) if checked => "-",
+                UnOp::Neg(_) if scope.checked => "-",
                 UnOp::Neg(_) => return Err(ARITHMETIC),
                 _ => return Err("pointer operations require manual review"),
             };
-            Ok(format!("({op}{})", expression(&unary.expr, checked)?))
+            Ok(format!("({op}{})", expression(&unary.expr, scope)?))
         }
         Expr::Binary(binary) => {
             let op = match binary.op {
@@ -237,7 +284,7 @@ fn expression(expr: &Expr, checked: bool) -> Unsupported<String> {
                 BinOp::And(_) => "&&",
                 BinOp::Or(_) => "||",
                 BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_) | BinOp::Rem(_)
-                    if !checked =>
+                    if !scope.checked =>
                 {
                     return Err(ARITHMETIC)
                 }
@@ -250,13 +297,40 @@ fn expression(expr: &Expr, checked: bool) -> Unsupported<String> {
             };
             Ok(format!(
                 "({} {op} {})",
-                expression(&binary.left, checked)?,
-                expression(&binary.right, checked)?
+                expression(&binary.left, scope)?,
+                expression(&binary.right, scope)?
             ))
         }
         Expr::Unsafe(_) => Err("unsafe blocks require manual review"),
-        Expr::Call(_) | Expr::MethodCall(_) => {
-            Err("calls, library dependencies and synchronization require manual review")
+        Expr::Call(call) => {
+            let Expr::Path(path) = call.func.as_ref() else {
+                return Err("indirect calls require manual review");
+            };
+            let ident = path
+                .path
+                .get_ident()
+                .filter(|_| path.qself.is_none())
+                .ok_or("qualified calls, dependencies and synchronization require manual review")?;
+            let callee = name(ident)?;
+            if scope.locals.contains(&callee) {
+                return Err("calls through local bindings require manual review");
+            }
+            let count = scope
+                .functions
+                .get(&callee)
+                .ok_or("call target must be a function declared in this file")?;
+            if call.args.len() != *count {
+                return Err("call argument count does not match the function declaration");
+            }
+            let args = call
+                .args
+                .iter()
+                .map(|arg| expression(arg, scope))
+                .collect::<Unsupported<Vec<_>>>()?;
+            Ok(format!("{callee}({})", args.join(", ")))
+        }
+        Expr::MethodCall(_) => {
+            Err("method calls, dependencies and synchronization require manual review")
         }
         _ => Err("expected a scalar value, comparison, logical operation or checked arithmetic"),
     }

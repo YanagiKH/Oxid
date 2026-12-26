@@ -914,6 +914,7 @@ jobs:
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify Mach-O execution and deployment
         run: |
@@ -1208,6 +1209,8 @@ jobs:
           cargo test --locked --test windows_file_io -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows native clocks and timers
         working-directory: ${{ steps.windows_paths.outputs.source }}
@@ -1511,6 +1514,7 @@ jobs:
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify background file jobs and cancellation
         run: |
@@ -1522,7 +1526,7 @@ jobs:
             --output "$RUNNER_TEMP/current-retry" --llvm-bin "$OXID_LLVM_BIN"
       - name: Verify concurrent HTTP requests, shutdown and recovery
         run: |
-          python3 -B scripts/verify_counter_service.py target/release/oxid \
+          python3 -B scripts/verify_counter_endurance.py target/release/oxid --sample \
             --output "$RUNNER_TEMP/current-counter-service" --llvm-bin "$OXID_LLVM_BIN"
       - name: Verify native CPU training, gradients and checkpoint recovery
         run: |
@@ -1791,6 +1795,7 @@ jobs:
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_process_termination -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test typed_environment -- --include-ignored --test-threads=1
           OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test file_open_append -- --include-ignored --test-threads=1
+          OXID_TEST_LLVM_BIN="$OXID_LLVM_BIN" cargo test --locked --test rust_migration compare_migrated_calls_with_rust_after_source_removal -- --include-ignored --test-threads=1
           OXID_TEST_CC="$OXID_LLVM_BIN/clang" python3 -B scripts/test_termination_runtime.py
       - name: Verify native ARM64 builds and source-free execution
         env:
@@ -1832,7 +1837,7 @@ jobs:
             --output "$RUNNER_TEMP/linux-arm64-native/retry" --llvm-bin "$OXID_LLVM_BIN"
       - name: Verify concurrent HTTP requests, shutdown and recovery
         run: |
-          python3 -B scripts/verify_counter_service.py target/release/oxid \
+          python3 -B scripts/verify_counter_endurance.py target/release/oxid --sample \
             --output "$RUNNER_TEMP/linux-arm64-native/counter-service" --llvm-bin "$OXID_LLVM_BIN"
       - name: Run the Oxid-authored compiler and its Linux ARM64 programs
         shell: bash

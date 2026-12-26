@@ -46,6 +46,7 @@ struct Client {
     input: ByteBuf,
     output: ByteBuf,
     sent: i32,
+    discard: bool,
     deadline: i64,
     task: Job,
 }
@@ -74,7 +75,7 @@ fn incoming(listener: &mut File, queue: &mut Vec<Client>) -> bool {
             let now = monotonic_millis();
             if now < 0i64 || now > 9223372036854770807i64 { return false; }
             push_reserved(&mut *queue, Client {
-                socket: stream, input: buffer(), output: buffer(), sent: -1,
+                socket: stream, input: buffer(), output: buffer(), sent: -1, discard: false,
                 deadline: now + 5000i64, task: crate::db::job(-1, 0),
             });
             return true;
@@ -87,7 +88,25 @@ fn incoming(listener: &mut File, queue: &mut Vec<Client>) -> bool {
 
 enum Progress { Pending, Advanced, Finished, StorageFailed }
 
-fn send(client: &mut Client) -> Progress {
+// After rejecting a request, allow the peer to finish sending and read the
+// response. Closing a socket with unread data can reset the TCP connection.
+fn discard_body(client: &mut Client, bytes: &mut [u8], now: i64) -> Progress {
+    if now < 0i64 || now >= client.deadline || termination_requested() { return Progress::Finished; }
+    let read = try_read_some(&mut *client.socket, &mut *bytes);
+    match read {
+        ReadSomeStatus::Eof => { return Progress::Finished; },
+        ReadSomeStatus::Error(code) => {
+            if code == 11 || code == 4 { return Progress::Pending; }
+            return Progress::Finished;
+        },
+        ReadSomeStatus::Data(count) => {
+            if count <= 0 { return Progress::Finished; }
+            return Progress::Advanced;
+        },
+    }
+}
+
+fn send(client: &mut Client, now: i64) -> Progress {
     let start = client.sent;
     let end = size(&*client.output);
     let sent = write_some(&mut *client.socket, &*client.output[start..end]);
@@ -97,7 +116,11 @@ fn send(client: &mut Client) -> Progress {
             return Progress::Finished;
         },
         WriteSomeStatus::Written(count) => {
-            if count == 0 || count == end - start { return Progress::Finished; }
+            if count == 0 { return Progress::Finished; }
+            if count == end - start {
+                if !client.discard { return Progress::Finished; }
+                if client.deadline - now > 100i64 { client.deadline = now + 100i64; }
+            }
             client.sent = start + count;
             return Progress::Advanced;
         },
@@ -146,6 +169,7 @@ fn receive(client: &mut Client, bytes: &mut [u8], connections: &mut Pool, state:
                     else { totals.reads = increment(totals.reads); }
                 }
             }
+            client.discard = code == 400 || code == 404 || code == 413 || code == 417;
             if !crate::http::response(&mut *client.output, code, state.value) { return Progress::Finished; }
             client.sent = 0;
             return Progress::Advanced;
@@ -176,12 +200,15 @@ fn database_reply(client: &mut Client, connections: &mut Pool, totals: &mut Metr
 
 fn advance(client: &mut Client, bytes: &mut [u8], connections: &mut Pool, state: &mut State, totals: &mut Metrics) -> Progress {
     let now = monotonic_millis();
+    if client.discard && client.sent == size(&*client.output) {
+        return discard_body(&mut *client, &mut *bytes, now);
+    }
     if client.sent == -2 { return database_reply(&mut *client, &mut *connections, &mut *totals, now); }
     if now < 0i64 || now >= client.deadline {
         totals.timeouts = increment(totals.timeouts);
         return Progress::Finished;
     }
-    if client.sent >= 0 { return send(&mut *client); }
+    if client.sent >= 0 { return send(&mut *client, now); }
     if termination_requested() { return Progress::Finished; }
     return receive(&mut *client, &mut *bytes, &mut *connections, &mut *state, &mut *totals);
 }
