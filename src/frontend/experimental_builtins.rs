@@ -49,9 +49,11 @@ pub(in crate::frontend) enum Item {
     AllocationId,
     RandomU32,
     TryOpenLocked,
+    OpenAsync,
+    TryReadSome,
 }
 impl Item {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 37] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -87,6 +89,8 @@ impl Item {
         Self::CreateNew,
         Self::AllocationId,
         Self::TryOpenLocked,
+        Self::OpenAsync,
+        Self::TryReadSome,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -114,6 +118,8 @@ impl Item {
             Self::Create => "create",
             Self::CreateNew => "create_new",
             Self::TryOpenLocked => "try_open_locked",
+            Self::OpenAsync => "open_async",
+            Self::TryReadSome => "try_read_some",
             Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -147,7 +153,9 @@ impl Item {
             | Self::Create
             | Self::CreateNew
             | Self::TryOpenLocked
+            | Self::OpenAsync
             | Self::FileReadSome
+            | Self::TryReadSome
             | Self::FileWriteSome
             | Self::SyncAll
             | Self::Close
@@ -193,6 +201,8 @@ impl Item {
             Self::Create => Function::Create,
             Self::CreateNew => Function::CreateNew,
             Self::TryOpenLocked => Function::TryOpenLocked,
+            Self::OpenAsync => Function::OpenAsync,
+            Self::TryReadSome => Function::TryReadSome,
             Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -321,6 +331,8 @@ pub(in crate::frontend) enum Function {
     AllocationId,
     RandomU32,
     TryOpenLocked,
+    OpenAsync,
+    TryReadSome,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -364,7 +376,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -392,6 +404,8 @@ impl Function {
         Self::CreateNew,
         Self::AllocationId,
         Self::TryOpenLocked,
+        Self::OpenAsync,
+        Self::TryReadSome,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -412,6 +426,8 @@ impl Function {
             Self::Create => Item::Create,
             Self::CreateNew => Item::CreateNew,
             Self::TryOpenLocked => Item::TryOpenLocked,
+            Self::OpenAsync => Item::OpenAsync,
+            Self::TryReadSome => Item::TryReadSome,
             Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -435,13 +451,16 @@ impl Function {
     pub fn result_enum(self) -> Option<Enumeration> {
         match self {
             Self::Reserve | Self::Push | Self::Extend | Self::Resize => Some(Enumeration::Grow),
-            Self::ReadSome | Self::FileReadSome | Self::ReadVariable => Some(Enumeration::Read),
+            Self::ReadSome | Self::FileReadSome | Self::TryReadSome | Self::ReadVariable => {
+                Some(Enumeration::Read)
+            }
             Self::WriteSome | Self::WriteStderr | Self::FileWriteSome => Some(Enumeration::Write),
             Self::OpenRead
             | Self::OpenRegularRead
             | Self::Create
             | Self::CreateNew
             | Self::TryOpenLocked
+            | Self::OpenAsync
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll | Self::Close | Self::SeekAbsolute => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
@@ -481,7 +500,9 @@ impl Function {
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
-            | TryOpenLocked | OpenAppend => ([bytes(BorrowKind::Shared), unit, unit], 1),
+            | TryOpenLocked | OpenAsync | OpenAppend => {
+                ([bytes(BorrowKind::Shared), unit, unit], 1)
+            }
             ReadVariable => (
                 [
                     bytes(BorrowKind::Shared),
@@ -490,7 +511,7 @@ impl Function {
                 ],
                 2,
             ),
-            FileReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
+            FileReadSome | TryReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
             FileWriteSome => ([file, bytes(BorrowKind::Shared), unit], 2),
             SyncAll | Close => ([file, unit, unit], 1),
             SeekAbsolute => ([file, scalar(Ty::I64), unit], 2),
@@ -564,6 +585,8 @@ const FILE_CREATE_NEW_ITEM_BIT: usize = 51;
 const ALLOCATION_ID_ITEM_BIT: usize = 52;
 const RANDOM_U32_ITEM_BIT: usize = 53;
 const FILE_TRY_LOCK_ITEM_BIT: usize = 54;
+const FILE_OPEN_ASYNC_ITEM_BIT: usize = 55;
+const FILE_TRY_READ_ITEM_BIT: usize = 56;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -573,6 +596,8 @@ impl Item {
             Self::ReadVariable => READ_VARIABLE_ITEM_BIT,
             Self::CreateNew => FILE_CREATE_NEW_ITEM_BIT,
             Self::TryOpenLocked => FILE_TRY_LOCK_ITEM_BIT,
+            Self::OpenAsync => FILE_OPEN_ASYNC_ITEM_BIT,
+            Self::TryReadSome => FILE_TRY_READ_ITEM_BIT,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -673,7 +698,9 @@ impl Inventory {
             assert!(FILE_CREATE_NEW_ITEM_BIT < ALLOCATION_ID_ITEM_BIT);
             assert!(ALLOCATION_ID_ITEM_BIT < RANDOM_U32_ITEM_BIT);
             assert!(RANDOM_U32_ITEM_BIT < FILE_TRY_LOCK_ITEM_BIT);
-            assert!(FILE_TRY_LOCK_ITEM_BIT < 60);
+            assert!(FILE_TRY_LOCK_ITEM_BIT < FILE_OPEN_ASYNC_ITEM_BIT);
+            assert!(FILE_OPEN_ASYNC_ITEM_BIT < FILE_TRY_READ_ITEM_BIT);
+            assert!(FILE_TRY_READ_ITEM_BIT < 60);
         }
         debug_assert!(legacy < 9);
         ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
@@ -1046,7 +1073,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 27));
+        assert_eq!((all.enums(), all.functions()), (6, 29));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

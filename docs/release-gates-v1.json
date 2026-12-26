@@ -47,7 +47,7 @@
         "A concurrent HTTPS/database service with load, timeout, cancellation, restart, connection exhaustion and graceful-shutdown acceptance results."
       ],
       "remaining": [
-        "Typed native programs support binary files, nonblocking exclusive file locks, process control and time. Threads, asynchronous I/O, cancellation and the concurrent HTTPS and database acceptance project remain incomplete."
+        "Typed native programs support binary files, nonblocking exclusive file locks, bounded asynchronous regular-file reads, process control and time. General threads, asynchronous network I/O, cancellation and the concurrent HTTPS and database acceptance project remain incomplete."
       ]
     },
     {
