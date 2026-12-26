@@ -367,6 +367,7 @@ pub(crate) fn registry_recheck_release(
                         source: budget.text(self.source)?,
                         name: budget.text(&dependency.name)?,
                         version: budget.text(&dependency.version)?,
+                        sha256: None,
                     }
                 };
                 self.inner.registry_dependency(root, alias, &bound)

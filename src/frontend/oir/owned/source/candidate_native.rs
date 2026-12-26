@@ -136,6 +136,7 @@ fn argv_fuel_harness(module: &str, budget: usize) -> String {
 fn kind(statement: &OwnedInstruction) -> &'static str {
     match statement {
         OwnedInstruction::AcquireLocalElementBorrow { .. }
+        | OwnedInstruction::AcquireLocalRange { .. }
         | OwnedInstruction::OwnedVector { .. } => "unsupported-owned-vector",
         OwnedInstruction::PrepareBorrowRange { .. }
         | OwnedInstruction::Experimental { .. }

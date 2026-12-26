@@ -709,6 +709,77 @@ impl<'a, 'b> Walk<'a, 'b> {
         }
         Ok(())
     }
+    fn collection_item(
+        &mut self,
+        binding: source::BindingId,
+        length: source::ExprId,
+        index: Operand,
+        cause: Span,
+    ) -> Result<()> {
+        let f = self.view.hir();
+        let expr = &f.expressions[length.0];
+        let span = expr.span;
+        let source::ExprKind::ArrayLength { base, .. } = expr.kind else {
+            return Err(invariant(span));
+        };
+        let base = self.base(base, span)?;
+        let projection = self.view.expression_projection(length);
+        match self.view.binding_ty(binding) {
+            ParameterTy::Value(ValueTy::Scalar(_)) => {
+                let BindingLocation::ScalarValue(destination) = self.location(binding, span)?
+                else {
+                    return Err(invariant(span));
+                };
+                let read = if let Some(path) = projection {
+                    OwnedInstruction::ReadProjection {
+                        destination,
+                        base,
+                        path: self.projection_path(path, span)?,
+                        index: Some(index),
+                    }
+                } else {
+                    OwnedInstruction::ReadIndex {
+                        destination,
+                        base,
+                        index,
+                    }
+                };
+                self.statement(read, span, span, cause)?;
+            }
+            ParameterTy::Value(ValueTy::Owned(record)) if self.view.is_copy(record) => {
+                let name = f.bindings[binding.0].span;
+                let destination = self.owner(record, OwnerKind::Local { mutable: false }, name)?;
+                if let Some(out) = &mut self.output {
+                    require(out.bindings[binding.0].is_none(), span)?;
+                    out.bindings[binding.0] = Some(BindingLocation::Owner(destination));
+                }
+                self.statement(
+                    OwnedInstruction::StorageLive(destination),
+                    span,
+                    name,
+                    cause,
+                )?;
+                let path = match projection {
+                    Some(path) => self.projection_path(path, span)?,
+                    None => Vec::new(),
+                };
+                self.statement(
+                    OwnedInstruction::CopyIndexInitialize {
+                        destination,
+                        base,
+                        path,
+                        index,
+                    },
+                    span,
+                    name,
+                    cause,
+                )?;
+                self.register(destination, span)?;
+            }
+            _ => return Err(invariant(span)),
+        }
+        Ok(())
+    }
     fn range_loop(
         &mut self,
         statement: &source::Stmt,
@@ -727,18 +798,30 @@ impl<'a, 'b> Walk<'a, 'b> {
         };
         let s = statement.span;
         let f = self.view.hir();
-        let ValueTy::Scalar(ty) = self.view.expression_ty(start) else {
+        let ValueTy::Scalar(ty) = self.view.expression_ty(end) else {
             return Err(invariant(s));
         };
-        require(
-            ty.integer_bits().is_some() && self.view.expression_ty(end) == ValueTy::Scalar(ty),
-            s,
-        )?;
         require(loop_id.0 == body.0 && !f.bindings[binding.0].mutable, s)?;
-        // Evaluate both source expressions once before creating the loop head.
-        self.expression(start, s)?;
+        // Evaluate explicit bounds once, or take one length snapshot before
+        // the first iteration. Each iteration reads the current element.
+        let first = if let Some(start) = start {
+            require(
+                ty.integer_bits().is_some()
+                    && self.view.expression_ty(start) == ValueTy::Scalar(ty),
+                s,
+            )?;
+            self.expression(start, s)?;
+            self.operand(start)?
+        } else {
+            require(ty == hir::Ty::I32, s)?;
+            let zero = self.local(ty, LocalKind::Temporary, s)?;
+            self.scalar_assign(zero, Rvalue::I32(0), s, s)?;
+            Operand {
+                local: zero,
+                span: s,
+            }
+        };
         self.expression(end, s)?;
-        let first = self.operand(start)?;
         let limit = self.operand(end)?;
         let prefix = self.active;
         let cursor = PlaceId(self.counts.places);
@@ -831,18 +914,18 @@ impl<'a, 'b> Walk<'a, 'b> {
             s,
         )?;
         self.enter(Some(entry), s)?;
-        let BindingLocation::ScalarValue(index) = self.location(binding, s)? else {
-            return Err(invariant(s));
+        let position = Operand {
+            local: current,
+            span: s,
         };
-        self.scalar_assign(
-            index,
-            Rvalue::Copy(Operand {
-                local: current,
-                span: s,
-            }),
-            s,
-            s,
-        )?;
+        if start.is_some() {
+            let BindingLocation::ScalarValue(index) = self.location(binding, s)? else {
+                return Err(invariant(s));
+            };
+            self.scalar_assign(index, Rvalue::Copy(position), s, s)?;
+        } else {
+            self.collection_item(binding, end, position, s)?;
+        }
         // current < limit <= the type's maximum proves the step cannot overflow.
         // Advancing before the user body also gives continue its normal target.
         let step = match ty {
@@ -2386,6 +2469,13 @@ impl<'a, 'b> Walk<'a, 'b> {
             if let Some(root) = root {
                 self.expression(root, s)?;
             }
+            if let source::StmtKind::BorrowElementLet {
+                range_end: Some(end),
+                ..
+            } = statement.kind
+            {
+                self.expression(end, s)?;
+            }
             match statement.kind {
                 source::StmtKind::Match {
                     scrutinee,
@@ -2485,6 +2575,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                     kind,
                     place,
                     index,
+                    range_end,
                     borrow_span,
                     ..
                 } => {
@@ -2493,7 +2584,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                     };
                     let authority = self.base(root, borrow_span)?;
                     let ParameterTy::Reference {
-                        referent: BorrowedTy::Exact(AggregateTy::Record(record)),
+                        referent,
                         kind: granted,
                     } = self.view.binding_ty(binding)
                     else {
@@ -2501,6 +2592,17 @@ impl<'a, 'b> Walk<'a, 'b> {
                     };
                     require(kind == granted, s)?;
                     let ordinal = self.operand(index)?;
+                    let last = range_end.map(|last| self.operand(last)).transpose()?;
+                    require(
+                        matches!(
+                            (last, referent),
+                            (
+                                Some(_),
+                                BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_)
+                            ) | (None, BorrowedTy::Exact(AggregateTy::Record(_)))
+                        ),
+                        s,
+                    )?;
                     let loan = LoanId(self.counts.loans);
                     self.counts.loans = budget::add(self.counts.loans, 1)?;
                     self.counts.local_loan_depth_bound = self
@@ -2517,9 +2619,7 @@ impl<'a, 'b> Walk<'a, 'b> {
                                 authority,
                                 projection: Vec::new(),
                                 kind,
-                                referent: BorrowedSlot::check(BorrowedTy::Exact(
-                                    AggregateTy::Record(record),
-                                ))?,
+                                referent: BorrowedSlot::check(referent)?,
                                 span: borrow_span,
                             },
                             out.expected.loans,
@@ -2529,9 +2629,16 @@ impl<'a, 'b> Walk<'a, 'b> {
                         out.bindings[binding.0] = Some(BindingLocation::LocalReference(loan));
                     }
                     self.statement(
-                        OwnedInstruction::AcquireLocalElementBorrow {
-                            loan,
-                            index: ordinal,
+                        match last {
+                            Some(end) => OwnedInstruction::AcquireLocalRange {
+                                loan,
+                                start: ordinal,
+                                end,
+                            },
+                            None => OwnedInstruction::AcquireLocalElementBorrow {
+                                loan,
+                                index: ordinal,
+                            },
                         },
                         borrow_span,
                         borrow_span,

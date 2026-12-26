@@ -436,6 +436,12 @@ enum OwnedInstruction {
         loan: LoanId,
     },
     AcquireLocalBorrow(LoanId),
+    /// A half-open subview whose offsets are evaluated once, at the binding.
+    AcquireLocalRange {
+        loan: LoanId,
+        start: Operand,
+        end: Operand,
+    },
     /// Captures one initialized non-Copy record cell without moving its owner.
     AcquireLocalElementBorrow {
         loan: LoanId,

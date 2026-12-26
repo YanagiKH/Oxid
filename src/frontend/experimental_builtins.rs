@@ -48,9 +48,31 @@ pub(in crate::frontend) enum Item {
     CreateNew,
     AllocationId,
     RandomU32,
+    TryOpenLocked,
+    OpenAsync,
+    TryReadSome,
+    WaitReadable,
+    ListenLoopback,
+    TryAccept,
+    EnableTls,
+    SqliteOpen,
+    SqliteExecute,
+    SqliteQueryI32,
+    SqliteStartExecute,
+    SqliteStartQueryI32,
+    SqlitePoll,
+    SqliteCancel,
+    Spawn,
+    TryWait,
+    Terminate,
+    ConnectIpv4,
+    PollConnect,
+    ConnectTlsIpv4,
+    ConnectTlsHost,
+    ConnectTlsHostAsync,
 }
 impl Item {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 56] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -85,6 +107,28 @@ impl Item {
         Self::ReadVariable,
         Self::CreateNew,
         Self::AllocationId,
+        Self::TryOpenLocked,
+        Self::OpenAsync,
+        Self::TryReadSome,
+        Self::WaitReadable,
+        Self::ListenLoopback,
+        Self::TryAccept,
+        Self::EnableTls,
+        Self::SqliteOpen,
+        Self::SqliteExecute,
+        Self::SqliteQueryI32,
+        Self::SqliteStartExecute,
+        Self::SqliteStartQueryI32,
+        Self::SqlitePoll,
+        Self::SqliteCancel,
+        Self::Spawn,
+        Self::TryWait,
+        Self::Terminate,
+        Self::ConnectIpv4,
+        Self::PollConnect,
+        Self::ConnectTlsIpv4,
+        Self::ConnectTlsHost,
+        Self::ConnectTlsHostAsync,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -111,6 +155,28 @@ impl Item {
             Self::ReadVariable => "read_variable",
             Self::Create => "create",
             Self::CreateNew => "create_new",
+            Self::TryOpenLocked => "try_open_locked",
+            Self::OpenAsync => "open_async",
+            Self::TryReadSome => "try_read_some",
+            Self::WaitReadable => "wait_readable",
+            Self::ListenLoopback => "listen_loopback",
+            Self::TryAccept => "try_accept",
+            Self::EnableTls => "enable_tls",
+            Self::SqliteOpen => "open",
+            Self::SqliteExecute => "execute",
+            Self::SqliteQueryI32 => "query_i32",
+            Self::SqliteStartExecute => "start_execute",
+            Self::SqliteStartQueryI32 => "start_query_i32",
+            Self::SqlitePoll => "poll",
+            Self::SqliteCancel => "cancel",
+            Self::Terminate => "terminate",
+            Self::ConnectIpv4 => "connect_ipv4",
+            Self::PollConnect => "poll_connect",
+            Self::ConnectTlsIpv4 => "connect_tls_ipv4",
+            Self::ConnectTlsHost => "connect_tls_host",
+            Self::ConnectTlsHostAsync => "connect_tls_host_async",
+            Self::TryWait => "try_wait",
+            Self::Spawn => "spawn",
             Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -143,7 +209,29 @@ impl Item {
             | Self::OpenRegularRead
             | Self::Create
             | Self::CreateNew
+            | Self::TryOpenLocked
+            | Self::OpenAsync
+            | Self::ListenLoopback
+            | Self::TryAccept
+            | Self::EnableTls
+            | Self::SqliteOpen
+            | Self::SqliteExecute
+            | Self::SqliteQueryI32
+            | Self::SqliteStartExecute
+            | Self::SqliteStartQueryI32
+            | Self::SqlitePoll
+            | Self::SqliteCancel
+            | Self::Spawn
+            | Self::ConnectIpv4
+            | Self::ConnectTlsIpv4
+            | Self::ConnectTlsHost
+            | Self::ConnectTlsHostAsync
+            | Self::TryWait
+            | Self::Terminate
+            | Self::PollConnect
             | Self::FileReadSome
+            | Self::TryReadSome
+            | Self::WaitReadable
             | Self::FileWriteSome
             | Self::SyncAll
             | Self::Close
@@ -162,6 +250,36 @@ impl Item {
     pub fn path(self) -> [&'static str; 3] {
         match self.family() {
             0 => ["alloc", "bytes", self.name()],
+            3 if matches!(
+                self,
+                Self::ListenLoopback
+                    | Self::TryAccept
+                    | Self::EnableTls
+                    | Self::ConnectIpv4
+                    | Self::ConnectTlsIpv4
+                    | Self::ConnectTlsHost
+                    | Self::ConnectTlsHostAsync
+                    | Self::PollConnect
+            ) =>
+            {
+                ["std", "net", self.name()]
+            }
+            3 if matches!(
+                self,
+                Self::SqliteOpen
+                    | Self::SqliteExecute
+                    | Self::SqliteQueryI32
+                    | Self::SqliteStartExecute
+                    | Self::SqliteStartQueryI32
+                    | Self::SqlitePoll
+                    | Self::SqliteCancel
+            ) =>
+            {
+                ["std", "sqlite", self.name()]
+            }
+            3 if matches!(self, Self::Spawn | Self::TryWait | Self::Terminate) => {
+                ["std", "process", self.name()]
+            }
             3 => ["std", "fs", self.name()],
             4 => ["std", "env", self.name()],
             5 => ["std", "process", self.name()],
@@ -188,6 +306,28 @@ impl Item {
             Self::ReadVariable => Function::ReadVariable,
             Self::Create => Function::Create,
             Self::CreateNew => Function::CreateNew,
+            Self::TryOpenLocked => Function::TryOpenLocked,
+            Self::OpenAsync => Function::OpenAsync,
+            Self::TryReadSome => Function::TryReadSome,
+            Self::WaitReadable => Function::WaitReadable,
+            Self::ListenLoopback => Function::ListenLoopback,
+            Self::TryAccept => Function::TryAccept,
+            Self::EnableTls => Function::EnableTls,
+            Self::SqliteOpen => Function::SqliteOpen,
+            Self::SqliteExecute => Function::SqliteExecute,
+            Self::SqliteQueryI32 => Function::SqliteQueryI32,
+            Self::SqliteStartExecute => Function::SqliteStartExecute,
+            Self::SqliteStartQueryI32 => Function::SqliteStartQueryI32,
+            Self::SqlitePoll => Function::SqlitePoll,
+            Self::SqliteCancel => Function::SqliteCancel,
+            Self::Terminate => Function::Terminate,
+            Self::ConnectIpv4 => Function::ConnectIpv4,
+            Self::PollConnect => Function::PollConnect,
+            Self::ConnectTlsIpv4 => Function::ConnectTlsIpv4,
+            Self::ConnectTlsHost => Function::ConnectTlsHost,
+            Self::ConnectTlsHostAsync => Function::ConnectTlsHostAsync,
+            Self::TryWait => Function::TryWait,
+            Self::Spawn => Function::Spawn,
             Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -315,6 +455,28 @@ pub(in crate::frontend) enum Function {
     CreateNew,
     AllocationId,
     RandomU32,
+    TryOpenLocked,
+    OpenAsync,
+    TryReadSome,
+    WaitReadable,
+    ListenLoopback,
+    TryAccept,
+    EnableTls,
+    SqliteOpen,
+    SqliteExecute,
+    SqliteQueryI32,
+    SqliteStartExecute,
+    SqliteStartQueryI32,
+    SqlitePoll,
+    SqliteCancel,
+    Spawn,
+    TryWait,
+    Terminate,
+    ConnectIpv4,
+    PollConnect,
+    ConnectTlsIpv4,
+    ConnectTlsHost,
+    ConnectTlsHostAsync,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -358,7 +520,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 48] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -385,6 +547,28 @@ impl Function {
         Self::ReadVariable,
         Self::CreateNew,
         Self::AllocationId,
+        Self::TryOpenLocked,
+        Self::OpenAsync,
+        Self::TryReadSome,
+        Self::WaitReadable,
+        Self::ListenLoopback,
+        Self::TryAccept,
+        Self::EnableTls,
+        Self::SqliteOpen,
+        Self::SqliteExecute,
+        Self::SqliteQueryI32,
+        Self::SqliteStartExecute,
+        Self::SqliteStartQueryI32,
+        Self::SqlitePoll,
+        Self::SqliteCancel,
+        Self::Spawn,
+        Self::TryWait,
+        Self::Terminate,
+        Self::ConnectIpv4,
+        Self::PollConnect,
+        Self::ConnectTlsIpv4,
+        Self::ConnectTlsHost,
+        Self::ConnectTlsHostAsync,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -404,6 +588,28 @@ impl Function {
             Self::ReadVariable => Item::ReadVariable,
             Self::Create => Item::Create,
             Self::CreateNew => Item::CreateNew,
+            Self::TryOpenLocked => Item::TryOpenLocked,
+            Self::OpenAsync => Item::OpenAsync,
+            Self::TryReadSome => Item::TryReadSome,
+            Self::WaitReadable => Item::WaitReadable,
+            Self::ListenLoopback => Item::ListenLoopback,
+            Self::TryAccept => Item::TryAccept,
+            Self::EnableTls => Item::EnableTls,
+            Self::SqliteOpen => Item::SqliteOpen,
+            Self::SqliteExecute => Item::SqliteExecute,
+            Self::SqliteQueryI32 => Item::SqliteQueryI32,
+            Self::SqliteStartExecute => Item::SqliteStartExecute,
+            Self::SqliteStartQueryI32 => Item::SqliteStartQueryI32,
+            Self::SqlitePoll => Item::SqlitePoll,
+            Self::SqliteCancel => Item::SqliteCancel,
+            Self::Terminate => Item::Terminate,
+            Self::ConnectIpv4 => Item::ConnectIpv4,
+            Self::PollConnect => Item::PollConnect,
+            Self::ConnectTlsIpv4 => Item::ConnectTlsIpv4,
+            Self::ConnectTlsHost => Item::ConnectTlsHost,
+            Self::ConnectTlsHostAsync => Item::ConnectTlsHostAsync,
+            Self::TryWait => Item::TryWait,
+            Self::Spawn => Item::Spawn,
             Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -427,14 +633,40 @@ impl Function {
     pub fn result_enum(self) -> Option<Enumeration> {
         match self {
             Self::Reserve | Self::Push | Self::Extend | Self::Resize => Some(Enumeration::Grow),
-            Self::ReadSome | Self::FileReadSome | Self::ReadVariable => Some(Enumeration::Read),
+            Self::ReadSome
+            | Self::FileReadSome
+            | Self::TryReadSome
+            | Self::SqliteQueryI32
+            | Self::SqlitePoll
+            | Self::TryWait
+            | Self::ReadVariable => Some(Enumeration::Read),
             Self::WriteSome | Self::WriteStderr | Self::FileWriteSome => Some(Enumeration::Write),
             Self::OpenRead
             | Self::OpenRegularRead
             | Self::Create
             | Self::CreateNew
+            | Self::TryOpenLocked
+            | Self::OpenAsync
+            | Self::ListenLoopback
+            | Self::TryAccept
+            | Self::SqliteOpen
+            | Self::Spawn
+            | Self::ConnectIpv4
+            | Self::ConnectTlsIpv4
+            | Self::ConnectTlsHost
+            | Self::ConnectTlsHostAsync
             | Self::OpenAppend => Some(Enumeration::Open),
-            Self::SyncAll | Self::Close | Self::SeekAbsolute => Some(Enumeration::File),
+            Self::SyncAll
+            | Self::Close
+            | Self::SeekAbsolute
+            | Self::WaitReadable
+            | Self::SqliteExecute
+            | Self::SqliteStartExecute
+            | Self::SqliteStartQueryI32
+            | Self::SqliteCancel
+            | Self::Terminate
+            | Self::PollConnect
+            | Self::EnableTls => Some(Enumeration::File),
             Self::ArgBytes => Some(Enumeration::Arguments),
             _ => None,
         }
@@ -463,7 +695,9 @@ impl Function {
         let (parameters, count) = match self {
             New | ArgCount | EnableTermination | TerminationRequested | MonotonicMillis
             | UnixMillis | RandomU32 => ([unit; 3], 0),
-            WaitForTermination | WaitForStdin | SleepMillis => ([scalar(Ty::I32), unit, unit], 1),
+            ListenLoopback | WaitForTermination | WaitForStdin | SleepMillis => {
+                ([scalar(Ty::I32), unit, unit], 1)
+            }
             Take => ([exclusive, unit, unit], 1),
             Len | Capacity | AllocationId => ([shared, unit, unit], 1),
             Reserve | Truncate => ([exclusive, scalar(Ty::I32), unit], 2),
@@ -472,7 +706,10 @@ impl Function {
             Resize => ([exclusive, scalar(Ty::I32), scalar(Ty::U8)], 3),
             ReadSome => ([bytes(BorrowKind::Exclusive), unit, unit], 1),
             WriteSome | WriteStderr | OpenRead | OpenRegularRead | Create | CreateNew
-            | OpenAppend => ([bytes(BorrowKind::Shared), unit, unit], 1),
+            | TryOpenLocked | OpenAsync | OpenAppend | SqliteOpen | Spawn | ConnectIpv4
+            | ConnectTlsIpv4 | ConnectTlsHost | ConnectTlsHostAsync => {
+                ([bytes(BorrowKind::Shared), unit, unit], 1)
+            }
             ReadVariable => (
                 [
                     bytes(BorrowKind::Shared),
@@ -481,9 +718,12 @@ impl Function {
                 ],
                 2,
             ),
-            FileReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
-            FileWriteSome => ([file, bytes(BorrowKind::Shared), unit], 2),
-            SyncAll | Close => ([file, unit, unit], 1),
+            FileReadSome | TryReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
+            FileWriteSome | EnableTls | SqliteExecute | SqliteQueryI32 | SqliteStartExecute
+            | SqliteStartQueryI32 => ([file, bytes(BorrowKind::Shared), unit], 2),
+            TryAccept | SyncAll | Close | SqlitePoll | SqliteCancel | TryWait | Terminate
+            | PollConnect => ([file, unit, unit], 1),
+            WaitReadable => ([file, scalar(Ty::I32), unit], 2),
             SeekAbsolute => ([file, scalar(Ty::I64), unit], 2),
             ArgBytes => ([scalar(Ty::I32), bytes(BorrowKind::Exclusive), unit], 2),
         };
@@ -522,6 +762,8 @@ impl Signature {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(transparent)]
 pub(in crate::frontend) struct Inventory([u8; 8]);
+#[path = "inventory_encoding.rs"]
+mod encoding;
 struct VectorItemCursor {
     mask: u16,
     wanted: usize,
@@ -545,15 +787,30 @@ impl VectorItemCursor {
 const VECTOR_ITEM_START: usize = 27;
 const SEEK_ITEM_BIT: usize = 37;
 const OWNED_VECTOR_ITEM_START: usize = 38;
-const PROCESS_ITEM_START: usize = 40;
+// Process selectors occupy their own byte in BuiltinSet. The four
+// reserved bits below hold the legacy selector only while packed.
+pub(super) const SELECTOR_BYTE: usize = 5;
+const SELECTOR_MASK: u64 = 15 << (8 * SELECTOR_BYTE);
+const CONNECT_ITEM_BIT: usize = 44;
+const POLL_CONNECT_ITEM_BIT: usize = 45;
 const FILE_APPEND_ITEM_BIT: usize = 46;
 const STDERR_ITEM_BIT: usize = 47;
-const STDIN_WAIT_ITEM_BIT: usize = 48;
+const CONNECT_TLS_ITEM_BIT: usize = 48;
 const FILE_REGULAR_READ_ITEM_BIT: usize = 49;
 const READ_VARIABLE_ITEM_BIT: usize = 50;
 const FILE_CREATE_NEW_ITEM_BIT: usize = 51;
 const ALLOCATION_ID_ITEM_BIT: usize = 52;
-const RANDOM_U32_ITEM_BIT: usize = 53;
+const TLS_HOST_ITEM_BIT: usize = 53;
+const FILE_TRY_LOCK_ITEM_BIT: usize = 54;
+const FILE_OPEN_ASYNC_ITEM_BIT: usize = 55;
+const FILE_TRY_READ_ITEM_BIT: usize = 56;
+const FILE_WAIT_ITEM_BIT: usize = 57;
+const NET_LISTEN_ITEM_BIT: usize = 58;
+const NET_ACCEPT_ITEM_BIT: usize = 59;
+const NET_TLS_ITEM_BIT: usize = 60;
+const SQLITE_OPEN_ITEM_BIT: usize = 61;
+const SQLITE_EXECUTE_ITEM_BIT: usize = 62;
+const SQLITE_QUERY_ITEM_BIT: usize = 63;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -562,50 +819,55 @@ impl Item {
             Self::OpenRegularRead => FILE_REGULAR_READ_ITEM_BIT,
             Self::ReadVariable => READ_VARIABLE_ITEM_BIT,
             Self::CreateNew => FILE_CREATE_NEW_ITEM_BIT,
+            Self::TryOpenLocked => FILE_TRY_LOCK_ITEM_BIT,
+            Self::OpenAsync => FILE_OPEN_ASYNC_ITEM_BIT,
+            Self::TryReadSome => FILE_TRY_READ_ITEM_BIT,
+            Self::WaitReadable => FILE_WAIT_ITEM_BIT,
+            Self::ListenLoopback => NET_LISTEN_ITEM_BIT,
+            Self::TryAccept => NET_ACCEPT_ITEM_BIT,
+            Self::EnableTls => NET_TLS_ITEM_BIT,
+            Self::SqliteOpen => SQLITE_OPEN_ITEM_BIT,
+            Self::SqliteExecute => SQLITE_EXECUTE_ITEM_BIT,
+            Self::SqliteQueryI32 => SQLITE_QUERY_ITEM_BIT,
+            Self::SqliteStartExecute => 64,
+            Self::SqliteStartQueryI32 => 65,
+            Self::SqlitePoll => 66,
+            Self::SqliteCancel => 67,
+            Self::Spawn => 68,
+            Self::TryWait => 69,
+            Self::Terminate => 70,
+            Self::ConnectIpv4 => CONNECT_ITEM_BIT,
+            Self::PollConnect => POLL_CONNECT_ITEM_BIT,
+            Self::ConnectTlsIpv4 => CONNECT_TLS_ITEM_BIT,
+            Self::ConnectTlsHost => TLS_HOST_ITEM_BIT,
+            Self::ConnectTlsHostAsync => 71,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
-            Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
-            Self::EnableTermination => PROCESS_ITEM_START,
-            Self::TerminationRequested => PROCESS_ITEM_START + 1,
-            Self::WaitForTermination => PROCESS_ITEM_START + 2,
-            Self::WaitForStdin => STDIN_WAIT_ITEM_BIT,
-            Self::MonotonicMillis => PROCESS_ITEM_START + 3,
-            Self::SleepMillis => PROCESS_ITEM_START + 4,
-            Self::UnixMillis => PROCESS_ITEM_START + 5,
+            Self::EnableTermination
+            | Self::TerminationRequested
+            | Self::WaitForTermination
+            | Self::WaitForStdin
+            | Self::MonotonicMillis
+            | Self::SleepMillis
+            | Self::UnixMillis
+            | Self::RandomU32 => panic!("process imports have a separate selector"),
             _ => self as usize,
         }
     }
 }
 impl Inventory {
-    pub(in crate::frontend) fn process(self) -> super::termination::Inventory {
-        use super::termination::Inventory;
-        let original = (self.bits() >> PROCESS_ITEM_START) as u8
-            & ((1 << (FILE_APPEND_ITEM_BIT - PROCESS_ITEM_START)) - 1);
-        let stdin_wait = ((self.bits() >> STDIN_WAIT_ITEM_BIT) & 1) as u8;
-        let random_u32 = ((self.bits() >> RANDOM_U32_ITEM_BIT) & 1) as u8;
-        Inventory::from_bits(
-            original
-                | (stdin_wait << super::termination::Function::WaitStdin as u8)
-                | (random_u32 << super::termination::Function::RandomU32 as u8),
-        )
-    }
-    pub(in crate::frontend) fn admit_process(self, item: super::termination::Function) -> Self {
-        let bit = item.operation().item().inventory_bit();
-        Self((self.bits() | (1u64 << bit)).to_le_bytes())
-    }
     pub(in crate::frontend) fn contains_owned_vector(
         self,
         item: super::owned_vector::Item,
     ) -> bool {
-        self.bits() & (1u64 << (OWNED_VECTOR_ITEM_START + item as usize)) != 0
+        self.bits() & (1u128 << (OWNED_VECTOR_ITEM_START + item as usize)) != 0
     }
     /// Candidate-only presence facts. These two explicit bits preserve the
-    /// original 0..37 domains and the same packed eight-byte representation.
+    /// original 0..37 domains and the packed catalog size.
     pub(in crate::frontend) fn admit_owned_vector(self, item: super::owned_vector::Item) -> Self {
         let vec = VECTOR_ITEM_START + super::vector::Item::Vec as usize;
-        Self(
-            (self.bits() | (1u64 << vec) | (1u64 << (OWNED_VECTOR_ITEM_START + item as usize)))
-                .to_le_bytes(),
+        Self::from_bits(
+            self.bits() | (1u128 << vec) | (1u128 << (OWNED_VECTOR_ITEM_START + item as usize)),
         )
     }
     pub(in crate::frontend) fn owned_vector_templates(self) -> usize {
@@ -616,7 +878,7 @@ impl Inventory {
         item: super::owned_vector::Item,
     ) -> Option<usize> {
         self.contains_owned_vector(item).then(|| {
-            let lower = (1u64 << (OWNED_VECTOR_ITEM_START + item as usize)) - 1;
+            let lower = (1u128 << (OWNED_VECTOR_ITEM_START + item as usize)) - 1;
             ((self.bits() & lower) >> OWNED_VECTOR_ITEM_START).count_ones() as usize
         })
     }
@@ -635,40 +897,56 @@ impl Inventory {
         }
         None
     }
-    fn bits(self) -> u64 {
-        u64::from_le_bytes(self.0)
-    }
-    // Four legacy bits and the two closed item catalogs fit in one u64.
+    // The final byte is left for process imports.
     // Only dependency-complete inventories reach this path.
-    pub(super) fn pack(self, legacy: u8) -> [u8; 8] {
+    pub(super) fn pack(self, legacy: u8) -> [u8; 9] {
         const {
-            assert!(Item::ALL.len() + super::vector::Item::ALL.len() <= 60);
+            assert!(
+                Item::ALL.len()
+                    + super::vector::Item::ALL.len()
+                    + super::owned_vector::Item::ALL.len()
+                    + SELECTOR_MASK.count_ones() as usize
+                    == encoding::LOGICAL_BITS
+            );
             assert!(VECTOR_ITEM_START + super::vector::Item::ALL.len() <= SEEK_ITEM_BIT);
-            assert!(OWNED_VECTOR_ITEM_START + super::owned_vector::Item::ALL.len() <= 60);
             assert!(
-                OWNED_VECTOR_ITEM_START + super::owned_vector::Item::ALL.len()
-                    <= PROCESS_ITEM_START
+                OWNED_VECTOR_ITEM_START + super::owned_vector::Item::ALL.len() <= SELECTOR_BYTE * 8
             );
+            assert!(SELECTOR_BYTE * 8 + 4 <= CONNECT_ITEM_BIT);
+            assert!(CONNECT_ITEM_BIT < POLL_CONNECT_ITEM_BIT);
+            assert!(POLL_CONNECT_ITEM_BIT < FILE_APPEND_ITEM_BIT);
             assert!(
-                PROCESS_ITEM_START + super::termination::Function::WaitStdin as usize
-                    <= FILE_APPEND_ITEM_BIT
+                FILE_APPEND_ITEM_BIT < STDERR_ITEM_BIT && STDERR_ITEM_BIT < CONNECT_TLS_ITEM_BIT
             );
-            assert!(
-                FILE_APPEND_ITEM_BIT < STDERR_ITEM_BIT && STDERR_ITEM_BIT < STDIN_WAIT_ITEM_BIT
-            );
-            assert!(STDIN_WAIT_ITEM_BIT < FILE_REGULAR_READ_ITEM_BIT);
+            assert!(CONNECT_TLS_ITEM_BIT < FILE_REGULAR_READ_ITEM_BIT);
             assert!(FILE_REGULAR_READ_ITEM_BIT < READ_VARIABLE_ITEM_BIT);
             assert!(READ_VARIABLE_ITEM_BIT < FILE_CREATE_NEW_ITEM_BIT);
             assert!(FILE_CREATE_NEW_ITEM_BIT < ALLOCATION_ID_ITEM_BIT);
-            assert!(ALLOCATION_ID_ITEM_BIT < RANDOM_U32_ITEM_BIT);
-            assert!(RANDOM_U32_ITEM_BIT < 60);
+            assert!(ALLOCATION_ID_ITEM_BIT < TLS_HOST_ITEM_BIT);
+            assert!(TLS_HOST_ITEM_BIT < FILE_TRY_LOCK_ITEM_BIT);
+            assert!(FILE_TRY_LOCK_ITEM_BIT < FILE_OPEN_ASYNC_ITEM_BIT);
+            assert!(FILE_OPEN_ASYNC_ITEM_BIT < FILE_TRY_READ_ITEM_BIT);
+            assert!(FILE_TRY_READ_ITEM_BIT < FILE_WAIT_ITEM_BIT);
+            assert!(FILE_WAIT_ITEM_BIT < NET_LISTEN_ITEM_BIT);
+            assert!(NET_LISTEN_ITEM_BIT < NET_ACCEPT_ITEM_BIT);
+            assert!(NET_ACCEPT_ITEM_BIT < NET_TLS_ITEM_BIT);
+            assert!(NET_TLS_ITEM_BIT < SQLITE_OPEN_ITEM_BIT);
+            assert!(SQLITE_OPEN_ITEM_BIT < SQLITE_EXECUTE_ITEM_BIT);
+            assert!(SQLITE_EXECUTE_ITEM_BIT < SQLITE_QUERY_ITEM_BIT);
+            assert!(SQLITE_QUERY_ITEM_BIT < u64::BITS as usize);
         }
         debug_assert!(legacy < 9);
-        ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
+        debug_assert_eq!(u64::from_le_bytes(self.0) & SELECTOR_MASK, 0);
+        let mut packed = [0; 9];
+        packed[..8].copy_from_slice(&self.0);
+        packed[SELECTOR_BYTE] |= legacy;
+        packed
     }
-    pub(super) fn unpack(packed: [u8; 8]) -> (Self, u8) {
-        let bits = u64::from_le_bytes(packed);
-        (Self((bits >> 4).to_le_bytes()), (bits & 15) as u8)
+    pub(super) fn unpack(packed: [u8; 9]) -> (Self, u8) {
+        let mut inventory = Self::default();
+        inventory.0.copy_from_slice(&packed[..8]);
+        inventory.0[SELECTOR_BYTE] &= !15;
+        (inventory, packed[SELECTOR_BYTE] & 15)
     }
     pub fn contains(self, item: Item) -> bool {
         if matches!(
@@ -684,14 +962,14 @@ impl Inventory {
         ) {
             return false;
         }
-        self.bits() & (1u64 << item.inventory_bit()) != 0
+        self.bits() & (1u128 << item.inventory_bit()) != 0
     }
     pub fn contains_vector(self, item: super::vector::Item) -> bool {
         if let Some(item) = item.owned_item() {
             return self.contains_owned_vector(item);
         }
         let bit = VECTOR_ITEM_START + item as usize;
-        self.bits() & (1u64 << bit) != 0
+        self.bits() & (1u128 << bit) != 0
     }
     pub fn admit_vector(self, item: super::vector::Item) -> Self {
         if let Some(item) = item.owned_item() {
@@ -706,7 +984,7 @@ impl Inventory {
         }
         let bit = VECTOR_ITEM_START + item as usize;
         let vector = VECTOR_ITEM_START + super::vector::Item::Vec as usize;
-        Self((inventory.bits() | (1u64 << bit) | (1u64 << vector)).to_le_bytes())
+        Self::from_bits(inventory.bits() | (1u128 << bit) | (1u128 << vector))
     }
     /// Import templates do not create executable functions. Concrete vector
     /// keys are retained and charged by the authenticated generic plan.
@@ -718,7 +996,7 @@ impl Inventory {
         let start = VECTOR_ITEM_START + super::vector::Item::New as usize;
         let bit = VECTOR_ITEM_START + operation.item() as usize;
         self.contains_vector(operation.item()).then(|| {
-            let preceding = ((1u64 << bit) - 1) & !((1u64 << start) - 1);
+            let preceding = ((1u128 << bit) - 1) & !((1u128 << start) - 1);
             (self.bits() & preceding).count_ones() as usize
         })
     }
@@ -731,7 +1009,7 @@ impl Inventory {
         let start = VECTOR_ITEM_START;
         let bit = start + item as usize;
         self.contains_vector(item).then(|| {
-            let preceding = ((1u64 << bit) - 1) & !((1u64 << start) - 1);
+            let preceding = ((1u128 << bit) - 1) & !((1u128 << start) - 1);
             (self.bits() & preceding).count_ones() as usize
         })
     }
@@ -773,7 +1051,7 @@ impl Inventory {
         ) {
             return self;
         }
-        let mut bits = self.bits() | (1u64 << item.inventory_bit());
+        let mut bits = self.bits() | (1u128 << item.inventory_bit());
         if item.family() == 0 {
             bits |= 1 << Item::ByteBuf as u8;
         }
@@ -783,15 +1061,13 @@ impl Inventory {
         if item.family() == 3 {
             bits |= 1 << Item::File as u8;
         }
-        let bytes = bits.to_le_bytes();
-        Self(bytes)
+        Self::from_bits(bits)
     }
     pub fn union(self, other: Self) -> Self {
-        let bytes = (self.bits() | other.bits()).to_le_bytes();
-        Self(bytes)
+        Self::from_bits(self.bits() | other.bits())
     }
     pub fn is_empty(self) -> bool {
-        self.bits() == 0
+        self.0 == [0; 8]
     }
     pub fn enums(self) -> usize {
         Enumeration::ALL
@@ -836,9 +1112,9 @@ struct CompilerCarriers {
     vector_split_width: usize,
     vector_lower_bits: u16,
     vector_count: usize,
-    vector_mask: u64,
+    vector_mask: u128,
     selected_item_bit: usize,
-    vector_preceding_mask: u64,
+    vector_preceding_mask: u128,
     vector_rank_return: Option<usize>,
     vector_selected: Option<super::vector::Item>,
     vector_caller_selected: Option<super::vector::Item>,
@@ -876,16 +1152,19 @@ struct PackedInventoryCarriers {
     legacy: u8,
 }
 /// Independent complete conversion roles for bits(), admit(), and union().
-/// Iterator growth does not account for the independent u64 conversions.
+/// Iterator growth does not account for the independent mask conversions.
 #[allow(dead_code)]
 struct BitConversionCarriers {
-    operands: [u64; 2],
-    mask: u64,
-    combined: u64,
-    returned_bits: u64,
+    operands: [u128; 2],
+    mask: u128,
+    combined: u128,
+    returned_bits: u128,
     decoded: [u8; 8],
     encoded: [u8; 8],
     returned_inventory: Inventory,
+    encoded_mask: u64,
+    groups: [u64; 6],
+    selectors: [usize; 2],
 }
 pub(in crate::frontend) const fn compiler_carrier_bytes() -> usize {
     std::mem::size_of::<CompilerCarriers>()
@@ -1011,6 +1290,33 @@ mod tests {
         }
     }
     #[test]
+    fn asynchronous_host_lookup_has_a_distinct_import_and_preserves_the_other_slots() {
+        let selected = Inventory::default().admit(Item::ConnectTlsHostAsync);
+        for item in Item::ALL {
+            assert_eq!(
+                selected.contains(item),
+                matches!(
+                    item,
+                    Item::File | Item::OpenResult | Item::ConnectTlsHostAsync
+                ),
+                "{item:?}"
+            );
+        }
+        assert_eq!(selected.functions(), 1);
+        assert_eq!(
+            selected.function_rank(Function::ConnectTlsHostAsync),
+            Some(0)
+        );
+        assert_eq!(selected.function_rank(Function::ConnectTlsHost), None);
+        let combined = selected.admit(Item::ConnectTlsHost).admit(Item::Terminate);
+        assert_eq!(
+            combined.function_rank(Function::ConnectTlsHostAsync),
+            Some(2)
+        );
+        assert_eq!(Inventory::unpack(combined.pack(8)), (combined, 8));
+    }
+
+    #[test]
     fn experimental_catalog_dependencies_and_signatures() {
         for item in Item::ALL {
             let inventory = Inventory::default().admit(item);
@@ -1034,7 +1340,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 26));
+        assert_eq!((all.enums(), all.functions()), (6, 48));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

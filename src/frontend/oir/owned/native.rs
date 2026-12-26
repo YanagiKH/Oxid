@@ -288,6 +288,7 @@ impl Limits {
         if policy.hosted() {
             Self {
                 functions: super::super::native::MAX_HOSTED_FUNCTIONS,
+                function_slots: super::super::native::MAX_HOSTED_FUNCTION_LOCALS,
                 scalar_slots: super::super::native::MAX_HOSTED_LOCALS,
                 blocks: super::super::native::MAX_HOSTED_BLOCKS,
                 inventory_items: MAX_HOSTED_NATIVE_INVENTORY_ITEMS,
@@ -768,7 +769,10 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
             Some(root.span),
         ));
     }
-    let plan = ExecutionPlan::build(witness).map_err(|e| reject(e.name, e.span))?;
+    let mut plan = ExecutionPlan::build(witness).map_err(|e| reject(e.name, e.span))?;
+    if policy.hosted() && !debug {
+        plan.share_resource_transfers();
+    }
     accounting.metrics.plan_bytes = plan.metadata_bytes();
     accounting.metrics.metadata_peak = accounting.metrics.metadata_peak.max(plan.metadata_bytes());
     let limits = limits.bounded_for(policy);
@@ -799,7 +803,7 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
         names,
     )?;
     let inherited_emitter_transient = add(
-        if plan.uses_enum_record_nesting() {
+        if composition::enabled(&plan) {
             composition::control_bytes()
         } else {
             0
@@ -1296,6 +1300,10 @@ fn runtime_storage_bytes<W: PlanWitness>(
                 0
             } + if plan.has_environment_read() {
                 experimental::ENVIRONMENT_DELIVERY_BYTES
+            } else {
+                0
+            } + if plan.has_tcp() {
+                byte_buffer::tcp_control_bytes()
             } else {
                 0
             } + if plan.has_regular_file_open() {
@@ -1983,7 +1991,8 @@ fn diagnostic_occurrences<W: PlanWitness>(
                             plan::instruction_span(statement),
                         )?;
                     }
-                    OwnedInstruction::PrepareBorrowRange { .. } => {
+                    OwnedInstruction::PrepareBorrowRange { .. }
+                    | OwnedInstruction::AcquireLocalRange { .. } => {
                         visit(FailureKind::Bounds, plan::instruction_span(statement))?
                     }
                     OwnedInstruction::PrepareBorrow { loan, .. }
@@ -4328,7 +4337,8 @@ fn continuation<W: PlanWitness>(
             Continuation::Vector
         }
         OwnedInstruction::DestructureRecord { .. } => Continuation::Aggregate,
-        OwnedInstruction::PrepareBorrowRange { .. } => Continuation::Bounds,
+        OwnedInstruction::PrepareBorrowRange { .. }
+        | OwnedInstruction::AcquireLocalRange { .. } => Continuation::Bounds,
         OwnedInstruction::Experimental { .. } => Continuation::Unsplit,
         OwnedInstruction::ReadStdin { .. } => Continuation::Input,
         OwnedInstruction::WriteStdout { .. } => Continuation::Output,
@@ -5827,7 +5837,8 @@ fn emit_statement<W: PlanWitness>(
         }
         OwnedInstruction::PrepareBorrowRange {
             loan, start, end, ..
-        } => experimental::borrow(
+        }
+        | OwnedInstruction::AcquireLocalRange { loan, start, end } => experimental::borrow(
             storage,
             name,
             *loan,

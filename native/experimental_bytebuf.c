@@ -76,6 +76,18 @@ static int32_t locate(oxid_byte_heap *heap, const oxid_bytebuf *value,
     }
     return OXID_BUFFER_DESCRIPTOR;
 }
+#ifdef OXID_FILE_RUNTIME
+static void stop_reader(oxid_allocation *node);
+#ifdef OXID_CHILD_RUNTIME
+static int32_t close_child(oxid_allocation *node);
+#endif
+#ifdef OXID_SQLITE_RUNTIME
+static void close_database(oxid_allocation *node);
+#endif
+#ifdef OXID_TCP_RUNTIME
+static void close_endpoint(oxid_allocation *node);
+#endif
+#endif
 static void unlink_node(oxid_byte_heap *heap, oxid_allocation *node) {
     if (node->previous) node->previous->next = node->next;
     else heap->head = node->next;
@@ -89,11 +101,25 @@ static void unlink_node(oxid_byte_heap *heap, oxid_allocation *node) {
         charge = oxid_owned_vector_node_charge(node);
 #endif
     } else {
-        if (capacity == UINT32_MAX) {
-            if (node->initialized != UINT32_MAX) (void)oxid_close_descriptor((int)node->initialized);
-            capacity = 0;
+        if (OXID_FILE_CLASS(capacity) && node->initialized != UINT32_MAX) {
+#ifdef OXID_FILE_RUNTIME
+            if (capacity == OXID_ASYNC_FILE_NODE) stop_reader(node);
+#endif
+#ifdef OXID_CHILD_RUNTIME
+            if (capacity == OXID_CHILD_NODE) (void)close_child(node);
+            else
+#endif
+#ifdef OXID_SQLITE_RUNTIME
+            if (capacity == OXID_DB_NODE) close_database(node);
+            else
+#endif
+#ifdef OXID_TCP_RUNTIME
+            if (capacity == OXID_TCP_NODE) close_endpoint(node);
+            else
+#endif
+            (void)oxid_close_descriptor((int)node->initialized);
         }
-        charge = (uint64_t)capacity + OXID_BYTEBUF_HEADER;
+        charge = oxid_payload_size(capacity) + OXID_BYTEBUF_HEADER;
     }
     heap->ledger.live_bytes -= charge;
     --heap->ledger.live_allocations;

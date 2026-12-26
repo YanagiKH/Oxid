@@ -109,8 +109,22 @@ fn member_exact_scratch_and_one_less_refuse_before_the_corresponding_reserve() {
 
 #[test]
 fn member_every_real_reserve_failure_and_work_boundary_return_no_partial_result() {
-    with_source(TEXT, |session, packages, path, offset| {
-        for ordinal in 1..=8 {
+    verify_member_budget(TEXT, 8);
+}
+
+#[test]
+fn applied_record_queries_check_the_work_limit_and_every_failed_reservation() {
+    verify_member_budget("struct Pair<T:Copy,U>{z:T,a:U}fn main()->i32{let point:Pair<i32,bool> = crate::Pair::<i32, bool>{z:1,a:true};return point.;}", 8);
+}
+
+#[test]
+fn nested_field_queries_meter_each_projection_and_every_reservation() {
+    verify_member_budget("struct Point{a:i32,z:bool}struct Data{point:Point}struct Row{data:Data}fn read(row:&Row)->i32{return row.data.point.;}", 10);
+}
+
+fn verify_member_budget(source: &str, reservations: usize) {
+    with_source(source, |session, packages, path, offset| {
+        for ordinal in 1..=reservations {
             let mut allocator = Allocator {
                 fail_at: Some(ordinal),
                 ..Allocator::default()
@@ -172,6 +186,9 @@ fn member_every_real_reserve_failure_and_work_boundary_return_no_partial_result(
 #[test]
 fn member_params_references_constructor_and_annotation_use_actual_record_identity() {
     for text in [
+        "struct Point<T>{value:T}fn f(point:Point<i32>)->i32{return point.;}",
+        "struct Point<T:Copy>{value:T}fn read(point:&mut crate::Point<u16>)->i32{return point.;}",
+        "struct Point<T>{value:T}fn main()->i32{let point:Point<i32> = crate::Point::<i32>{value:1};return point.;}",
         "struct Point{value:i32}fn read(point:Point)->i32{return point.;}",
         "struct Point{value:i32}fn read(point:&Point)->i32{return point.;}",
         "struct Point{value:i32}fn read(point:&mut Point)->i32{return point.;}",
@@ -224,7 +241,13 @@ fn member_unknown_moved_generic_shadowed_and_control_flow_receivers_stay_closed(
         });
     }
     for text in [
-        "struct Point<T>{value:T}fn f(point:Point<i32>)->i32{return point.;}",
+        "struct Point<T>{value:T}fn f(point:Point<i32,bool>)->i32{return point.;}",
+        "struct Point<T>{value:T}fn f(point:Point)->i32{return point.;}",
+        "struct Point{value:i32}fn f(point:Point<i32>)->i32{return point.;}",
+        "struct Point<T:Copy,T>{value:T}fn f(point:Point<i32,bool>)->i32{return point.;}",
+        "struct Point<T,U,T>{value:T}fn f(point:Point<i32,bool,u32>)->i32{return point.;}",
+        "struct Point<T>{value:T}fn f(point:Point<Missing>)->i32{return point.;}",
+        "struct Point<T>{value:T}fn f()->i32{let point:Point<bool> = Point::<i32>{value:1};return point.;}",
         "struct Point{value:i32}fn f<Point>(point:Point)->i32{return point.;}",
     ] {
         with_source(text, |session, packages, path, offset| {

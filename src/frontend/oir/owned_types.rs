@@ -218,7 +218,7 @@ fn check_vector_element(element: hir::Ty) -> Result<(), DeclarationError> {
     }
 }
 
-/// A call-only borrowed view. Unsized slices are never owned value types.
+/// A borrowed view for a call or lexical binding. Slices are never owned values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::frontend) enum BorrowedTy {
     Exact(AggregateTy),

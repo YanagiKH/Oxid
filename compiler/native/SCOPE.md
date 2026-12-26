@@ -11,6 +11,21 @@ Build and use it from the repository root:
 python3 compiler/native/build.py input.ox output --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
 ```
 
+To build a local command-line project with Python 3.11 or later, pass its
+directory to `--project`. The manifest selects the default profile.
+
+```sh
+python3 compiler/native/build.py --project apps/frame-filter ./frame-filter --compiler compiler/native/.oxid/bin/oxid-scalar-compiler --clang /path/to/clang
+```
+
+Use `src/main.ox`, `edition = "typed-preview"` and `entry-mode = "process"`.
+Declare up to 32 local libraries under `[dependencies]`, for example
+`codec = "packages/codec"`. Each library needs an `oxid.toml` and one
+`src/lib.ox` file. A library can import another listed library by declaring
+the same alias and a sibling path such as `codec = "../codec"`.
+Use the full Oxid toolchain for locked projects, registry dependencies,
+additional modules, custom execution settings or project tests.
+
 To rebuild the compiler, pass `compiler/native/src/main.ox` as the input
 and add `--profile release --entry-mode process`. Use the resulting executable
 as `--compiler` to build another program or repeat the rebuild.
@@ -42,7 +57,7 @@ other lines. The driver selects the host target on Linux and macOS with x86-64 o
 LLVM/Clang and the scalar C I/O adapter are explicit dependencies;
 they do not parse or check Oxid source. Existing output paths are refused.
 
-Supported input uses ASCII identifiers, i32/i64/u8/u32/bool/char/unit, named functions
+Supported input uses ASCII identifiers, i32/i64/u8/u32/u64/bool/char/unit, named functions
 with typed parameters/results, initialized let bindings, optional type
 annotations, mut/assignment, lexical blocks, calls, if/else, while, for, break,
 continue, explicit returns and short-circuit boolean operators. Active names
@@ -70,6 +85,12 @@ In process mode, `std::io::read_some(&mut bytes)` reads from stdin.
 `write_some(&bytes)` writes to stdout, and `write_stderr(&bytes)` writes to
 stderr. Match `ReadSomeStatus` or `WriteSomeStatus` for the transferred byte
 count, end of input or an operating system error.
+For an `i32` buffer, `std::io::read_stdin(&mut frame)` fills the buffer or
+returns `ReadStatus::Eof(n)` with the number of bytes received. On
+`ReadStatus::IoError` the buffer stays unchanged. In process mode,
+`std::io::write_stdout(&frame)` checks that every value is in 0–255 before
+writing. Match `WriteStatus::Complete`, `InvalidInput` or `IoError(n)`,
+where `n` counts bytes already written.
 Use `std::time::monotonic_millis()` to measure elapsed time and
 `std::time::unix_millis()` for a Unix timestamp. Use `std::time::sleep_millis(ms)`
 to pause the current thread. These functions work in result and process mode.
@@ -84,6 +105,13 @@ In a process entry, import `enable_termination_notifications`,
 let your program return from `main` and release its owned resources. Waits
 take milliseconds. A zero wait checks immediately. Standard input readiness
 includes end of input.
+
+On Linux with glibc 2.34 or newer, use `std::process::spawn` with an absolute
+executable path and zero-separated arguments. Match `OpenResult` to get
+the child handle. Call `try_wait` to check its exit status or `terminate` to
+request a stop. Dropping the handle kills and reaps a running child.
+See [child processes](../../docs/TYPED_PROJECTS.md#start-and-stop-a-child-process).
+
 Use `alloc::bytes::new()` to create an empty `ByteBuf`. Use `try_resize`,
 `try_push` or `try_extend` to add bytes, and match `GrowStatus` to check
 whether the operation succeeded. Borrow the buffer as `&[u8]` or
@@ -95,7 +123,7 @@ Use `allocation_id(&buffer)` to compare buffer allocations within a running
 program. It returns zero before storage is allocated. In-place changes and
 moves keep the ID. Growing the capacity gives the buffer a fresh ID.
 Create a vector with `alloc::vec::new::<i32>()`. Vectors accept
-`i32`, `u8`, `i64`, `u32`, `bool` and `char` elements.
+`i32`, `u8`, `i64`, `u32`, `u64`, `bool` and `char` elements.
 Use `try_push` to add an element, `values[index]` to read or replace one,
 and `&values[start..end]` to borrow a slice. Use `values.len()` to get the
 current length. The same operations work on a vector stored in a struct.
@@ -118,13 +146,15 @@ Use `'雪'` or `'\u{1f980}'` for a Unicode character. A `char` can be passed,
 returned, stored in a record or compared by Unicode scalar value. A `char`
 result prints UTF-8. Comments and byte string literals also accept UTF-8.
 Use `number.to_char_checked()` to reject invalid Unicode scalar values and
-`character.to_u32()` to return a character's number. Use a `u32` suffix for
-unsigned integers such as `4294967295u32`, and `.to_u32_checked()` or
-`.to_i64_checked()` for checked conversions between integer types.
+`character.to_u32()` to return a character's number. Write unsigned integers
+as `4294967295u32` or `18446744073709551615u64`. Use `.to_u32_checked()`,
+`.to_u64_checked()` or `.to_i64_checked()` to convert between integer types.
+A conversion stops the program if the value is outside the target range.
 
 Use `[i32; 3]` for a fixed array type and `[10, 20, 30]` for a value.
+For an empty array, specify its type as in `let empty: [i32; 0] = [];`.
 An array holds up to 1024 values of the same type. Use `i32`, `i64`, `u8`,
-`u32`, `bool` or `char`. Passing or assigning a whole array moves it. Use a new value to reinitialize
+`u32`, `u64`, `bool` or `char`. Passing or assigning a whole array moves it. Use a new value to reinitialize
 a mutable binding after a move. A loop can move arrays and owned structs declared inside its body.
 Use `data.len()` for the length and `data[index]` to read an element. For a
 `mut` binding, use `data[index] = value` to replace an element. Reads and
@@ -155,19 +185,41 @@ Inside the function, assign through the slice with `values[index] = value`.
 Pass `&mut *values` to let another function write to it. During a mutable
 borrow, the owning binding is reserved until the call returns.
 
+Use a local slice to work with a range across several statements. Give a
+whole array, vector, byte buffer or array field a slice type, as in
+`let view: &[i32] = &numbers;`. A range such as `&numbers[1..3]` infers the
+element type and checks both bounds when the slice is created. To narrow a
+slice, use `&*view[start..end]`. Use `&mut` to write through a slice.
+The borrow ends at the closing brace of its block. Until then, a shared
+borrow prevents changes to the owner and an exclusive borrow also prevents
+reads through the owner.
+
+```rust
+fn main() -> i32 {
+    let mut numbers = [0, 20, 22, 0];
+    if numbers[0] == 0 {
+        let middle = &mut numbers[1..3];
+        middle[0] = middle[0] + middle[1];
+    }
+    return numbers[1];
+}
+```
+
 Declare `#[derive(Copy)] struct Point { x: i32, y: i32 }` to group scalar
 fields. Construct it with `Point { y: 2, x: 40 }` and read a field with
 `point.x`. Use a `mut` binding to replace a field. Copies and function
 arguments hold independent values. These structs are private to their
-module by default and have up to 64 fields of type `i32`, `i64`, `u8`, `u32`,
+module by default and have up to 64 fields of type `i32`, `i64`, `u8`, `u32`, `u64`,
 `bool` or `char`. Declare `pub struct` to use a record in another module.
 Refer to it by its `crate::module::Type` path or import it with `use`.
 Declare fields with `pub` to allow other modules to read, write or initialize them.
 
 Declare `struct Row { id: i32, bytes: [u8; 2] }` to group scalars and fixed
 arrays in an owned value. Passing or assigning the value moves it. Use
-`let Row { id: row_id, bytes: data } = row;` to take all its fields. To replace
-an array field, assign a new value to the whole mutable struct.
+`let Row { id: row_id, bytes: data } = row;` to take all its fields.
+Read `row.bytes[0]` or `row.bytes.len()` directly. In a mutable row, use
+`row.bytes[1] = 42u8;` to replace one element. To replace the whole array,
+assign a new value to the whole struct.
 
 Struct fields can use types declared elsewhere in the project. For example, use
 `struct Batch { item: Row }`, then `let Batch { item: row } = batch;` to take
@@ -194,7 +246,8 @@ Separate nested fields can be borrowed mutably together. A borrow of an
 entire struct overlaps any borrow of its fields.
 
 Declare `enum Value { Empty, Count(i64) }` and construct `Value::Count(42i64)`.
-A variant can carry one scalar, fixed array or struct.
+A variant can carry one scalar, fixed array, struct or another enum.
+Match the outer variant first, then match the value it contains.
 Match a binding and give one arm for each variant.
 
 ```rust
@@ -213,8 +266,8 @@ variants through an imported type name or a path such as
 Calls can be recursive. Compiled programs allow up to 128 active Oxid function
 calls including `main`. The next call exits with status 1 and reports
 `call depth limit exceeded` on standard error. Non-unit functions must return on
-all paths. Loop conditions are checked conservatively. External package imports,
-nested enums, other reference forms, user-defined generics, text strings, nested arrays
+all paths. Loop conditions are checked conservatively. Registry imports,
+other reference forms, user-defined generics, text strings, nested arrays
 and other integer types are unsupported.
 
 Declare `mod math;` in the entry file to load `math.ox`. Inside `math.ox`,

@@ -155,7 +155,10 @@ impl Walker<'_, '_> {
                 .construction_access(self.module, record, at)?,
             Access::Allowed
         ) {
-            return Err(error("record construction uses a private field", at));
+            return Err(private_field(
+                "record construction uses a private field",
+                at,
+            ));
         }
         if declaration.fields.len() != fields.len() {
             return Err(error("record initializer field count mismatch", at));

@@ -334,6 +334,88 @@ fn main()->i32 {
     }
 }
 "#;
+const TIMED_READ: &str = r#"
+use crate::file_io::read_exact_until;
+use crate::file_io::TimedRead;
+use std::time::monotonic_millis;
+use std::fs::open_async;
+use std::fs::open_regular_read;
+use std::fs::OpenResult;
+use std::fs::File;
+
+fn verify(file: &mut File) -> i32 {
+    let mut bytes = [99u8, 99u8, 99u8, 99u8];
+    let expired = read_exact_until(&mut *file, &mut bytes, 0i64);
+    match expired {
+        TimedRead::TimedOut(count) => { if count != 0 { return 1; } },
+        TimedRead::Complete => { return 2; },
+        TimedRead::EndOfFile(count) => { return 3; },
+        TimedRead::Error(error) => { return 4; },
+    }
+    if bytes[0] != 99u8 { return 6; }
+    let empty = read_exact_until(&mut *file, &mut bytes[0..0], 0i64);
+    match empty {
+        TimedRead::Complete => {},
+        TimedRead::TimedOut(count) => { return 7; },
+        TimedRead::EndOfFile(count) => { return 8; },
+        TimedRead::Error(error) => { return 9; },
+    }
+    let deadline = monotonic_millis() + 15000i64;
+    let first = read_exact_until(&mut *file, &mut bytes, deadline);
+    match first {
+        TimedRead::Complete => {},
+        TimedRead::TimedOut(count) => { return 11; },
+        TimedRead::EndOfFile(count) => { return 12; },
+        TimedRead::Error(error) => { return 13; },
+    }
+    if bytes[0] != 0u8 || bytes[1] != 42u8 || bytes[2] != 13u8 || bytes[3] != 10u8 { return 15; }
+    let second = read_exact_until(&mut *file, &mut bytes, deadline);
+    match second {
+        TimedRead::Complete => { return 16; },
+        TimedRead::TimedOut(count) => { return 17; },
+        TimedRead::EndOfFile(count) => { if count != 2 { return 18; } },
+        TimedRead::Error(error) => { return 19; },
+    }
+    if bytes[0] != 26u8 || bytes[1] != 255u8 || bytes[2] != 13u8 || bytes[3] != 10u8 { return 21; }
+    return 42;
+}
+
+fn main() -> i32 {
+    let path = b"payload.dat";
+    let regular = open_regular_read(&path);
+    match regular {
+        OpenResult::Opened(value) => {
+            let mut ordinary = value;
+            let mut bytes = [42u8];
+            let deadline = monotonic_millis() + 15000i64;
+            let result = read_exact_until(&mut ordinary, &mut bytes, deadline);
+            match result {
+                TimedRead::Error(error) => {
+                    if error.code != 22 || error.transferred != 0 { return 22; }
+                },
+                TimedRead::Complete => { return 23; },
+                TimedRead::TimedOut(count) => { return 24; },
+                TimedRead::EndOfFile(count) => { return 25; },
+            }
+            if bytes[0] != 42u8 { return 27; }
+        },
+        OpenResult::Error(code) => { return 28; },
+        OpenResult::MemoryLimit => { return 29; },
+        OpenResult::AllocationFailed => { return 30; },
+    }
+    let opened = open_async(&path);
+    match opened {
+        OpenResult::Opened(value) => {
+            let mut file = value;
+            return verify(&mut file);
+        },
+        OpenResult::Error(code) => { return 31; },
+        OpenResult::MemoryLimit => { return 32; },
+        OpenResult::AllocationFailed => { return 33; },
+    }
+}
+"#;
+
 const FILE_COPY: &str = r#"
 use crate::file_io::copy;
 use crate::file_io::CopyResult;
@@ -452,6 +534,17 @@ fn file_transfer_library_preserves_the_prefix_and_reports_partial_eof() {
 }
 
 #[test]
+fn timed_file_reads_can_resume_after_a_deadline_and_preserve_the_unused_tail() {
+    let project = file_io_project(TIMED_READ);
+    fs::write(project.0.join("payload.dat"), TRANSFERRED_BYTES).unwrap();
+    success(project.command(&["run"]), b"42\n");
+    assert_eq!(
+        fs::read(project.0.join("payload.dat")).unwrap(),
+        TRANSFERRED_BYTES
+    );
+}
+
+#[test]
 fn file_copy_library_distinguishes_empty_buffers_eof_and_read_write_errors() {
     let project = file_io_project(FILE_COPY);
     fs::write(project.0.join("input.dat"), COPY_BYTES).unwrap();
@@ -467,6 +560,7 @@ fn file_transfer_library_deploys_without_package_sources() {
     for (source, output, expected) in [
         (FILE_TRANSFER, "payload.dat", TRANSFERRED_BYTES.as_slice()),
         (FILE_COPY, "copy.dat", COPY_BYTES.as_slice()),
+        (TIMED_READ, "payload.dat", TRANSFERRED_BYTES.as_slice()),
     ] {
         let project = file_io_project(source);
         for profile in ["dev", "release"] {
@@ -476,6 +570,9 @@ fn file_transfer_library_deploys_without_package_sources() {
             fs::create_dir(&deployment).unwrap();
             fs::copy(project.0.join(".oxid/bin/files"), deployment.join("files")).unwrap();
             fs::write(deployment.join("input.dat"), COPY_BYTES).unwrap();
+            if source == TIMED_READ {
+                fs::write(deployment.join("payload.dat"), TRANSFERRED_BYTES).unwrap();
+            }
         }
         for directory in ["src", "file_io", ".oxid"] {
             fs::remove_dir_all(project.0.join(directory)).unwrap();

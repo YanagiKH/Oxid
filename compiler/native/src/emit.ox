@@ -15,6 +15,8 @@ use crate::model::is_record_reference;
 use crate::model::record_value_type;
 use crate::model::record_type;
 use crate::model::value_cells;
+use crate::model::read_stdin_binding;
+use crate::model::write_stdout_binding;
 use crate::model::read_some_binding;
 use crate::model::code;
 use crate::model::is_record;
@@ -52,6 +54,47 @@ pub fn number(c: &mut Compiler, destination: i32, value: i32) -> () {
     decimal(&mut *c, destination, value.to_i64());
     return;
 }
+fn line_end(c: &mut Compiler) -> () {
+    let text = b"\n";
+    append(&mut *c, 2, &text);
+    return;
+}
+fn call_end(c: &mut Compiler) -> () {
+    let text = b")\n";
+    append(&mut *c, 2, &text);
+    return;
+}
+fn i32_separator(c: &mut Compiler) -> () {
+    let text = b", i32 ";
+    append(&mut *c, 2, &text);
+    return;
+}
+fn body_space(c: &mut Compiler) -> () {
+    let text = b" ";
+    append(&mut *c, 2, &text);
+    return;
+}
+fn slot_separator(c: &mut Compiler) -> () {
+    let text = b", ptr %s";
+    append(&mut *c, 2, &text);
+    return;
+}
+fn pointer_separator(c: &mut Compiler) -> () {
+    let text = b", ptr ";
+    append(&mut *c, 2, &text);
+    return;
+}
+fn body_comma(c: &mut Compiler) -> () {
+    let text = b", ";
+    append(&mut *c, 2, &text);
+    return;
+}
+fn value_name(c: &mut Compiler, id: i32) -> () {
+    let prefix = b"  %v";
+    append(&mut *c, 2, &prefix);
+    number(&mut *c, 2, id);
+    return;
+}
 fn decimal(c: &mut Compiler, destination: i32, value: i64) -> () {
     let minus = b"-";
     let mut digits = b"00000000000000000000";
@@ -76,7 +119,7 @@ fn write_scalar_type(c: &mut Compiler, destination: i32, ty: i32, result: bool) 
     let long_type = b"i64";
     if ty == 1 || ty == 6 || ty == 7 { append(&mut *c, destination, &int_type); return; }
     if ty == 4 { append(&mut *c, destination, &byte_type); return; }
-    if ty == 5 { append(&mut *c, destination, &long_type); return; }
+    if ty == 5 || ty == 8 { append(&mut *c, destination, &long_type); return; }
     if ty == 3 && result { append(&mut *c, destination, &unit_result); }
     else { append(&mut *c, destination, &bool_type); }
     return;
@@ -115,10 +158,10 @@ pub fn write_type(c: &mut Compiler, destination: i32, ty: i32, result: bool) -> 
 pub fn operand(c: &mut Compiler, destination: i32, value: Value) -> () {
     let literal_bytes_0 = b"false";
     let literal_bytes_1 = b"%v";
-    let empty_record = b"zeroinitializer";
+    let zero_value = b"zeroinitializer";
 
     if value.ty == 3 { append(&mut *c, destination, &literal_bytes_0); }
-    else if is_record(value.ty) && value.id == -1 { append(&mut *c, destination, &empty_record); }
+    else if (is_record(value.ty) || is_array(value.ty)) && value.id == -1 { append(&mut *c, destination, &zero_value); }
     else if value.id < -1 {
         let row = token(&*c, -2 - value.id);
         literal_text(&mut *c, destination, row);
@@ -155,10 +198,9 @@ pub fn ensure(c: &mut Compiler) -> () {
 }
 pub fn branch(c: &mut Compiler, target: i32) -> () {
     let literal_bytes_0 = b"  br label %b";
-    let literal_bytes_1 = b"\n";
 
     if !c.terminated {
-        append(&mut *c, 2, &literal_bytes_0); number(&mut *c, 2, target); append(&mut *c, 2, &literal_bytes_1);
+        append(&mut *c, 2, &literal_bytes_0); number(&mut *c, 2, target); line_end(&mut *c);
         c.terminated = true;
     }
     return;
@@ -166,11 +208,10 @@ pub fn branch(c: &mut Compiler, target: i32) -> () {
 pub fn conditional(c: &mut Compiler, value: Value, yes: i32, no: i32) -> () {
     let literal_bytes_0 = b"  br i1 ";
     let literal_bytes_1 = b", label %b";
-    let literal_bytes_2 = b"\n";
 
     append(&mut *c, 2, &literal_bytes_0); operand(&mut *c, 2, value);
     append(&mut *c, 2, &literal_bytes_1); number(&mut *c, 2, yes);
-    append(&mut *c, 2, &literal_bytes_1); number(&mut *c, 2, no); append(&mut *c, 2, &literal_bytes_2);
+    append(&mut *c, 2, &literal_bytes_1); number(&mut *c, 2, no); line_end(&mut *c);
     c.terminated = true;
     return;
 }
@@ -195,46 +236,38 @@ pub fn store(c: &mut Compiler, position: i32, value: Value) -> () {
         return;
     }
     let literal_bytes_0 = b"  store ";
-    let literal_bytes_1 = b" ";
-    let literal_bytes_2 = b", ptr %s";
-    let literal_bytes_3 = b"\n";
 
     if value.ty == 3 { return; }
     append(&mut *c, 2, &literal_bytes_0); write_type(&mut *c, 2, value.ty, false);
-    append(&mut *c, 2, &literal_bytes_1); operand(&mut *c, 2, value);
-    append(&mut *c, 2, &literal_bytes_2); number(&mut *c, 2, position); append(&mut *c, 2, &literal_bytes_3);
+    body_space(&mut *c); operand(&mut *c, 2, value);
+    slot_separator(&mut *c); number(&mut *c, 2, position); line_end(&mut *c);
     return;
 }
 pub fn load(c: &mut Compiler, position: i32, ty: i32) -> Value {
-    let literal_bytes_0 = b"  %v";
     let literal_bytes_1 = b" = load ";
-    let literal_bytes_2 = b", ptr %s";
-    let literal_bytes_3 = b"\n";
 
     if ty == 3 { return Value { ty: 3, id: -1 }; }
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &literal_bytes_0); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &literal_bytes_1); write_type(&mut *c, 2, ty, false);
-    append(&mut *c, 2, &literal_bytes_2); number(&mut *c, 2, position); append(&mut *c, 2, &literal_bytes_3);
+    slot_separator(&mut *c); number(&mut *c, 2, position); line_end(&mut *c);
     return Value { ty: ty, id: id };
 }
 pub fn constant(c: &mut Compiler, ty: i32, value: i64) -> Value {
-    let prefix = b"  %v";
     let numeric = b" = add ";
     let zero = b" 0, ";
     let boolean = b" = icmp ne i32 0, ";
-    let line = b"\n";
 
     if ty == 3 { return Value { ty: 3, id: -1 }; }
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     if ty == 2 { append(&mut *c, 2, &boolean); }
     else {
         append(&mut *c, 2, &numeric);
         write_type(&mut *c, 2, ty, false);
         append(&mut *c, 2, &zero);
     }
-    decimal(&mut *c, 2, value); append(&mut *c, 2, &line);
+    decimal(&mut *c, 2, value); line_end(&mut *c);
     return Value { ty: ty, id: id };
 }
 fn literal_name(c: &mut Compiler, destination: i32, index: i32) -> () {
@@ -299,33 +332,25 @@ fn store_byte_literal(c: &mut Compiler, position: i32, value: Value) -> () {
     return;
 }
 pub fn insert_field(c: &mut Compiler, aggregate: Value, value: Value, field: i32) -> Value {
-    let name = b"  %v";
     let insert = b" = insertvalue ";
     let first = b" zeroinitializer";
-    let space = b" ";
-    let comma = b", ";
-    let line = b"\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, id); append(&mut *c, 2, &insert);
+    value_name(&mut *c, id); append(&mut *c, 2, &insert);
     write_type(&mut *c, 2, aggregate.ty, false);
     if aggregate.id < 0 { append(&mut *c, 2, &first); }
-    else { append(&mut *c, 2, &space); operand(&mut *c, 2, aggregate); }
-    append(&mut *c, 2, &comma); write_type(&mut *c, 2, value.ty, false);
-    append(&mut *c, 2, &space); operand(&mut *c, 2, value);
-    append(&mut *c, 2, &comma); number(&mut *c, 2, field); append(&mut *c, 2, &line);
+    else { body_space(&mut *c); operand(&mut *c, 2, aggregate); }
+    body_comma(&mut *c); write_type(&mut *c, 2, value.ty, false);
+    body_space(&mut *c); operand(&mut *c, 2, value);
+    body_comma(&mut *c); number(&mut *c, 2, field); line_end(&mut *c);
     return Value { ty: aggregate.ty, id: id };
 }
 pub fn extract_field(c: &mut Compiler, aggregate: Value, field: i32, ty: i32) -> Value {
-    let name = b"  %v";
     let extract = b" = extractvalue ";
-    let space = b" ";
-    let comma = b", ";
-    let line = b"\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, id); append(&mut *c, 2, &extract);
+    value_name(&mut *c, id); append(&mut *c, 2, &extract);
     write_type(&mut *c, 2, aggregate.ty, false);
-    append(&mut *c, 2, &space); operand(&mut *c, 2, aggregate);
-    append(&mut *c, 2, &comma); number(&mut *c, 2, field); append(&mut *c, 2, &line);
+    body_space(&mut *c); operand(&mut *c, 2, aggregate);
+    body_comma(&mut *c); number(&mut *c, 2, field); line_end(&mut *c);
     return Value { ty: ty, id: id };
 }
 fn require_index_bounds(c: &mut Compiler, within: Value) -> () {
@@ -339,53 +364,46 @@ fn require_index_bounds(c: &mut Compiler, within: Value) -> () {
     return;
 }
 fn check_index(c: &mut Compiler, index: Value, length: Value) -> () {
-    let name = b"  %v";
     let compare = b" = icmp ult i32 ";
-    let comma = b", ";
-    let line = b"\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, id); append(&mut *c, 2, &compare);
-    operand(&mut *c, 2, index); append(&mut *c, 2, &comma);
-    operand(&mut *c, 2, length); append(&mut *c, 2, &line);
+    value_name(&mut *c, id); append(&mut *c, 2, &compare);
+    operand(&mut *c, 2, index); body_comma(&mut *c);
+    operand(&mut *c, 2, length); line_end(&mut *c);
     require_index_bounds(&mut *c, Value { ty: 2, id: id });
     return;
 }
-fn array_address(c: &mut Compiler, binding: Binding, index: Value) -> i32 {
-    let name = b"  %v";
+pub fn array_address(c: &mut Compiler, ty: i32, base: i32, stack_slot: bool, index: Value) -> i32 {
     let element = b" = getelementptr inbounds ";
-    let slot_prefix = b", ptr %s";
+    let field_prefix = b", ptr %v";
     let ordinal = b", i32 0, i32 ";
-    let line = b"\n";
-    let count = array_count(binding.ty);
+    let count = array_count(ty);
     let length = constant(&mut *c, 1, count.to_i64());
     check_index(&mut *c, index, length);
     let pointer = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, pointer); append(&mut *c, 2, &element);
-    write_type(&mut *c, 2, binding.ty, false); append(&mut *c, 2, &slot_prefix);
-    number(&mut *c, 2, binding.slot); append(&mut *c, 2, &ordinal);
-    operand(&mut *c, 2, index); append(&mut *c, 2, &line);
+    value_name(&mut *c, pointer); append(&mut *c, 2, &element);
+    write_type(&mut *c, 2, ty, false);
+    if stack_slot { slot_separator(&mut *c); }
+    else { append(&mut *c, 2, &field_prefix); }
+    number(&mut *c, 2, base); append(&mut *c, 2, &ordinal);
+    operand(&mut *c, 2, index); line_end(&mut *c);
     return pointer;
 }
 pub fn load_element(c: &mut Compiler, pointer: i32, element: i32) -> Value {
-    let name = b"  %v";
     let load_instruction = b" = load ";
     let address = b", ptr %v";
-    let line = b"\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, id); append(&mut *c, 2, &load_instruction);
+    value_name(&mut *c, id); append(&mut *c, 2, &load_instruction);
     write_type(&mut *c, 2, element, false);
-    append(&mut *c, 2, &address); number(&mut *c, 2, pointer); append(&mut *c, 2, &line);
+    append(&mut *c, 2, &address); number(&mut *c, 2, pointer); line_end(&mut *c);
     return Value { ty: element, id: id };
 }
 pub fn array_index(c: &mut Compiler, binding: Binding, index: Value) -> Value {
-    let pointer = array_address(&mut *c, binding, index);
+    let pointer = array_address(&mut *c, binding.ty, binding.slot, true, index);
     return load_element(&mut *c, pointer, array_element(binding.ty));
 }
 fn record_slice_address(c: &mut Compiler, view: Value, index: Value, element: i32) -> i32 {
-    let prefix = b"  %v";
     let address = b" = getelementptr inbounds i8, ptr ";
     let displacement = b", i64 ";
-    let end = b"\n";
     let shape = copy_record_shape(&*c, element);
     let width = shape.dense;
     let scale = constant(&mut *c, 5, width.to_i64());
@@ -393,26 +411,22 @@ fn record_slice_address(c: &mut Compiler, view: Value, index: Value, element: i3
     let offset = binary(&mut *c, 31, extended, scale);
     let base = extract_field(&mut *c, view, 0, 0);
     let pointer = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, pointer);
+    value_name(&mut *c, pointer);
     append(&mut *c, 2, &address); operand(&mut *c, 2, base);
-    append(&mut *c, 2, &displacement); operand(&mut *c, 2, offset); append(&mut *c, 2, &end);
+    append(&mut *c, 2, &displacement); operand(&mut *c, 2, offset); line_end(&mut *c);
     return pointer;
 }
 fn slice_address(c: &mut Compiler, view: Value, index: Value) -> i32 {
     let element_type = slice_element(view.ty);
     if is_record(element_type) { return record_slice_address(&mut *c, view, index, element_type); }
-    let name = b"  %v";
     let element = b" = getelementptr inbounds ";
-    let pointer_operand = b", ptr ";
-    let index_operand = b", i32 ";
-    let line = b"\n";
     let base = extract_field(&mut *c, view, 0, 0);
     let pointer = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, pointer); append(&mut *c, 2, &element);
+    value_name(&mut *c, pointer); append(&mut *c, 2, &element);
     write_scalar_type(&mut *c, 2, element_type, false);
-    append(&mut *c, 2, &pointer_operand); operand(&mut *c, 2, base);
-    append(&mut *c, 2, &index_operand); operand(&mut *c, 2, index);
-    append(&mut *c, 2, &line);
+    pointer_separator(&mut *c); operand(&mut *c, 2, base);
+    i32_separator(&mut *c); operand(&mut *c, 2, index);
+    line_end(&mut *c);
     return pointer;
 }
 fn checked_slice_address(c: &mut Compiler, binding: Binding, index: Value) -> i32 {
@@ -426,13 +440,12 @@ pub fn slice_index(c: &mut Compiler, binding: Binding, index: Value) -> Value {
     return vector_load(&mut *c, pointer, slice_element(binding.ty));
 }
 fn slice_value(c: &mut Compiler, ty: i32, length: Value, pointer: i32, stack_slot: bool) -> Value {
-    let name = b"  %v";
     let start = b" = insertvalue { ptr, i32 } zeroinitializer, ptr ";
     let local = b"%s";
     let temporary = b"%v";
     let end = b", 0\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, id); append(&mut *c, 2, &start);
+    value_name(&mut *c, id); append(&mut *c, 2, &start);
     if stack_slot { append(&mut *c, 2, &local); }
     else { append(&mut *c, 2, &temporary); }
     number(&mut *c, 2, pointer); append(&mut *c, 2, &end);
@@ -460,17 +473,15 @@ pub fn project_slice(c: &mut Compiler, view: Value, start: Value, end: Value) ->
 }
 pub fn store_element(c: &mut Compiler, pointer: i32, value: Value) -> () {
     let store_instruction = b"  store ";
-    let space = b" ";
     let address = b", ptr %v";
-    let line = b"\n";
     append(&mut *c, 2, &store_instruction);
     write_type(&mut *c, 2, value.ty, false);
-    append(&mut *c, 2, &space); operand(&mut *c, 2, value);
-    append(&mut *c, 2, &address); number(&mut *c, 2, pointer); append(&mut *c, 2, &line);
+    body_space(&mut *c); operand(&mut *c, 2, value);
+    append(&mut *c, 2, &address); number(&mut *c, 2, pointer); line_end(&mut *c);
     return;
 }
 pub fn array_store(c: &mut Compiler, binding: Binding, index: Value, value: Value) -> () {
-    let pointer = array_address(&mut *c, binding, index);
+    let pointer = array_address(&mut *c, binding.ty, binding.slot, true, index);
     store_element(&mut *c, pointer, value);
     return;
 }
@@ -485,57 +496,45 @@ pub fn borrow_record(c: &mut Compiler, binding: Binding, ty: i32) -> Value {
         let pointer = load(&mut *c, binding.slot, binding.ty);
         return Value { ty: ty, id: pointer.id };
     }
-    let name = b"  %v";
     let address = b" = getelementptr inbounds ";
-    let slot_prefix = b", ptr %s";
     let end = b", i32 0\n";
     let pointer = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, pointer); append(&mut *c, 2, &address);
-    write_type(&mut *c, 2, binding.ty, false); append(&mut *c, 2, &slot_prefix);
+    value_name(&mut *c, pointer); append(&mut *c, 2, &address);
+    write_type(&mut *c, 2, binding.ty, false); slot_separator(&mut *c);
     number(&mut *c, 2, binding.slot); append(&mut *c, 2, &end);
     return Value { ty: ty, id: pointer };
 }
 
 pub fn byte_buffer_view(c: &mut Compiler, buffer: Value, ty: i32) -> Value {
-    let prefix = b"  %v";
     let invocation = b" = call ptr @__oxid_scalar_bytebuf_view(ptr ";
-    let extent = b", ptr %s";
-    let end = b")\n";
     let output = slot(&mut *c, 1);
     let pointer = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, pointer); append(&mut *c, 2, &invocation);
-    operand(&mut *c, 2, buffer); append(&mut *c, 2, &extent); number(&mut *c, 2, output);
-    append(&mut *c, 2, &end);
+    value_name(&mut *c, pointer); append(&mut *c, 2, &invocation);
+    operand(&mut *c, 2, buffer); slot_separator(&mut *c); number(&mut *c, 2, output);
+    call_end(&mut *c);
     let count = load(&mut *c, output, 1);
     return slice_value(&mut *c, ty, count, pointer, false);
 }
 
 pub fn vector_view(c: &mut Compiler, buffer: Value, element: i32, ty: i32) -> Value {
-    let prefix = b"  %v";
     let invocation = b" = call ptr @__oxid_scalar_vector_view(ptr ";
-    let type_id = b", i32 ";
-    let extent = b", ptr %s";
-    let end = b")\n";
     let output = slot(&mut *c, 1);
     let pointer = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, pointer); append(&mut *c, 2, &invocation);
-    operand(&mut *c, 2, buffer); append(&mut *c, 2, &type_id);
-    number(&mut *c, 2, vector_runtime_tag(element)); append(&mut *c, 2, &extent);
-    number(&mut *c, 2, output); append(&mut *c, 2, &end);
+    value_name(&mut *c, pointer); append(&mut *c, 2, &invocation);
+    operand(&mut *c, 2, buffer); i32_separator(&mut *c);
+    number(&mut *c, 2, vector_runtime_tag(element)); slot_separator(&mut *c);
+    number(&mut *c, 2, output); call_end(&mut *c);
     let count = load(&mut *c, output, 1);
     return slice_value(&mut *c, ty, count, pointer, false);
 }
 
 pub fn vector_index(c: &mut Compiler, buffer: Value, index: Value, element: i32) -> i32 {
-    let prefix = b"  %v";
     let invocation = b" = call ptr @__oxid_scalar_vector_index(ptr ";
-    let integer = b", i32 ";
-    let end = b")\n";
     let result = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, result); append(&mut *c, 2, &invocation);
-    operand(&mut *c, 2, buffer); append(&mut *c, 2, &integer);
-    number(&mut *c, 2, vector_runtime_tag(element)); append(&mut *c, 2, &integer);
-    operand(&mut *c, 2, index); append(&mut *c, 2, &end);
+    value_name(&mut *c, result); append(&mut *c, 2, &invocation);
+    operand(&mut *c, 2, buffer); i32_separator(&mut *c);
+    number(&mut *c, 2, vector_runtime_tag(element)); i32_separator(&mut *c);
+    operand(&mut *c, 2, index); call_end(&mut *c);
     return result;
 }
 
@@ -559,15 +558,13 @@ fn packed_slot(c: &mut Compiler, bytes: i32) -> i32 {
 
 fn pack_vector_item(c: &mut Compiler, value: Value) -> i32 {
     let invocation = b"  call void @__oxid_scalar_vector_pack(i32 ";
-    let pointer = b", ptr %s";
-    let end = b")\n";
     let shape = copy_record_shape(&*c, value.ty);
     let owner = slot(&mut *c, value.ty);
     store(&mut *c, owner, value);
     let packed = packed_slot(&mut *c, shape.dense);
     append(&mut *c, 2, &invocation); number(&mut *c, 2, vector_runtime_tag(value.ty));
-    append(&mut *c, 2, &pointer); number(&mut *c, 2, owner);
-    append(&mut *c, 2, &pointer); number(&mut *c, 2, packed); append(&mut *c, 2, &end);
+    slot_separator(&mut *c); number(&mut *c, 2, owner);
+    slot_separator(&mut *c); number(&mut *c, 2, packed); call_end(&mut *c);
     return packed;
 }
 
@@ -575,13 +572,11 @@ pub fn vector_load(c: &mut Compiler, pointer: i32, element: i32) -> Value {
     if !is_record(element) { return load_element(&mut *c, pointer, element); }
     let invocation = b"  call void @__oxid_scalar_vector_unpack(i32 ";
     let source = b", ptr %v";
-    let output = b", ptr %s";
-    let end = b")\n";
     let owner = slot(&mut *c, element);
     store(&mut *c, owner, Value { ty: element, id: -1 });
     append(&mut *c, 2, &invocation); number(&mut *c, 2, vector_runtime_tag(element));
     append(&mut *c, 2, &source); number(&mut *c, 2, pointer);
-    append(&mut *c, 2, &output); number(&mut *c, 2, owner); append(&mut *c, 2, &end);
+    slot_separator(&mut *c); number(&mut *c, 2, owner); call_end(&mut *c);
     return load(&mut *c, owner, element);
 }
 
@@ -603,14 +598,12 @@ pub fn vector_store(c: &mut Compiler, pointer: i32, value: Value) -> () {
 }
 
 fn vector_operation_arguments(c: &mut Compiler, count: Value, scalar_slot: i32) -> () {
-    let integer = b", i32 ";
     let zero = b"0";
-    let pointer = b", ptr ";
     let local = b"%s";
     let null_pointer = b"null";
-    append(&mut *c, 2, &integer);
+    i32_separator(&mut *c);
     if count.ty == 1 { operand(&mut *c, 2, count); } else { append(&mut *c, 2, &zero); }
-    append(&mut *c, 2, &pointer);
+    pointer_separator(&mut *c);
     if scalar_slot >= 0 { append(&mut *c, 2, &local); number(&mut *c, 2, scalar_slot); }
     else { append(&mut *c, 2, &null_pointer); }
     return;
@@ -624,10 +617,7 @@ pub fn vector_operation(c: &mut Compiler, operation: i32, buffer: Value,
         store_element(&mut *c, buffer.id, Value { ty: ty, id: -1 });
         return moved;
     }
-    let prefix = b"  %v";
     let invocation = b" = call i32 @__oxid_scalar_vector_operation(i32 ";
-    let integer = b", i32 ";
-    let pointer = b", ptr ";
     let null_source = b", ptr null, i32 0)\n";
     let mut scalar_slot = -1;
     if operation == 4 || operation == 6 {
@@ -646,14 +636,14 @@ pub fn vector_operation(c: &mut Compiler, operation: i32, buffer: Value,
     }
     let tag = vector_runtime_tag(vector_element(&*c, ty));
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &invocation);
-    number(&mut *c, 2, operation); append(&mut *c, 2, &integer); number(&mut *c, 2, tag);
-    append(&mut *c, 2, &pointer); operand(&mut *c, 2, buffer);
+    value_name(&mut *c, id); append(&mut *c, 2, &invocation);
+    number(&mut *c, 2, operation); i32_separator(&mut *c); number(&mut *c, 2, tag);
+    pointer_separator(&mut *c); operand(&mut *c, 2, buffer);
     vector_operation_arguments(&mut *c, count, scalar_slot);
     if operation == 5 {
         let end = b")\n";
-        append(&mut *c, 2, &pointer); operand(&mut *c, 2, base);
-        append(&mut *c, 2, &integer); operand(&mut *c, 2, length); append(&mut *c, 2, &end);
+        pointer_separator(&mut *c); operand(&mut *c, 2, base);
+        i32_separator(&mut *c); operand(&mut *c, 2, length); append(&mut *c, 2, &end);
     } else { append(&mut *c, 2, &null_source); }
     let score = Value { ty: 1, id: id };
     if operation == 1 || operation == 2 { return score; }
@@ -679,9 +669,8 @@ pub fn drop_owner(c: &mut Compiler, ty: i32, slot_id: i32) -> () {
     if !needs_drop(&*c, ty) { return; }
     let invocation = b"  call void ";
     let slot_prefix = b"(ptr %s";
-    let end = b")\n";
     append(&mut *c, 2, &invocation); drop_callee(&mut *c, 2, ty);
-    append(&mut *c, 2, &slot_prefix); number(&mut *c, 2, slot_id); append(&mut *c, 2, &end);
+    append(&mut *c, 2, &slot_prefix); number(&mut *c, 2, slot_id); call_end(&mut *c);
     return;
 }
 
@@ -690,12 +679,10 @@ pub fn byte_buffer_operation(c: &mut Compiler, operation: i32, buffer: Value,
     if operation != 12 {
         return byte_buffer_scalar_operation(&mut *c, operation, buffer, size, fill, view);
     }
-    let prefix = b"  %v";
     let lookup = b" = call i64 @__oxid_scalar_bytebuf_allocation_id(ptr ";
-    let closing = b")\n";
     let value_id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, value_id); append(&mut *c, 2, &lookup);
-    operand(&mut *c, 2, buffer); append(&mut *c, 2, &closing);
+    value_name(&mut *c, value_id); append(&mut *c, 2, &lookup);
+    operand(&mut *c, 2, buffer); call_end(&mut *c);
     return Value { ty: 5, id: value_id };
 }
 
@@ -707,13 +694,10 @@ fn byte_buffer_scalar_operation(c: &mut Compiler, operation: i32, buffer: Value,
         store_element(&mut *c, buffer.id, Value { ty: ty, id: -1 });
         return moved;
     }
-    let prefix = b"  %v";
     let invocation = b" = call i32 @__oxid_scalar_bytebuf_operation(i32 ";
     let ptr = b", ptr ";
-    let i32_parameter = b", i32 ";
     let zero = b"0";
     let empty = b"null, i32 0";
-    let end = b")\n";
     let mut base = Value { ty: 0, id: -1 };
     let mut count = Value { ty: 0, id: -1 };
     if operation == 5 {
@@ -723,17 +707,17 @@ fn byte_buffer_scalar_operation(c: &mut Compiler, operation: i32, buffer: Value,
     let mut wide_fill = Value { ty: 0, id: -1 };
     if fill.ty == 4 { wide_fill = widen(&mut *c, fill, 1); }
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &invocation);
+    value_name(&mut *c, id); append(&mut *c, 2, &invocation);
     number(&mut *c, 2, operation); append(&mut *c, 2, &ptr); operand(&mut *c, 2, buffer);
-    append(&mut *c, 2, &i32_parameter);
+    i32_separator(&mut *c);
     if size.ty == 1 { operand(&mut *c, 2, size); } else { append(&mut *c, 2, &zero); }
-    append(&mut *c, 2, &i32_parameter);
+    i32_separator(&mut *c);
     if wide_fill.ty == 1 { operand(&mut *c, 2, wide_fill); } else { append(&mut *c, 2, &zero); }
     append(&mut *c, 2, &ptr);
     if operation == 5 {
-        operand(&mut *c, 2, base); append(&mut *c, 2, &i32_parameter); operand(&mut *c, 2, count);
+        operand(&mut *c, 2, base); i32_separator(&mut *c); operand(&mut *c, 2, count);
     } else { append(&mut *c, 2, &empty); }
-    append(&mut *c, 2, &end);
+    call_end(&mut *c);
     let score = Value { ty: 1, id: id };
     if operation == 1 || operation == 2 { return score; }
     if operation == 7 { return Value { ty: 3, id: -1 }; }
@@ -752,19 +736,16 @@ pub fn record_field_address(c: &mut Compiler, binding: Binding, field: i32) -> i
 }
 
 pub fn field_address(c: &mut Compiler, record: i32, base: i32, local_slot: bool, field: i32) -> i32 {
-    let name = b"  %v";
     let address = b" = getelementptr inbounds ";
     let pointer_prefix = b", ptr %v";
-    let slot_prefix = b", ptr %s";
     let ordinal = b", i32 0, i32 ";
-    let line = b"\n";
     let pointer = fresh(&mut *c);
-    append(&mut *c, 2, &name); number(&mut *c, 2, pointer); append(&mut *c, 2, &address);
+    value_name(&mut *c, pointer); append(&mut *c, 2, &address);
     write_type(&mut *c, 2, record, false);
-    if local_slot { append(&mut *c, 2, &slot_prefix); }
+    if local_slot { slot_separator(&mut *c); }
     else { append(&mut *c, 2, &pointer_prefix); }
     number(&mut *c, 2, base); append(&mut *c, 2, &ordinal);
-    number(&mut *c, 2, field); append(&mut *c, 2, &line);
+    number(&mut *c, 2, field); line_end(&mut *c);
     return pointer;
 }
 
@@ -779,7 +760,6 @@ pub fn enum_switch(c: &mut Compiler, tag: Value, labels: &Vec<i32>, invalid: i32
     let target = b", label %b";
     let start = b" [\n";
     let entry = b"    i32 ";
-    let line = b"\n";
     let end = b"  ]\n";
     append(&mut *c, 2, &head);
     operand(&mut *c, 2, tag);
@@ -788,91 +768,98 @@ pub fn enum_switch(c: &mut Compiler, tag: Value, labels: &Vec<i32>, invalid: i32
     for index in 0..vector_len(&*labels) {
         append(&mut *c, 2, &entry); number(&mut *c, 2, index);
         append(&mut *c, 2, &target); number(&mut *c, 2, labels[index]);
-        append(&mut *c, 2, &line);
+        line_end(&mut *c);
     }
     append(&mut *c, 2, &end);
     c.terminated = true;
     return;
 }
 pub fn negate_bool(c: &mut Compiler, value: Value) -> Value {
-    let literal_bytes_0 = b"  %v";
     let literal_bytes_1 = b" = xor i1 ";
     let literal_bytes_2 = b", true\n";
 
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &literal_bytes_0); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &literal_bytes_1); operand(&mut *c, 2, value); append(&mut *c, 2, &literal_bytes_2);
     return Value { ty: 2, id: id };
 }
 fn wide_binary(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
-    let literal_bytes_0 = b"  %v";
     let literal_bytes_1 = b" = ";
     let call_prefix = b"call ";
-    let space = b" ";
     let open = b"(";
-    let comma = b", ";
-    let close = b")\n";
     let literal_bytes_11 = b"icmp ";
     let literal_bytes_12 = b"eq ";
     let literal_bytes_13 = b"ne ";
-    let literal_bytes_14 = b"slt ";
-    let literal_bytes_15 = b"sle ";
-    let literal_bytes_16 = b"sgt ";
-    let literal_bytes_17 = b"sge ";
-    let literal_bytes_18 = b" ";
-    let literal_bytes_19 = b", ";
-    let literal_bytes_20 = b"\n";
+    let literal_bytes_14 = b"lt ";
+    let literal_bytes_15 = b"le ";
+    let literal_bytes_16 = b"gt ";
+    let literal_bytes_17 = b"ge ";
 
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &literal_bytes_0); number(&mut *c, 2, id); append(&mut *c, 2, &literal_bytes_1);
+    value_name(&mut *c, id); append(&mut *c, 2, &literal_bytes_1);
     if op >= 29 && op <= 33 {
         append(&mut *c, 2, &call_prefix);
-        write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &space);
-        signed_symbol(&mut *c, 2, op, left.ty); append(&mut *c, 2, &open);
-        write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &space); operand(&mut *c, 2, left);
-        append(&mut *c, 2, &comma);
-        write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &space); operand(&mut *c, 2, right);
-        append(&mut *c, 2, &close);
+        write_type(&mut *c, 2, left.ty, false); body_space(&mut *c);
+        integer_symbol(&mut *c, 2, op, left.ty); append(&mut *c, 2, &open);
+        write_type(&mut *c, 2, left.ty, false); body_space(&mut *c); operand(&mut *c, 2, left);
+        body_comma(&mut *c);
+        write_type(&mut *c, 2, left.ty, false); body_space(&mut *c); operand(&mut *c, 2, right);
+        call_end(&mut *c);
         return Value { ty: left.ty, id: id };
     }
     append(&mut *c, 2, &literal_bytes_11);
     if op == 35 { append(&mut *c, 2, &literal_bytes_12); }
     if op == 36 { append(&mut *c, 2, &literal_bytes_13); }
+    if op >= 37 && op <= 40 {
+        let signed = b"s";
+        let unsigned = b"u";
+        if left.ty == 8 { append(&mut *c, 2, &unsigned); }
+        else { append(&mut *c, 2, &signed); }
+    }
     if op == 37 { append(&mut *c, 2, &literal_bytes_14); }
     if op == 38 { append(&mut *c, 2, &literal_bytes_15); }
     if op == 39 { append(&mut *c, 2, &literal_bytes_16); }
     if op == 40 { append(&mut *c, 2, &literal_bytes_17); }
-    write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &literal_bytes_18); operand(&mut *c, 2, left);
-    append(&mut *c, 2, &literal_bytes_19); operand(&mut *c, 2, right); append(&mut *c, 2, &literal_bytes_20);
+    write_type(&mut *c, 2, left.ty, false); body_space(&mut *c); operand(&mut *c, 2, left);
+    body_comma(&mut *c); operand(&mut *c, 2, right); line_end(&mut *c);
     return Value { ty: 2, id: id };
 }
 pub fn widen(c: &mut Compiler, value: Value, ty: i32) -> Value {
-    let prefix = b"  %v";
     let unsigned = b" = zext ";
     let signed = b" = sext ";
-    let space = b" ";
     let to = b" to ";
-    let line = b"\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     if value.ty == 2 || value.ty == 4 || value.ty == 7 { append(&mut *c, 2, &unsigned); }
     else { append(&mut *c, 2, &signed); }
-    write_type(&mut *c, 2, value.ty, false); append(&mut *c, 2, &space);
+    write_type(&mut *c, 2, value.ty, false); body_space(&mut *c);
     operand(&mut *c, 2, value); append(&mut *c, 2, &to);
-    write_type(&mut *c, 2, ty, false); append(&mut *c, 2, &line);
+    write_type(&mut *c, 2, ty, false); line_end(&mut *c);
     return Value { ty: ty, id: id };
 }
+pub fn check_long_sign(c: &mut Compiler, value: Value, ty: i32) -> Value {
+    let check = b"  call void @ox_check_sign(i64 ";
+    let to_long = b", ptr @long_conversion)\n";
+    let to_ulong = b", ptr @ulong_conversion)\n";
+    append(&mut *c, 2, &check); operand(&mut *c, 2, value);
+    if ty == 8 { append(&mut *c, 2, &to_ulong); }
+    else { append(&mut *c, 2, &to_long); }
+    return Value { ty: ty, id: value.id };
+}
 pub fn narrow_long(c: &mut Compiler, value: Value, ty: i32) -> Value {
-    let prefix = b"  %v";
     let call_prefix = b" = call ";
     let helper = b" @ox_from_long_";
     let arg = b"(i64 ";
-    let end = b")\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &call_prefix); write_type(&mut *c, 2, ty, false);
-    append(&mut *c, 2, &helper); write_type(&mut *c, 2, ty, false);
-    append(&mut *c, 2, &arg); operand(&mut *c, 2, value); append(&mut *c, 2, &end);
+    if value.ty == 8 && ty == 1 {
+        let unsigned = b" @ox_ulong_int";
+        append(&mut *c, 2, &unsigned);
+    } else {
+        append(&mut *c, 2, &helper); write_type(&mut *c, 2, ty, false);
+    }
+    append(&mut *c, 2, &arg); operand(&mut *c, 2, value); call_end(&mut *c);
     return Value { ty: ty, id: id };
 }
 
@@ -901,12 +888,11 @@ fn byte_binary(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
 }
 
 pub fn narrow_unsigned(c: &mut Compiler, value: Value, arithmetic: bool) -> Value {
-    let prefix = b"  %v";
     let call_prefix = b" = call i32 @ox_unsigned(i64 ";
     let overflow = b", ptr @ov, i64 17)\n";
     let conversion = b", ptr @unsigned_conversion, i64 28)\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &call_prefix); operand(&mut *c, 2, value);
     if arithmetic { append(&mut *c, 2, &overflow); }
     else { append(&mut *c, 2, &conversion); }
@@ -914,18 +900,15 @@ pub fn narrow_unsigned(c: &mut Compiler, value: Value, arithmetic: bool) -> Valu
 }
 
 pub fn checked_character(c: &mut Compiler, value: Value) -> Value {
-    let prefix = b"  %v";
     let call_prefix = b" = call i32 @ox_character(i64 ";
-    let end = b")\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &call_prefix); operand(&mut *c, 2, value);
-    append(&mut *c, 2, &end);
+    call_end(&mut *c);
     return Value { ty: 6, id: id };
 }
 
 fn bitwise(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
-    let prefix = b"  %v";
     let assign = b" = ";
     let and_instruction = b"and ";
     let or_instruction = b"or ";
@@ -933,11 +916,8 @@ fn bitwise(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
     let left_shift = b"shl ";
     let signed_right_shift = b"ashr ";
     let unsigned_right_shift = b"lshr ";
-    let space = b" ";
-    let comma = b", ";
-    let line = b"\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &assign);
+    value_name(&mut *c, id); append(&mut *c, 2, &assign);
     if op == 65 { append(&mut *c, 2, &and_instruction); }
     if op == 66 { append(&mut *c, 2, &or_instruction); }
     if op == 67 { append(&mut *c, 2, &xor_instruction); }
@@ -947,33 +927,30 @@ fn bitwise(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
         else { append(&mut *c, 2, &unsigned_right_shift); }
     }
     write_type(&mut *c, 2, left.ty, false);
-    append(&mut *c, 2, &space); operand(&mut *c, 2, left);
-    append(&mut *c, 2, &comma); operand(&mut *c, 2, right);
-    append(&mut *c, 2, &line);
+    body_space(&mut *c); operand(&mut *c, 2, left);
+    body_comma(&mut *c); operand(&mut *c, 2, right);
+    line_end(&mut *c);
     return Value { ty: left.ty, id: id };
 }
 
 pub fn shift(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
     let guard = b"  call void @ox_check_shift(i64 ";
     let width_arg = b", i64 ";
-    let end_call = b")\n";
-    let prefix = b"  %v";
     let truncation = b" = trunc i64 ";
     let to = b" to ";
-    let line = b"\n";
     let mut width = 32;
     if left.ty == 4 { width = 8; }
-    if left.ty == 5 { width = 64; }
+    if left.ty == 5 || left.ty == 8 { width = 64; }
     let mut count = right;
-    if right.ty != 5 { count = widen(&mut *c, right, 5); }
+    if right.ty != 5 && right.ty != 8 { count = widen(&mut *c, right, 5); }
     append(&mut *c, 2, &guard); operand(&mut *c, 2, count);
-    append(&mut *c, 2, &width_arg); number(&mut *c, 2, width); append(&mut *c, 2, &end_call);
-    if left.ty != 5 {
+    append(&mut *c, 2, &width_arg); number(&mut *c, 2, width); call_end(&mut *c);
+    if left.ty != 5 && left.ty != 8 {
         // The guard checks the full count before truncation for LLVM's operand type.
         let narrowed = fresh(&mut *c);
-        append(&mut *c, 2, &prefix); number(&mut *c, 2, narrowed);
+        value_name(&mut *c, narrowed);
         append(&mut *c, 2, &truncation); operand(&mut *c, 2, count);
-        append(&mut *c, 2, &to); write_type(&mut *c, 2, left.ty, false); append(&mut *c, 2, &line);
+        append(&mut *c, 2, &to); write_type(&mut *c, 2, left.ty, false); line_end(&mut *c);
         count = Value { ty: left.ty, id: narrowed };
     }
     return bitwise(&mut *c, op, left, count);
@@ -999,9 +976,6 @@ pub fn call(c: &mut Compiler, function: i32, args: &[Value], result: i32) -> Val
     let literal_bytes_3 = b"call ";
     let literal_bytes_4 = b" @f";
     let literal_bytes_5 = b"(i32 %next_depth";
-    let literal_bytes_6 = b", ";
-    let literal_bytes_7 = b" ";
-    let literal_bytes_8 = b")\n";
 
     let mut id = -1;
     append(&mut *c, 2, &literal_bytes_0);
@@ -1012,22 +986,20 @@ pub fn call(c: &mut Compiler, function: i32, args: &[Value], result: i32) -> Val
     append(&mut *c, 2, &literal_bytes_4); number(&mut *c, 2, function); append(&mut *c, 2, &literal_bytes_5);
     let mut i = 0;
     while i < args.len() {
-        append(&mut *c, 2, &literal_bytes_6);
+        body_comma(&mut *c);
         let value = args[i];
-        write_type(&mut *c, 2, value.ty, false); append(&mut *c, 2, &literal_bytes_7); operand(&mut *c, 2, value);
+        write_type(&mut *c, 2, value.ty, false); body_space(&mut *c); operand(&mut *c, 2, value);
         i = i + 1;
     }
-    append(&mut *c, 2, &literal_bytes_8);
+    call_end(&mut *c);
     return Value { ty: result, id: id };
 }
 pub fn returned(c: &mut Compiler, value: Value) -> () {
     let literal_bytes_0 = b"  ret ";
-    let literal_bytes_1 = b" ";
-    let literal_bytes_2 = b"\n";
 
     append(&mut *c, 2, &literal_bytes_0); write_type(&mut *c, 2, value.ty, true);
-    if value.ty != 3 { append(&mut *c, 2, &literal_bytes_1); operand(&mut *c, 2, value); }
-    append(&mut *c, 2, &literal_bytes_2); c.terminated = true; c.live = false;
+    if value.ty != 3 { body_space(&mut *c); operand(&mut *c, 2, value); }
+    line_end(&mut *c); c.terminated = true; c.live = false;
     return;
 }
 fn emit_depth_guard(c: &mut Compiler) -> () {
@@ -1110,7 +1082,7 @@ fn preamble_text_2_1(c: &mut Compiler) -> () {
     append(&mut *c, 0, &text);
     return;
 }
-fn signed_op(c: &mut Compiler, destination: i32, op: i32) -> () {
+fn integer_op(c: &mut Compiler, destination: i32, op: i32) -> () {
     let add = b"add";
     let sub = b"sub";
     let mul = b"mul";
@@ -1123,10 +1095,13 @@ fn signed_op(c: &mut Compiler, destination: i32, op: i32) -> () {
     if op == 33 { append(&mut *c, destination, &rem); }
     return;
 }
-fn signed_symbol(c: &mut Compiler, destination: i32, op: i32, ty: i32) -> () {
+fn integer_symbol(c: &mut Compiler, destination: i32, op: i32, ty: i32) -> () {
     let prefix = b"@ox_";
     let underscore = b"_";
-    append(&mut *c, destination, &prefix); signed_op(&mut *c, destination, op);
+    let unsigned = b"u";
+    append(&mut *c, destination, &prefix);
+    if ty == 8 { append(&mut *c, destination, &unsigned); }
+    integer_op(&mut *c, destination, op);
     append(&mut *c, destination, &underscore); write_type(&mut *c, destination, ty, false);
     return;
 }
@@ -1139,18 +1114,21 @@ fn overflow_tuple(c: &mut Compiler, ty: i32) -> () {
 fn intrinsic_name(c: &mut Compiler, op: i32, ty: i32) -> () {
     let prefix = b"@llvm.s";
     let suffix = b".with.overflow.";
-    append(&mut *c, 0, &prefix); signed_op(&mut *c, 0, op);
+    let unsigned = b"@llvm.u";
+    if ty == 8 { append(&mut *c, 0, &unsigned); }
+    else { append(&mut *c, 0, &prefix); }
+    integer_op(&mut *c, 0, op);
     append(&mut *c, 0, &suffix); write_type(&mut *c, 0, ty, false);
     return;
 }
-fn signed_header(c: &mut Compiler, op: i32, ty: i32) -> () {
+fn integer_header(c: &mut Compiler, op: i32, ty: i32) -> () {
     let define = b"define internal ";
     let space = b" ";
     let open = b"(";
     let a = b" %a, ";
     let b = b" %b) {\nentry:\n";
     append(&mut *c, 0, &define); write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &space);
-    signed_symbol(&mut *c, 0, op, ty); append(&mut *c, 0, &open);
+    integer_symbol(&mut *c, 0, op, ty); append(&mut *c, 0, &open);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &a);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &b);
     return;
@@ -1175,13 +1153,13 @@ fn call_intrinsic(c: &mut Compiler, op: i32, ty: i32) -> () {
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &second); overflow_tuple(&mut *c, ty);
     return;
 }
-fn signed_arithmetic(c: &mut Compiler, op: i32, ty: i32) -> () {
+fn integer_arithmetic(c: &mut Compiler, op: i32, ty: i32) -> () {
     let test = b"%p, 1\n  br i1 %bad, label %error, label %ok\nerror:\n";
     let error = b"  call void @__oxid_overflow(ptr @ov, i64 17)\n  unreachable\nok:\n  %v = extractvalue ";
     let return_value = b"%p, 0\n  ret ";
     let end = b" %v\n}\n";
     declare_intrinsic(&mut *c, op, ty);
-    signed_header(&mut *c, op, ty);
+    integer_header(&mut *c, op, ty);
     call_intrinsic(&mut *c, op, ty);
     append(&mut *c, 0, &test); append(&mut *c, 0, &error); overflow_tuple(&mut *c, ty);
     append(&mut *c, 0, &return_value); write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &end);
@@ -1206,15 +1184,21 @@ fn reject_division_overflow(c: &mut Compiler, ty: i32) -> () {
     append(&mut *c, 0, &negative); write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &test);
     return;
 }
-fn signed_division(c: &mut Compiler, op: i32, ty: i32) -> () {
+fn integer_division(c: &mut Compiler, op: i32, ty: i32) -> () {
     let overflow = b"  call void @__oxid_overflow(ptr @ov, i64 17)\n  unreachable\nok:\n  %v = s";
     let space = b" ";
     let operands = b" %a, %b\n  ret ";
     let end = b" %v\n}\n";
-    signed_header(&mut *c, op, ty);
+    integer_header(&mut *c, op, ty);
     reject_division_zero(&mut *c, ty);
-    reject_division_overflow(&mut *c, ty);
-    append(&mut *c, 0, &overflow); signed_op(&mut *c, 0, op); append(&mut *c, 0, &space);
+    if ty == 8 {
+        let unsigned = b"  %v = u";
+        append(&mut *c, 0, &unsigned);
+    } else {
+        reject_division_overflow(&mut *c, ty);
+        append(&mut *c, 0, &overflow);
+    }
+    integer_op(&mut *c, 0, op); append(&mut *c, 0, &space);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &operands);
     write_type(&mut *c, 0, ty, false); append(&mut *c, 0, &end);
     return;
@@ -1416,10 +1400,9 @@ fn argument_bytes_preamble(c: &mut Compiler) -> () {
 }
 
 pub fn argument_count(c: &mut Compiler) -> Value {
-    let prefix = b"  %v";
     let load_count = b" = load i32, ptr @argument_count, align 4\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &load_count);
     return Value { ty: 1, id: id };
 }
@@ -1451,9 +1434,8 @@ fn termination_operations_preamble(c: &mut Compiler) -> () {
 }
 
 fn runtime_wide_call(c: &mut Compiler, instruction: &[u8]) -> Value {
-    let prefix = b"  %v";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &*instruction);
     return Value { ty: 5, id: id };
 }
@@ -1473,21 +1455,18 @@ pub fn random_u32(c: &mut Compiler) -> Value {
 }
 
 fn runtime_flag(c: &mut Compiler, status: i32) -> Value {
-    let prefix = b"  %v";
     let compare = b" = icmp ne i32 %v";
     let zero = b", 0\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     append(&mut *c, 2, &compare); number(&mut *c, 2, status); append(&mut *c, 2, &zero);
     return Value { ty: 2, id: id };
 }
 
 fn runtime_wait_call(c: &mut Compiler, function: &[u8], duration: Value) -> Value {
-    let prefix = b"  %v";
-    let suffix = b")\n";
     let status = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, status);
-    append(&mut *c, 2, &*function); operand(&mut *c, 2, duration); append(&mut *c, 2, &suffix);
+    value_name(&mut *c, status);
+    append(&mut *c, 2, &*function); operand(&mut *c, 2, duration); call_end(&mut *c);
     return runtime_flag(&mut *c, status);
 }
 
@@ -1506,9 +1485,8 @@ pub fn termination_wait(c: &mut Compiler, duration: Value, stdin: bool) -> Value
 }
 
 pub fn termination_flag(c: &mut Compiler, enable: bool) -> Value {
-    let prefix = b"  %v";
     let status = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, status);
+    value_name(&mut *c, status);
     if enable {
         let install = b" = call i32 @__oxid_enable_termination_notifications()\n";
         append(&mut *c, 2, &install);
@@ -1566,24 +1544,19 @@ fn record_vector_preamble(c: &mut Compiler) -> () {
 }
 
 fn transfer_call(c: &mut Compiler, input: Value, view: Value, argument: bool) -> i32 {
-    let prefix = b"  %v";
     let io = b" = call i64 @__oxid_scalar_binary_io(i32 ";
     let bytes = b" = call i64 @__oxid_scalar_arg_bytes(i32 ";
-    let pointer = b", ptr ";
-    let size = b", i32 ";
-    let line = b")\n";
     let address = extract_field(&mut *c, view, 0, 0);
     let count = extract_field(&mut *c, view, 1, 1);
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id);
+    value_name(&mut *c, id);
     if argument { append(&mut *c, 2, &bytes); } else { append(&mut *c, 2, &io); }
-    operand(&mut *c, 2, input); append(&mut *c, 2, &pointer); operand(&mut *c, 2, address);
-    append(&mut *c, 2, &size); operand(&mut *c, 2, count); append(&mut *c, 2, &line);
+    operand(&mut *c, 2, input); pointer_separator(&mut *c); operand(&mut *c, 2, address);
+    i32_separator(&mut *c); operand(&mut *c, 2, count); call_end(&mut *c);
     return id;
 }
 
 fn transfer_word(c: &mut Compiler, pair: i32, high: bool) -> Value {
-    let prefix = b"  %v";
     let truncate_word = b" = trunc i64 %v";
     let end = b" to i32\n";
     let mut word_id = pair;
@@ -1591,19 +1564,29 @@ fn transfer_word(c: &mut Compiler, pair: i32, high: bool) -> Value {
         let shift_prefix = b" = lshr i64 %v";
         let width = b", 32\n";
         word_id = fresh(&mut *c);
-        append(&mut *c, 2, &prefix); number(&mut *c, 2, word_id); append(&mut *c, 2, &shift_prefix);
+        value_name(&mut *c, word_id); append(&mut *c, 2, &shift_prefix);
         number(&mut *c, 2, pair); append(&mut *c, 2, &width);
     }
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &truncate_word);
+    value_name(&mut *c, id); append(&mut *c, 2, &truncate_word);
     number(&mut *c, 2, word_id); append(&mut *c, 2, &end);
     return Value { ty: 1, id: id };
 }
 
 pub fn binary_io(c: &mut Compiler, binding: i32, view: Value, status: i32) -> Value {
-    let operation = read_some_binding() - binding;
+    let mut operation = read_some_binding() - binding;
+    if binding == read_stdin_binding() { operation = 3; }
+    if binding == write_stdout_binding() { operation = 4; }
     let selector = constant(&mut *c, 1, operation.to_i64());
     let pair = transfer_call(&mut *c, selector, view, false);
+    if operation == 3 || operation == 4 {
+        let tag = transfer_word(&mut *c, pair, false);
+        let count = transfer_word(&mut *c, pair, true);
+        let initial = Value { ty: record_type(status), id: -1 };
+        let tagged = insert_field(&mut *c, initial, tag, 0);
+        // ReadStatus::Eof and WriteStatus::IoError carry the byte count.
+        return insert_field(&mut *c, tagged, count, operation - 1);
+    }
     return binary_status(&mut *c, pair, status, operation == 0);
 }
 
@@ -1629,42 +1612,33 @@ pub fn argument_bytes(c: &mut Compiler, index: Value, view: Value) -> Value {
 }
 
 pub fn environment_bytes(c: &mut Compiler, name: Value, output: Value) -> Value {
-    let prefix = b"  %v";
     let invocation = b" = call i64 @__oxid_scalar_environment_bytes(ptr ";
-    let pointer = b", ptr ";
-    let size = b", i32 ";
-    let end = b")\n";
     let name_pointer = extract_field(&mut *c, name, 0, 0);
     let name_length = extract_field(&mut *c, name, 1, 1);
     let output_pointer = extract_field(&mut *c, output, 0, 0);
     let output_length = extract_field(&mut *c, output, 1, 1);
     let pair = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, pair); append(&mut *c, 2, &invocation);
-    operand(&mut *c, 2, name_pointer); append(&mut *c, 2, &size); operand(&mut *c, 2, name_length);
-    append(&mut *c, 2, &pointer); operand(&mut *c, 2, output_pointer);
-    append(&mut *c, 2, &size); operand(&mut *c, 2, output_length); append(&mut *c, 2, &end);
+    value_name(&mut *c, pair); append(&mut *c, 2, &invocation);
+    operand(&mut *c, 2, name_pointer); i32_separator(&mut *c); operand(&mut *c, 2, name_length);
+    pointer_separator(&mut *c); operand(&mut *c, 2, output_pointer);
+    i32_separator(&mut *c); operand(&mut *c, 2, output_length); call_end(&mut *c);
     let status = c.read_status;
     return binary_status(&mut *c, pair, status, true);
 }
 
 pub fn file_open(c: &mut Compiler, operation: i32, path: Value) -> Value {
-    let prefix = b"  %v";
     let invocation = b" = call i32 @__oxid_scalar_file_open(i32 ";
-    let pointer = b", ptr ";
-    let width = b", i32 ";
-    let output = b", ptr %s";
-    let end = b")\n";
     let bytes = extract_field(&mut *c, path, 0, 0);
     let count = extract_field(&mut *c, path, 1, 1);
     let file_type = record_type(c.file_owner);
     let file_slot = slot(&mut *c, file_type);
     let error_slot = slot(&mut *c, 1);
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &invocation);
-    number(&mut *c, 2, operation); append(&mut *c, 2, &pointer);
-    operand(&mut *c, 2, bytes); append(&mut *c, 2, &width); operand(&mut *c, 2, count);
-    append(&mut *c, 2, &output); number(&mut *c, 2, file_slot);
-    append(&mut *c, 2, &output); number(&mut *c, 2, error_slot); append(&mut *c, 2, &end);
+    value_name(&mut *c, id); append(&mut *c, 2, &invocation);
+    number(&mut *c, 2, operation); pointer_separator(&mut *c);
+    operand(&mut *c, 2, bytes); i32_separator(&mut *c); operand(&mut *c, 2, count);
+    slot_separator(&mut *c); number(&mut *c, 2, file_slot);
+    slot_separator(&mut *c); number(&mut *c, 2, error_slot); call_end(&mut *c);
     let initial = Value { ty: record_type(c.file_open_result), id: -1 };
     let tagged = insert_field(&mut *c, initial, Value { ty: 1, id: id }, 0);
     let handle = load(&mut *c, file_slot, file_type);
@@ -1682,12 +1656,8 @@ fn file_status(c: &mut Compiler, pair: i32) -> Value {
 }
 
 pub fn file_io(c: &mut Compiler, operation: i32, file: Value, bytes: Value) -> Value {
-    let prefix = b"  %v";
     let invocation = b" = call i64 @__oxid_scalar_file_io(i32 ";
     let empty = b", ptr null, i32 0";
-    let pointer = b", ptr ";
-    let size = b", i32 ";
-    let end = b")\n";
     let mut address = Value { ty: 0, id: -1 };
     let mut count = Value { ty: 0, id: -1 };
     let transfers = operation == 2 || operation == 3;
@@ -1696,15 +1666,15 @@ pub fn file_io(c: &mut Compiler, operation: i32, file: Value, bytes: Value) -> V
         count = extract_field(&mut *c, bytes, 1, 1);
     }
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &invocation);
-    number(&mut *c, 2, operation); append(&mut *c, 2, &pointer);
+    value_name(&mut *c, id); append(&mut *c, 2, &invocation);
+    number(&mut *c, 2, operation); pointer_separator(&mut *c);
     operand(&mut *c, 2, file);
     if transfers {
-        append(&mut *c, 2, &pointer); operand(&mut *c, 2, address);
-        append(&mut *c, 2, &size); operand(&mut *c, 2, count);
+        pointer_separator(&mut *c); operand(&mut *c, 2, address);
+        i32_separator(&mut *c); operand(&mut *c, 2, count);
     } else { append(&mut *c, 2, &empty); }
-    append(&mut *c, 2, &end);
-    if operation == 2 {
+    call_end(&mut *c);
+    if operation == 2 || operation == 24 {
         let read_type = c.read_status;
         return binary_status(&mut *c, id, read_type, true);
     }
@@ -1716,14 +1686,12 @@ pub fn file_io(c: &mut Compiler, operation: i32, file: Value, bytes: Value) -> V
 }
 
 pub fn file_seek(c: &mut Compiler, file: Value, offset: Value) -> Value {
-    let prefix = b"  %v";
     let invocation = b" = call i64 @__oxid_scalar_file_seek(ptr ";
     let number_type = b", i64 ";
-    let end = b")\n";
     let id = fresh(&mut *c);
-    append(&mut *c, 2, &prefix); number(&mut *c, 2, id); append(&mut *c, 2, &invocation);
+    value_name(&mut *c, id); append(&mut *c, 2, &invocation);
     operand(&mut *c, 2, file); append(&mut *c, 2, &number_type); operand(&mut *c, 2, offset);
-    append(&mut *c, 2, &end);
+    call_end(&mut *c);
     return file_status(&mut *c, id);
 }
 
@@ -1789,6 +1757,22 @@ fn conversion_return(c: &mut Compiler) -> () {
     append(&mut *c, 0, &tail);
     return;
 }
+fn preamble_long_sign(c: &mut Compiler) -> () {
+    let signed = b"@long_conversion = private constant [28 x i8] c\"i64 conversion out of range\\0A\"\n";
+    let unsigned = b"@ulong_conversion = private constant [28 x i8] c\"u64 conversion out of range\\0A\"\n";
+    let check = b"define internal void @ox_check_sign(i64 %value, ptr %message) {\nentry:\n  %negative = icmp slt i64 %value, 0\n  br i1 %negative, label %bad, label %ok\n";
+    let fail = b"bad:\n  call void @__oxid_overflow(ptr %message, i64 28)\n  unreachable\nok:\n  ret void\n}\n";
+    append(&mut *c, 0, &signed); append(&mut *c, 0, &unsigned);
+    append(&mut *c, 0, &check); append(&mut *c, 0, &fail);
+    return;
+}
+fn preamble_ulong_int(c: &mut Compiler) -> () {
+    let check = b"define internal i32 @ox_ulong_int(i64 %value) {\nentry:\n  %fits = icmp ule i64 %value, 2147483647\n  br i1 %fits, label %ok, label %bad\n";
+    let fail = b"bad:\n  call void @__oxid_overflow(ptr @int_conversion, i64 28)\n";
+    append(&mut *c, 0, &check); append(&mut *c, 0, &fail);
+    conversion_return(&mut *c);
+    return;
+}
 fn preamble_unsigned_check(c: &mut Compiler) -> () {
     let check = b"define internal i32 @ox_unsigned(i64 %value, ptr %message, i64 %length) {\nentry:\n  %fits = icmp ule i64 %value, 4294967295\n  br i1 %fits, label %ok, label %bad\n";
     let fail = b"bad:\n  call void @__oxid_overflow(ptr %message, i64 %length)\n";
@@ -1828,6 +1812,7 @@ pub fn preamble(c: &mut Compiler) -> () {
     preamble_resources(&mut *c);
     preamble_unsigned(&mut *c);
     preamble_unsigned_check(&mut *c);
+    preamble_long_sign(&mut *c); preamble_ulong_int(&mut *c);
     preamble_character_check(&mut *c);
     preamble_character_surrogates(&mut *c);
     preamble_shift_header(&mut *c); preamble_shift_body(&mut *c);
@@ -1837,11 +1822,13 @@ pub fn preamble(c: &mut Compiler) -> () {
     long_conversion(&mut *c, 1); long_conversion(&mut *c, 4);
     let mut op = 29;
     while op <= 31 {
-        signed_arithmetic(&mut *c, op, 1); signed_arithmetic(&mut *c, op, 5);
+        integer_arithmetic(&mut *c, op, 1); integer_arithmetic(&mut *c, op, 5);
+        integer_arithmetic(&mut *c, op, 8);
         op = op + 1;
     }
     while op <= 33 {
-        signed_division(&mut *c, op, 1); signed_division(&mut *c, op, 5);
+        integer_division(&mut *c, op, 1); integer_division(&mut *c, op, 5);
+        integer_division(&mut *c, op, 8);
         op = op + 1;
     }
     return;
@@ -1957,6 +1944,10 @@ fn print_result(c: &mut Compiler, ty: i32) -> () {
     if ty == 5 { append(&mut *c, 0, &print_long); }
     if ty == 6 { append(&mut *c, 0, &print_character); }
     if ty == 7 { append(&mut *c, 0, &print_unsigned); }
+    if ty == 8 {
+        let print_ulong = b"  %status = call i32 @__oxid_print_u64(i64 %value)\n";
+        append(&mut *c, 0, &print_ulong);
+    }
     return;
 }
 

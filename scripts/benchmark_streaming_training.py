@@ -11,10 +11,13 @@ import shutil
 import statistics
 import struct
 import subprocess
+import sys
 import tempfile
+import time
 
 from benchmark_utf8_application import (
-    RSS_SAMPLES, checked, digest, measure, measure_rss, record_confidence_intervals,
+    MIN_BUDGET_SAMPLES, RSS_SAMPLES, checked, digest, evaluate_workloads, measure, measure_rss,
+    record_confidence_intervals,
 )
 from data_pipeline_verification import STREAMING_TRAINING_SOURCES
 import streaming_training_oracle as oracle
@@ -65,15 +68,16 @@ def prepare(work, compiler, rustc, environment):
     return oxid, rust, report
 
 
-def commands(programs, dataset, limit, batch, target):
+def commands(programs, dataset, limit, batch, target, prefetch=False):
     oxid, rust = programs
+    options = ["--prefetch"] if prefetch else []
     return {
-        "oxid": [oxid, dataset, str(limit), str(batch), "--target-loss", target],
+        "oxid": [oxid, dataset, str(limit), str(batch), *options, "--target-loss", target],
         "rust": [rust, dataset, str(limit), str(batch), target],
     }
 
 
-def preflight(work, programs):
+def preflight(work, programs, prefetch=False):
     path = work / "invalid.oxds"
     sample = oracle.encode(oracle.SAMPLE)
     controls = {"missing": None, "truncated": sample[:-1], "extra-byte": sample+b"x",
@@ -81,14 +85,14 @@ def preflight(work, programs):
     for name, body in controls.items():
         if body is not None:
             path.write_bytes(body)
-        for language, command in commands(programs, path, 3, 4, "0.02").items():
+        for language, command in commands(programs, path, 3, 4, "0.02", prefetch).items():
             result = subprocess.run(command, cwd=work, env={}, capture_output=True, timeout=20)
             if result.returncode != 1 or b"Final MSE:" in result.stdout:
                 raise ValueError(f"{language} did not reject {name}")
     return list(controls)
 
 
-def compare(work, programs, rounds, timer):
+def compare(work, programs, rounds, timer, prefetch=False, rss_rounds=RSS_SAMPLES):
     report = {}
     nothing = Path(os.devnull)
     for name, (examples, maximum, batch, goal) in WORKLOADS.items():
@@ -101,7 +105,7 @@ def compare(work, programs, rounds, timer):
                 break
         else:
             raise ValueError(f"the reference objective is not reachable in {name}")
-        variants = commands(programs, dataset, maximum, batch, goal)
+        variants = commands(programs, dataset, maximum, batch, goal, prefetch)
         summaries = {}
         for language, command in variants.items():
             completed = subprocess.run(command, cwd=work, env={}, capture_output=True, timeout=90)
@@ -113,10 +117,11 @@ def compare(work, programs, rounds, timer):
         for round_index in range(rounds):
             for language in variants if round_index % 2 == 0 else reversed(variants):
                 values[language].append(measure(variants[language], work, nothing, nothing))
-        rss = {
-            language: [measure_rss(timer, command, work, nothing) for _ in range(RSS_SAMPLES)]
-            for language, command in variants.items()
-        }
+        rss = {language: [] for language in variants}
+        for round_index in range(rss_rounds):
+            for language in variants if round_index % 2 == 0 else reversed(variants):
+                rss[language].append(measure_rss(timer, variants[language], work, nothing))
+        peaks = {language: max(values) for language, values in rss.items()}
         medians = {language: statistics.median(series) for language, series in values.items()}
         report[name] = {
             "rows": len(examples), "batch_size": batch, "maximum_epochs": maximum,
@@ -125,7 +130,8 @@ def compare(work, programs, rounds, timer):
             "analytic_initial_loss": expected[0], "analytic_final_loss": expected[1],
             "times_ns": values, "median_ns": medians,
             "oxid_over_rust": medians["oxid"] / medians["rust"],
-            "rss_samples_bytes": rss,
+            "rss_samples_bytes": rss, "peak_rss_bytes": peaks,
+            "peak_rss_oxid_over_rust": peaks["oxid"] / peaks["rust"],
         }
     return report
 
@@ -137,8 +143,13 @@ def main():
     parser.add_argument("--time-bin", type=Path, default=Path("/usr/bin/time"))
     parser.add_argument("--rustc", type=Path, default=Path(shutil.which("rustc") or "rustc"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--rounds", type=int, default=30)
+    parser.add_argument("--rounds", type=int, default=MIN_BUDGET_SAMPLES)
+    parser.add_argument("--prefetch", action="store_true", help="read ahead in the Oxid trainer")
+    parser.add_argument("--check-budget", action="store_true",
+                        help="check time and peak memory against Rust for every training workload")
     args = parser.parse_args()
+    if args.check_budget and args.rounds < MIN_BUDGET_SAMPLES:
+        parser.error(f"--check-budget requires at least {MIN_BUDGET_SAMPLES} rounds")
     if args.rounds < 1 or args.output.exists():
         parser.error("rounds must be positive and output must be new")
     try:
@@ -150,8 +161,17 @@ def main():
         with tempfile.TemporaryDirectory(prefix="oxid-training-benchmark-") as temporary:
             work = Path(temporary)
             oxid, rust, report = prepare(work, compiler, rustc, env)
-            report["failure_controls"] = preflight(work, (oxid, rust))
-            report["workloads"] = compare(work, (oxid, rust), args.rounds, timer)
+            report["prefetch"] = args.prefetch
+            report["failure_controls"] = preflight(work, (oxid, rust), args.prefetch)
+            rss_rounds = args.rounds if args.check_budget else RSS_SAMPLES
+            report["workloads"] = compare(work, (oxid, rust), args.rounds, timer, args.prefetch, rss_rounds)
+            report["drivers"] = {name: digest(ROOT / "scripts" / name) for name in (
+                "benchmark_streaming_training.py", "benchmark_utf8_application.py", "streaming_training_oracle.py")}
+            report["python_version"] = platform.python_version()
+            report["clock_resolution_seconds"] = time.get_clock_info("perf_counter").resolution
+            if args.check_budget:
+                report["budget"] = evaluate_workloads(report["workloads"], args.rounds, WORKLOADS,
+                                                       "Streaming training")
             report["llvm"] = {name: {"version": checked([llvm / name, "--version"], work, env).splitlines()[0],
                                      "sha256": digest(llvm / name)}
                               for name in ("clang", "opt", "ld64.lld" if platform.system() == "Darwin" else "ld.lld")}
@@ -169,6 +189,11 @@ def main():
     for name, result in report["workloads"].items():
         print(f"{name} reached target loss in {result['epochs_to_target']} epochs, "
               f"Oxid/Rust time ratio {result['oxid_over_rust']:.3f}")
+    if args.check_budget:
+        if not report["budget"]["passed"]:
+            print("Exceeded " + ", ".join(report["budget"]["violations"]), file=sys.stderr)
+            return 1
+        print("Streaming training budgets passed")
     return 0
 
 

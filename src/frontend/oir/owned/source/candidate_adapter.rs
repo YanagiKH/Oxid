@@ -322,6 +322,7 @@ fn scalar_statement(value: &Statement) -> String {
 fn instruction(value: &OwnedInstruction) -> String {
     match value {
         OwnedInstruction::AcquireLocalElementBorrow { .. }
+        | OwnedInstruction::AcquireLocalRange { .. }
         | OwnedInstruction::OwnedVector { .. } => {
             object([("unsupported", json_string("owned-vector"))])
         }
