@@ -389,10 +389,13 @@ pub(in crate::frontend::oir) fn authenticate_conversion(
         return Err(bad());
     }
     let receiver = inspect!(ast.expressions.get(receiver.0)).ok_or_else(bad)?;
-    let ast::ExprKind::Name(receiver_name) = inspect!(&receiver.kind) else {
-        return Err(bad());
+    let named = match inspect!(&receiver.kind) {
+        ast::ExprKind::Name(name) if *name == receiver.span => true,
+        ast::ExprKind::Name(_) => return Err(bad()),
+        _ if matches!(operation, ast::ConversionOp::FloatFromBits(_)) => false,
+        _ => return Err(bad()),
     };
-    if !inspect!(*receiver_name == receiver.span && receiver.span == operand.span) {
+    if !inspect!(receiver.span == operand.span && receiver.span.file == owner.name.file) {
         return Err(bad());
     }
     let body = inspect!(owner.blocks.get(owner.body.0)).ok_or_else(bad)?;
@@ -451,6 +454,26 @@ pub(in crate::frontend::oir) fn authenticate_conversion(
         if !inspect!(declaration.kind == LocalKind::Temporary && declaration.span == span) {
             return Err(bad());
         }
+    }
+    if !named {
+        // Only from_bits admits expressions. The argument was evaluated
+        // once, then copied from its own temporary into the adjacent
+        // snapshot. A binding or a temporary from another expression
+        // cannot stand in for that value.
+        let Rvalue::Copy(value) = inspect!(&previous.value) else {
+            return Err(bad());
+        };
+        let declaration = inspect!(locals.get(value.local.0)).ok_or_else(bad)?;
+        if !inspect!(
+            declaration.kind == LocalKind::Temporary
+                && declaration.span == receiver.span
+                && value.span == receiver.span
+                && value.local != operand.local
+                && value.local != assign.destination
+        ) {
+            return Err(bad());
+        }
+        return seen.mark(owner_slot, source_expr, visitor);
     }
     let binding_span = match inspect!(&previous.value) {
         Rvalue::Copy(value) => {

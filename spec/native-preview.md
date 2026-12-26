@@ -248,7 +248,7 @@ The remaining storage, verification and output limits below apply to both polici
 
 | Owned resource | Inclusive maximum |
 | --- | ---: |
-| Scalar slots plus all owner slots per function, `S + O` | 256 |
+| Scalar slots plus all owner slots per function, `S + O` | 256 bounded, 2,048 hosted |
 | Whole-program compiler inventory items, `I` | 8,192 |
 | Whole-program logical owner-width cells, `W` | 8,192 |
 | Sum of explicit native arena bytes, including any wrapper fuel cell | 1 MiB |

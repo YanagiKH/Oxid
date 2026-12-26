@@ -1149,3 +1149,71 @@ fn verify_owned_function_selection(
         fs::write(root.join("result.json"), serde_json::to_vec_pretty(&serde_json::json!({"status":"passed","compiler_sha256":compiler_digest,"cases":rows,"source_paths_moved":true})).unwrap()).unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires real LLVM 19.1.7 in OXID_LLVM_BIN"]
+fn function_profiles_count_nested_and_recursive_calls_without_source_files() {
+    let fixture = Fixture::new();
+    fixture.real_tools();
+    fixture.write("app/oxid.toml",
+        "[project]\nname=\"app\"\nedition=\"typed-preview\"\nentry=\"src/main.ox\"\n[build]\nentry-mode=\"result\"\n[execution]\npolicy=\"hosted\"\n");
+    for (kind, declaration) in [
+        ("scalar", "fn plus(x: i32) -> i32 { return x + 1; }"),
+        ("record", "struct Count { x: i32 }\nfn plus(x: i32) -> i32 { let v = Count { x: x }; return v.x + 1; }"),
+    ] {
+        let source = format!("{declaration}\nfn walk(n: i32) -> i32 {{ if n == 0 {{ return 0; }} return plus(walk(n - 1)); }}\nfn main() -> i32 {{ return walk(42); }}\n");
+        fixture.write("app/src/main.ox", &source);
+        let plain = fixture.build(&["--profile", "dev", "--incremental"]);
+        let refused = fixture.run(&["profile", "--functions", "--json", "unused.json", ".oxid/bin/app"]);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty() && !fixture.root.join("app/unused.json").exists());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("--instrument-functions"));
+        for profile in ["dev", "release"] {
+            let flags = ["--profile", profile, "--incremental", "--reproducible", "--instrument-functions", "--debug-info"];
+            let instrumented = fixture.build(&flags);
+            assert_ne!(plain, instrumented);
+            assert_eq!(fixture.build(&flags), instrumented);
+            let output = fixture.execute(b"");
+            assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+            assert_eq!(output.stdout, b"42\n");
+            let json = format!("{kind}-{profile}.json");
+            fs::remove_file(fixture.root.join("app/src/main.ox")).unwrap();
+            let result = fixture.run(&["profile", "--json", &json, "--functions", ".oxid/bin/app"]);
+            assert!(result.status.success() && result.stderr.is_empty(), "{result:?}");
+            assert_eq!(result.stdout, b"42\n");
+            let summary: serde_json::Value = serde_json::from_slice(&fs::read(fixture.root.join("app").join(&json)).unwrap()).unwrap();
+            let functions = summary["functions"].as_array().unwrap();
+            assert_eq!(functions.len(), 3, "{summary}");
+            let mut own = 0;
+            let mut outer = 0;
+            let mut previous = u64::MAX;
+            for row in functions {
+                let (count, line) = match row["name"].as_str().unwrap() {
+                    "main" => {
+                        outer = row["total_ns"].as_u64().unwrap();
+                        (1, 3)
+                    },
+                    "walk" => (43, 2),
+                    "plus" => (42, 1),
+                    _ => panic!("unexpected source function: {row}"),
+                };
+                assert_eq!(row["calls"], count);
+                assert_eq!(row["completed"], count);
+                assert_eq!(row["line"], line + i32::from(kind == "record"));
+                assert!(row["file"].as_str().unwrap().ends_with("src/main.ox"));
+                assert!(!row["file"].as_str().unwrap().contains(fixture.root.to_str().unwrap()));
+                let elapsed = row["self_ns"].as_u64().unwrap();
+                assert!(elapsed <= previous && elapsed <= row["total_ns"].as_u64().unwrap());
+                previous = elapsed;
+                own += elapsed;
+            }
+            assert_eq!(outer, own);
+            let report = fixture.run(&["profile", "--functions", ".oxid/bin/app"]);
+            assert!(report.status.success(), "{report:?}");
+            assert_eq!(report.stdout, b"42\n");
+            let lines = String::from_utf8(report.stderr).unwrap();
+            assert!(lines.contains("Self (ns)") && lines.contains("walk ("));
+            fixture.write("app/src/main.ox", &source);
+        }
+    }
+}

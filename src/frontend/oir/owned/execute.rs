@@ -1153,6 +1153,39 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
         }
         Err(bad("view ancestry", span))
     }
+    fn authority_handle(
+        &self,
+        frame: usize,
+        base: AccessBase,
+        span: Span,
+    ) -> Result<Option<ReferenceHandle>> {
+        match base {
+            AccessBase::Owner(_) => Ok(None),
+            AccessBase::Parameter(reference) => self.frames[frame]
+                .references
+                .get(reference.0)
+                .copied()
+                .map(Some)
+                .ok_or_else(|| bad("parent reference", span)),
+            AccessBase::Loan(loan) => self.reference_from_loan(frame, loan, span).map(Some),
+        }
+    }
+    fn authority_referent(&self, frame: usize, base: AccessBase, span: Span) -> Result<BorrowedTy> {
+        let function = self.function(self.frames[frame].function);
+        match base {
+            AccessBase::Owner(owner) => function
+                .owners
+                .get(owner.0)
+                .map(|row| BorrowedTy::Exact(row.aggregate())),
+            AccessBase::Parameter(reference) => function
+                .references
+                .get(reference.0)
+                .map(ReferenceDecl::referent),
+            AccessBase::Loan(loan) => function.loans.get(loan.0).map(LoanDecl::referent),
+        }
+        .ok_or_else(|| bad("borrow authority type", span))
+    }
+
     fn base_view(
         &self,
         frame: usize,
@@ -3585,21 +3618,27 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 self.release(handle.permission, span)?;
             }
             OwnedInstruction::PrepareBorrowRange {
-                call,
-                argument,
-                loan,
-                start,
-                end,
-            } => {
-                self.prepared(frame, *call, *argument, span)?;
+                loan, start, end, ..
+            }
+            | OwnedInstruction::AcquireLocalRange { loan, start, end } => {
+                let call = if let OwnedInstruction::PrepareBorrowRange { call, argument, .. } =
+                    *instruction
+                {
+                    self.prepared(frame, call, argument, span)?;
+                    Some(call)
+                } else {
+                    None
+                };
                 let (Some(Scalar::I32(start)), Some(Scalar::I32(end))) = (
                     self.read(frame, *start)?.narrow(),
                     self.read(frame, *end)?.narrow(),
                 ) else {
-                    return Err(bad("byte range endpoint type", span));
+                    return Err(bad("slice endpoint type", span));
                 };
                 self.acquire_range(frame, *loan, Some((start, end)), span)?;
-                self.frames[frame].calls[call.0].next_argument += 1;
+                if let Some(call) = call {
+                    self.frames[frame].calls[call.0].next_argument += 1;
+                }
             }
             OwnedInstruction::PrepareBorrow {
                 call,
@@ -4767,8 +4806,16 @@ fn execute_plan_policy<V: StoredValue, W: PlanWitness>(
                     crate::program_environment::control_bytes()
                 } else {
                     0
+                } + if plan.has_tcp() {
+                    byte_buffer::tcp_control_bytes()
+                } else {
+                    0
                 } + if plan.has_regular_file_open() {
                     byte_buffer::file_regular_control_bytes()
+                } else {
+                    0
+                } + if plan.has_file_wait() {
+                    experimental::file_wait_control_bytes::<V>()
                 } else {
                     0
                 } + if plan.has_file_seek() {
@@ -5006,8 +5053,16 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
                     crate::program_environment::control_bytes()
                 } else {
                     0
+                } + if plan.has_tcp() {
+                    byte_buffer::tcp_control_bytes()
+                } else {
+                    0
                 } + if plan.has_regular_file_open() {
                     byte_buffer::file_regular_control_bytes()
+                } else {
+                    0
+                } + if plan.has_file_wait() {
+                    experimental::file_wait_control_bytes::<V>()
                 } else {
                     0
                 } + if plan.has_file_seek() {

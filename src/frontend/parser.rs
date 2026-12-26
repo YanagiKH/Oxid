@@ -1592,12 +1592,28 @@ impl Parser<'_> {
                 ));
             }
             let first = self.expression(0, LiteralContext::ConditionRoot)?;
-            if !self.double_dot() {
-                return Err(self.error("range loop requires an exclusive `start..end` range"));
-            }
-            self.bump();
-            self.bump();
-            let end = self.expression(0, LiteralContext::ConditionRoot)?;
+            let (first, end) = if self.double_dot() {
+                self.bump();
+                self.bump();
+                (
+                    Some(first),
+                    self.expression(0, LiteralContext::ConditionRoot)?,
+                )
+            } else {
+                if !self.arrays_enabled()
+                    || !matches!(
+                        self.expressions[first.0].kind,
+                        ExprKind::Name(_) | ExprKind::FieldRead { .. }
+                    )
+                {
+                    return Err(self.error("expected a named collection or a `start..end` range"));
+                }
+                // Keep the source path and span. Resolve the length once in
+                // the outer scope, without creating a user-visible index.
+                let path = &mut self.expressions[first.0];
+                path.kind = ExprKind::ArrayLength { base: path.span };
+                (None, first)
+            };
             if depth >= MAX_BLOCK_NESTING {
                 return Err(self.diagnostic(
                     "E0400",
@@ -1719,25 +1735,28 @@ impl Parser<'_> {
                     ));
                 };
                 let annotation = if self.take(Kind::Colon).is_some() {
-                    let ty = self.parameter_ty()?;
-                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) {
-                        return Err(self.diagnostic(
-                            "E0101",
-                            "parse",
-                            "named slice references are only supported as parameters",
-                            Some(ty.span),
-                        ));
-                    }
-                    Some(ty)
+                    Some(self.parameter_ty()?)
                 } else {
                     None
                 };
                 self.expect(Kind::Equal, "binding requires an initializer")?;
+                let borrowed = self.mode.owned() && self.peek().kind == Kind::Ampersand;
+                if let Some(ty) = annotation {
+                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) && !borrowed
+                    {
+                        return Err(self.diagnostic(
+                            "E0101",
+                            "parse",
+                            "a named slice needs a borrowed initializer",
+                            Some(ty.span),
+                        ));
+                    }
+                }
                 StmtKind::Let {
                     mutable,
                     name,
                     annotation,
-                    init: if self.mode.owned() && self.peek().kind == Kind::Ampersand {
+                    init: if borrowed {
                         self.local_reference_initializer()?
                     } else {
                         self.expression(0, LiteralContext::Allowed)?
@@ -1903,6 +1922,13 @@ impl Parser<'_> {
             }
             self.bump();
             let index = self.expression(0, LiteralContext::Allowed)?;
+            let range_end = if self.double_dot() {
+                self.bump();
+                self.bump();
+                Some(self.expression(0, LiteralContext::Allowed)?)
+            } else {
+                None
+            };
             let end = self.array_close("element reference requires `]`")?;
             if self.peek().kind != Kind::Semi {
                 return Err(self.error("element reference must be a complete local initializer"));
@@ -1913,6 +1939,7 @@ impl Parser<'_> {
                     name,
                     forwarded,
                     index,
+                    range_end,
                 },
                 self.source.span(start, end),
             );
@@ -2263,9 +2290,10 @@ impl Parser<'_> {
                 .map(|element| self.heights[element.0])
                 .max()
                 .unwrap_or(0),
-            ExprKind::IndexRead { index, .. } | ExprKind::BorrowElement { index, .. } => {
-                self.heights[index.0]
-            }
+            ExprKind::IndexRead { index, .. } => self.heights[index.0],
+            ExprKind::BorrowElement {
+                index, range_end, ..
+            } => self.heights[index.0].max(range_end.map_or(0, |end| self.heights[end.0])),
             ExprKind::Bitwise { left, right, .. }
             | ExprKind::Arithmetic { left, right, .. }
             | ExprKind::Comparison { left, right, .. }
@@ -2531,15 +2559,11 @@ impl Parser<'_> {
                     ));
                 }
                 self.expect(Kind::LParen, "from_bits requires `(`")?;
-                let name = self
-                    .expect(Kind::Ident, "from_bits requires a named integer value")?
-                    .span;
-                self.node()?;
-                let operand = self.push_expr(ExprKind::Name(name), name)?;
+                let operand = self.expression(depth + 1, LiteralContext::Allowed)?;
                 end = self
                     .expect(
                         Kind::RParen,
-                        "from_bits requires one named integer value and `)`",
+                        "from_bits requires one integer expression and `)`",
                     )?
                     .span
                     .end;

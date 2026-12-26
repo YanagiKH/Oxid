@@ -1,0 +1,458 @@
+//! A project may request several complete builds in one compiler process.
+#![cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(windows, target_arch = "x86_64")
+))]
+
+use serde_json::Value;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, ChildStdout, Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+struct Project(PathBuf);
+impl Project {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "oxid-build-session-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let project = Self(root);
+        project.write("app/oxid.toml", MANIFEST);
+        project.write("app/main.ox", MAIN);
+        project.write("app/math.ox", ONE);
+        project
+    }
+    fn write(&self, path: &str, body: &str) {
+        let file = self.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, body).unwrap();
+    }
+    fn command(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_oxid"));
+        c.current_dir(self.0.join("app"))
+            .env_remove("OXID_PATH")
+            .env("OXID_CACHE_DIR", self.0.join("cache"));
+        c
+    }
+    fn start(&self, flags: &[&str]) -> Session {
+        let mut command = self.command();
+        if let Some(llvm) = std::env::var_os("OXID_TEST_LLVM_BIN") {
+            command.env("OXID_LLVM_BIN", llvm);
+        }
+        let mut child = command
+            .args(["build", "--session", "--message-format=json"])
+            .args(flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Session {
+            child,
+            stdout,
+            reused_graphs: 0,
+        }
+    }
+    fn run(&self) -> Vec<u8> {
+        let output = Command::new(
+            self.0
+                .join("app/.oxid/bin")
+                .join(format!("sample{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .current_dir(&self.0)
+        .output()
+        .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        output.stdout
+    }
+}
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+struct Session {
+    child: Child,
+    stdout: BufReader<ChildStdout>,
+    reused_graphs: u64,
+}
+impl Session {
+    fn request(&mut self, line: &[u8]) {
+        self.child.stdin.as_mut().unwrap().write_all(line).unwrap();
+    }
+    fn response(&mut self, ok: bool, parsed: usize, reused: usize) -> Vec<Value> {
+        let mut records = Vec::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(self.stdout.read_line(&mut line).unwrap(), 0, "{records:?}");
+            let value: Value = serde_json::from_str(&line).unwrap();
+            if value["kind"] == "build-session" {
+                assert_eq!(value["success"], ok, "{records:?}");
+                assert_eq!(value["parsed_modules"], parsed, "{value:?}");
+                assert_eq!(value["reused_modules"], reused, "{value:?}");
+                self.reused_graphs = value["reused_graphs"]
+                    .as_u64()
+                    .expect("session graph count");
+                if reused == 0 {
+                    assert_eq!(self.reused_graphs, 0);
+                }
+                return records;
+            }
+            records.push(value);
+        }
+    }
+    fn finish(mut self, ok: bool) {
+        drop(self.child.stdin.take());
+        let result = self.child.wait_with_output().unwrap();
+        assert_eq!(result.status.success(), ok, "{result:?}");
+        assert!(result.stderr.is_empty(), "{result:?}");
+    }
+}
+
+const MANIFEST: &str = "[project]\nname=\"sample\"\nedition=\"typed-preview\"\nentry=\"main.ox\"\n[build]\nentry-mode=\"result\"\n";
+const MAIN: &str = "mod math;fn main()->i32{return crate::math::value();}";
+const ONE: &str = "pub fn value()->i32{return 41;}";
+const TWO: &str = "pub fn value()->i32{return 42;}";
+
+#[test]
+fn semantic_errors_recheck_reused_modules_and_partial_parses_cannot_shift_the_cache() {
+    let project = Project::new();
+    project.write("app/math.ox", "pub fn value()->bool{return true;}");
+    let mut session = project.start(&[]);
+    let first = session.response(false, 2, 0);
+    session.request(b"\r\n");
+    assert_eq!(session.response(false, 0, 2), first);
+    project.write("app/math.ox", "pub fn missing()->i32{return 2;}");
+    session.request(b"\n");
+    let changed = session.response(false, 1, 1);
+    assert_ne!(first, changed);
+    project.write("app/main.ox", "fn main( {");
+    session.request(b"\n");
+    session.response(false, 0, 0);
+    project.write("app/main.ox", MAIN);
+    session.request(b"\n");
+    assert_eq!(session.response(false, 2, 0), changed);
+    session.finish(false);
+}
+
+#[test]
+fn malformed_requests_and_ambiguous_options_do_not_start_another_build() {
+    let project = Project::new();
+    project.write("app/main.ox", "fn main()->i32{return unknown;}");
+    for flag in ["--session", "--session=true", "--profile", "--workspace"] {
+        let out = project
+            .command()
+            .args(["build", "--session", flag, "--message-format=json"])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success()
+                && !String::from_utf8_lossy(&out.stdout).contains("build-session"),
+            "{out:?}"
+        );
+    }
+    let mut session = project.start(&[]);
+    session.response(false, 1, 0);
+    session.request(b"text\n");
+    let mut message = String::new();
+    session.stdout.read_line(&mut message).unwrap();
+    assert!(message.contains("send an empty line"), "{message}");
+    session.finish(false);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn rebuilds_recheck_source_bytes_lock_and_visibility_and_preserve_the_last_good_binary() {
+    let project = Project::new();
+    let mut session = project.start(&["--timings", "--profile=release", "--reproducible"]);
+    session.response(true, 2, 0);
+    assert_eq!(project.run(), b"41\n");
+    project.write("app/math.ox", TWO);
+    session.request(b"\n");
+    session.response(true, 1, 1);
+    assert_eq!(project.run(), b"42\n");
+    project.write("app/math.ox", "fn value()->i32{return 43;}");
+    session.request(b"\n");
+    session.response(false, 1, 1);
+    assert_eq!(project.run(), b"42\n");
+    project.write("app/math.ox", ONE);
+    session.request(b"\n");
+    session.response(true, 1, 1);
+    assert_eq!(project.run(), b"41\n");
+    session.finish(true);
+
+    project.write(
+        "app/oxid.toml",
+        &format!("{MANIFEST}[dependencies]\nmath=\"../math\"\n"),
+    );
+    project.write(
+        "app/main.ox",
+        "use crate::math::value;fn main()->i32{return value();}",
+    );
+    project.write(
+        "math/oxid.toml",
+        "[project]\nname=\"math\"\nedition=\"typed-preview\"\n",
+    );
+    project.write("math/src/lib.ox", ONE);
+    assert!(project
+        .command()
+        .args(["lock", "--offline"])
+        .status()
+        .unwrap()
+        .success());
+    let mut session = project.start(&["--frozen", "--incremental"]);
+    session.response(true, 2, 0);
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 1);
+    project.write("math/src/lib.ox", TWO);
+    session.request(b"\n");
+    let records = session.response(false, 1, 1);
+    assert!(
+        records.iter().any(|row| row.to_string().contains("lock")),
+        "{records:?}"
+    );
+    assert_eq!(project.run(), b"41\n");
+    assert!(project
+        .command()
+        .args(["lock", "--update"])
+        .status()
+        .unwrap()
+        .success());
+    session.request(b"\n");
+    session.response(true, 2, 0);
+    assert_eq!(project.run(), b"42\n");
+    session.finish(true);
+}
+
+fn workspace() -> Project {
+    let project = Project::new();
+    project.write(
+        "oxid.toml",
+        "[workspace]\nedition=\"typed-preview\"\nmembers=[\"app\",\"math\"]\n",
+    );
+    project.write(
+        "app/oxid.toml",
+        &format!("{MANIFEST}[dependencies]\nmath=\"../math\"\n"),
+    );
+    project.write(
+        "app/main.ox",
+        "use crate::math::value;fn main()->i32{return value();}",
+    );
+    project.write(
+        "math/oxid.toml",
+        "[project]\nname=\"math\"\nedition=\"typed-preview\"\nkind=\"lib\"\n",
+    );
+    project.write("math/src/lib.ox", ONE);
+    project
+}
+
+#[test]
+fn workspace_sessions_recheck_each_dependency_graph_and_member_selection() {
+    let project = workspace();
+    project.write("math/src/lib.ox", "pub fn value()->bool{return true;}");
+    let mut session = project.start(&["--workspace"]);
+    let first = session.response(false, 3, 0);
+    session.request(b"\n");
+    assert_eq!(session.response(false, 0, 3), first);
+    project.write("math/src/lib.ox", "pub fn renamed()->i32{return 0;}");
+    session.request(b"\n");
+    assert_ne!(session.response(false, 2, 1), first);
+    session.finish(false);
+
+    let mut session = project.start(&["--package=sample"]);
+    let selected = session.response(false, 2, 0);
+    session.request(b"\n");
+    assert_eq!(session.response(false, 0, 2), selected);
+    project.write("math/src/lib.ox", "pub fn value()->bool{return true;}");
+    session.request(b"\n");
+    assert_ne!(session.response(false, 1, 1), selected);
+    session.finish(false);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn workspace_sessions_validate_unselected_members_of_a_shared_lock() {
+    let project = workspace();
+    project.write(
+        "oxid.toml",
+        "[workspace]\nedition=\"typed-preview\"\nmembers=[\"app\",\"math\",\"extra\"]\n",
+    );
+    project.write(
+        "extra/oxid.toml",
+        "[project]\nname=\"extra\"\nedition=\"typed-preview\"\nkind=\"lib\"\n[dependencies]\nhelper=\"../helper\"\n",
+    );
+    project.write("extra/src/lib.ox", ONE);
+    project.write(
+        "helper/oxid.toml",
+        "[project]\nname=\"helper\"\nedition=\"typed-preview\"\nkind=\"lib\"\n",
+    );
+    project.write("helper/src/lib.ox", ONE);
+    assert!(project.command().arg("lock").status().unwrap().success());
+    let mut session = project.start(&["--package=sample", "--frozen"]);
+    session.response(true, 5, 0);
+    session.request(b"\n");
+    session.response(true, 0, 5);
+    project.write("extra/src/lib.ox", TWO);
+    session.request(b"\n");
+    // A root can change, but its imported sources are covered by the shared lock.
+    session.response(true, 1, 4);
+    assert_eq!(session.reused_graphs, 1);
+    project.write("helper/src/lib.ox", TWO);
+    session.request(b"\n");
+    let records = session.response(false, 1, 4);
+    assert!(
+        records.iter().any(|row| row.to_string().contains("lock")),
+        "{records:?}"
+    );
+    assert_eq!(project.run(), b"41\n");
+    project.write("helper/src/lib.ox", ONE);
+    session.request(b"\n");
+    session.response(true, 5, 0);
+    assert_eq!(project.run(), b"41\n");
+    session.finish(true);
+}
+
+#[test]
+fn invalid_parallelism_is_rejected_before_a_build_request() {
+    let project = workspace();
+    for flags in [
+        &["--jobs"][..],
+        &["--jobs=0"],
+        &["--jobs=1", "--jobs", "2"],
+        &["--jobs", "--offline", "2"],
+        &["--jobs", "-1"],
+        &["--jobs=2.5"],
+        &["--jobs=18446744073709551616"],
+    ] {
+        let output = project
+            .command()
+            .args(["build", "--session", "--workspace", "--message-format=json"])
+            .args(flags)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            !output.status.success() && text.contains("--jobs") && !text.contains("build-session"),
+            "{text}"
+        );
+    }
+    assert!(!project.0.join("app/.oxid").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn unchanged_text_cannot_bypass_dependency_path_validation() {
+    let project = workspace();
+    let bad = "pub fn value()->bool{return true;}";
+    project.write("math/src/lib.ox", bad);
+    let mut session = project.start(&["--workspace", "--jobs=2"]);
+    let first = session.response(false, 3, 0);
+    session.request(b"\n");
+    assert_eq!(session.response(false, 0, 3), first);
+    project.write("outside.ox", bad);
+    let lib = project.0.join("math/src/lib.ox");
+    fs::remove_file(&lib).unwrap();
+    std::os::unix::fs::symlink(project.0.join("outside.ox"), &lib).unwrap();
+    session.request(b"\n");
+    let refused = session.response(false, 0, 0);
+    assert!(
+        refused
+            .iter()
+            .any(|row| row.to_string().contains("symbolic link")),
+        "{refused:?}"
+    );
+    fs::remove_file(&lib).unwrap();
+    project.write("math/src/lib.ox", bad);
+    session.request(b"\n");
+    assert_eq!(session.response(false, 3, 0), first);
+    session.finish(false);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn parallel_rebuilds_keep_a_later_semantic_failure_from_replacing_any_binary() {
+    let project = workspace();
+    project.write(
+        "oxid.toml",
+        "[workspace]\nedition=\"typed-preview\"\nmembers=[\"app\",\"extra\",\"math\"]\n",
+    );
+    project.write("extra/oxid.toml", &MANIFEST.replace("sample", "extra"));
+    project.write("extra/main.ox", "fn main()->i32{return 7;}");
+    let mut session = project.start(&["--workspace", "--jobs", "2"]);
+    let first = session.response(true, 4, 0);
+    let order = |rows: &[Value]| {
+        rows.iter()
+            .filter_map(|row| row["member"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&first), ["app", "extra", "math"]);
+    session.request(b"\n");
+    session.response(true, 0, 4);
+    assert_eq!(session.reused_graphs, 2);
+    project.write("extra/main.ox", "fn main()->i32{return 8;}");
+    session.request(b"\n");
+    session.response(true, 1, 3);
+    assert_eq!(session.reused_graphs, 1);
+    assert_eq!(project.run(), b"41\n");
+    project.write("math/src/lib.ox", TWO);
+    project.write("extra/main.ox", "fn main()->i32{return false;}");
+    session.request(b"\n");
+    session.response(false, 3, 1);
+    assert_eq!(project.run(), b"41\n");
+    project.write("extra/main.ox", "fn main()->i32{return 7;}");
+    session.request(b"\n");
+    let next = session.response(true, 1, 3);
+    assert_eq!(order(&next), order(&first));
+    // The first graph was fully checked before the later member failed.
+    assert_eq!(session.reused_graphs, 1);
+    assert_eq!(project.run(), b"42\n");
+    session.finish(true);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn unchanged_sources_still_require_the_same_namespace_and_execution_settings() {
+    let project = workspace();
+    let mut session = project.start(&["--package=sample"]);
+    session.response(true, 2, 0);
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 1);
+
+    let app = format!("{MANIFEST}[dependencies]\nmath=\"../math\"\n");
+    project.write("app/oxid.toml", &app.replace("math=", "other="));
+    session.request(b"\n");
+    session.response(false, 0, 2);
+    assert_eq!(session.reused_graphs, 0);
+    assert_eq!(project.run(), b"41\n");
+
+    project.write("app/oxid.toml", &app);
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 0);
+    project.write(
+        "app/oxid.toml",
+        &format!("{app}[execution]\npolicy=\"hosted\"\n"),
+    );
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 0);
+    session.request(b"\n");
+    session.response(true, 0, 2);
+    assert_eq!(session.reused_graphs, 1);
+    assert_eq!(project.run(), b"41\n");
+    session.finish(true);
+}

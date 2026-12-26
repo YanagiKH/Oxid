@@ -3,7 +3,10 @@
 use super::*;
 use crate::frontend::{
     declaration_index::{IndexLimits, WorkMeter},
-    native_library::{Delivery, Invocation, ScalarResult, BATCH_SYMBOL, CALLBACK_SYMBOL},
+    native_library::{
+        Delivery, Invocation, ScalarResult, BATCH_SYMBOL, CALLBACK_SYMBOL, OWNED_BATCH_SYMBOL,
+        RELEASE_SYMBOL,
+    },
     project::budget::Allocator,
 };
 use std::mem::size_of;
@@ -651,18 +654,125 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
 
 // The host transfers one completion context for the whole call. All paths
 // after acceptance converge at finish; nothing accesses host storage later.
+// The public owner is a C struct (pointer, u64, pointer, function pointer).
+// On every admitted 64-bit host it has an 8-byte alignment. Keep the helper
+// private so static archives cannot interpose another library's batch code.
+fn emit_owned_batch(
+    out: &mut Sink<'_>,
+    root: &Function,
+    result: ScalarResult,
+    fuel: usize,
+) -> std::fmt::Result {
+    emit_batch(out, root, result, fuel, "internal ")?;
+    let arity = root.param_count;
+    writeln!(
+        out,
+        "%oxid_results = type {{ ptr, i64, ptr, ptr }}
+define internal void @__oxid_batch_finish(ptr %context, i32 %status, i64 %count) {{
+  ret void
+}}
+define internal i1 @__oxid_aligned_owner(ptr %owner) {{
+  %live = icmp ne ptr %owner, null
+  %addr = ptrtoint ptr %owner to i64
+  %bits = and i64 %addr, 7
+  %aligned = icmp eq i64 %bits, 0
+  %valid = and i1 %live, %aligned
+  ret i1 %valid
+}}
+define i32 @{RELEASE_SYMBOL}(ptr %owner) {{
+entry:
+  %valid = call i1 @__oxid_aligned_owner(ptr %owner)
+  br i1 %valid, label %inspect, label %reject
+inspect:
+  %record = load %oxid_results, ptr %owner, align 8
+  %data = extractvalue %oxid_results %record, 0
+  %rows = extractvalue %oxid_results %record, 1
+  %context = extractvalue %oxid_results %record, 2
+  %release = extractvalue %oxid_results %record, 3
+  %empty = icmp eq ptr %data, null
+  br i1 %empty, label %done, label %check
+check:
+  %missing = icmp eq ptr %release, null
+  br i1 %missing, label %reject, label %drop
+drop:
+  store %oxid_results zeroinitializer, ptr %owner, align 8
+  call void %release(ptr %context, ptr %data, i64 %rows)
+  br label %done
+done:
+  ret i32 0
+reject:
+  ret i32 4
+}}
+define i32 @{OWNED_BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %owner, ptr %allocate, ptr %release, ptr %context) {{
+entry:
+  %valid = call i1 @__oxid_aligned_owner(ptr %owner)
+  br i1 %valid, label %inspect, label %reject
+inspect:
+  %old = load ptr, ptr %owner, align 8
+  %occupied = icmp ne ptr %old, null
+  %no_alloc = icmp eq ptr %allocate, null
+  %no_release = icmp eq ptr %release, null
+  %missing = or i1 %no_alloc, %no_release
+  %invalid = or i1 %missing, %occupied
+  %oversize = icmp ugt i64 %rows, 1000000
+  %required = mul i64 %rows, {arity}
+  %wrong_count = icmp ne i64 %required, %arg_count
+  %bad_shape = or i1 %oversize, %wrong_count
+  %bad = or i1 %invalid, %bad_shape
+  br i1 %bad, label %reject, label %shape
+shape:
+  %empty = icmp eq i64 %rows, 0
+  br i1 %empty, label %done, label %validate
+validate:
+  %has_args = icmp ne i64 %arg_count, 0
+  %null = icmp eq ptr %args, null
+  %address = ptrtoint ptr %args to i64
+  %bits = and i64 %address, 3
+  %misaligned = icmp ne i64 %bits, 0
+  %unreadable = or i1 %null, %misaligned
+  %bad_input = and i1 %has_args, %unreadable
+  br i1 %bad_input, label %reject, label %reserve
+reserve:
+  %data = call ptr %allocate(ptr %context, i64 %rows)
+  %failed = icmp eq ptr %data, null
+  br i1 %failed, label %unavailable, label %invoke
+invoke:
+  %status = call i32 @{BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %data, ptr @__oxid_batch_finish, ptr null)
+  %ok = icmp eq i32 %status, 0
+  br i1 %ok, label %publish, label %discard
+discard:
+  call void %release(ptr %context, ptr %data, i64 %rows)
+  ret i32 %status
+publish:
+  %buffer = insertvalue %oxid_results zeroinitializer, ptr %data, 0
+  %sized = insertvalue %oxid_results %buffer, i64 %rows, 1
+  %tagged = insertvalue %oxid_results %sized, ptr %context, 2
+  %owned = insertvalue %oxid_results %tagged, ptr %release, 3
+  store %oxid_results %owned, ptr %owner, align 8
+  br label %done
+done:
+  ret i32 0
+reject:
+  ret i32 4
+unavailable:
+  ret i32 5
+}}"
+    )
+}
+
 fn emit_batch(
     out: &mut Sink<'_>,
     root: &Function,
     result: ScalarResult,
     fuel: usize,
+    linkage: &str,
 ) -> std::fmt::Result {
     let arity = root.param_count;
     let max_rows = i64::MAX as usize / size_of::<i32>() / arity.max(1);
     let result_type = ty(root.result);
     writeln!(
         out,
-        "define i32 @{BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %out, ptr %finish, ptr %context) {{
+        "define {linkage}i32 @{BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %out, ptr %finish, ptr %context) {{
 entry:
   %missing = icmp eq ptr %finish, null
   br i1 %missing, label %reject, label %accept
@@ -774,7 +884,8 @@ fn emit_library(
     let Invocation { fuel, delivery } = invocation;
     out.write_str("define i32 @oxid_library_abi_version() {\nentry:\n  ret i32 1\n}\n")?;
     let symbol = match delivery {
-        Delivery::Batch => return emit_batch(out, root, result, fuel),
+        Delivery::OwnedBatch => return emit_owned_batch(out, root, result, fuel),
+        Delivery::Batch => return emit_batch(out, root, result, fuel, ""),
         Delivery::Callback => CALLBACK_SYMBOL,
         Delivery::Output => result.symbol(),
     };

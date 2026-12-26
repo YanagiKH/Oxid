@@ -21,7 +21,7 @@ RUNTIME_FILES = (
     "native/typed_preview.c", "native/typed_character.c", "native/typed_bytebuf.c", "native/typed_termination.c",
     "native/typed_vector.c", "native/experimental_bytebuf.c", "native/experimental_bytebuf.h",
     "native/experimental_vector.c", "native/experimental_vector.h", "native/experimental_files.c",
-    "native/experimental_arguments.c",
+    "native/experimental_arguments.c", "native/experimental_child.c",
 )
 ELF_TARGETS = {62: "x86_64-unknown-linux-gnu", 183: "aarch64-unknown-linux-gnu"}
 MACHO_TARGETS = {0x1000007: "x86_64-apple-macosx11.0.0", 0x100000C: "arm64-apple-macosx11.0.0"}
@@ -57,7 +57,7 @@ def package(seed: Path, destination: Path, source: Path = ROOT / PROJECT / "src"
     destination = destination.absolute()
     binary = read_file(seed)
     contents = {BINARY.as_posix(): binary}
-    project_files = ("SCOPE.md", "build.py", "rebuild.py", "runtime.c")
+    project_files = ("SCOPE.md", "build.py", "rebuild.py", "runtime.c", "oxid.toml")
     for path in ("LICENSE", "LICENSE-APACHE", *((PROJECT / name).as_posix() for name in project_files),
                  *RUNTIME_FILES):
         contents[path] = read_file(ROOT / path)

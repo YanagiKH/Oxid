@@ -44,7 +44,12 @@ impl Project {
         let output = self.invoke(&["run", "--message-format=json"]);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(output.stderr.is_empty());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(),format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"run-summary\",\"success\":true,\"errors\":0,\"result\":{{\"type\":\"{ty}\",\"value\":\"{expected}\"}}}}\n"));
+        let value = if ty == "bool" {
+            expected.to_owned()
+        } else {
+            serde_json::to_string(expected).unwrap()
+        };
+        assert_eq!(String::from_utf8(output.stdout).unwrap(),format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"run-summary\",\"success\":true,\"errors\":0,\"result\":{{\"type\":\"{ty}\",\"value\":{value}}}}}\n"));
     }
 }
 impl Drop for Project {
@@ -139,6 +144,29 @@ fn float_values_survive_records_arrays_borrows_enums_and_function_calls() {
 }
 
 #[test]
+fn bit_constructors_evaluate_one_integer_expression_and_keep_the_payload() {
+    let source = r#"
+fn bits(n:u64)->u64 { return n+1u64; }
+fn main()->bool {
+    let a=f32::from_bits(2143289344u32 | 17u32);
+    let b=f64::from_bits(bits(9221120237041090560u64));
+    let c=f32::from_bits(a.to_bits());
+    return a.to_bits()==2143289361u32 && b.to_bits()==9221120237041090561u64 && c.to_bits()==a.to_bits();
+}
+"#;
+    for policy in ["bounded", "hosted"] {
+        let project = Project::new(source, policy);
+        project.result("bool", "true");
+        let formatted = project.invoke(&["fmt", "src/main.ox"]);
+        assert!(formatted.status.success(), "{formatted:?}");
+        fs::write(project.0.join("src/main.ox"), formatted.stdout).unwrap();
+        project.result("bool", "true");
+        let checked = project.invoke(&["fmt", "--check", "src/main.ox"]);
+        assert!(checked.status.success(), "{checked:?}");
+    }
+}
+
+#[test]
 fn invalid_literals_and_mixed_types_fail_during_checking() {
     for (source, code) in [
         ("fn main()->f32{return 3.5e38f32;}", "E0301"),
@@ -151,6 +179,11 @@ fn invalid_literals_and_mixed_types_fail_during_checking() {
             "fn main()->f32{let bits=1u64;return f32::from_bits(bits);}",
             "E0300",
         ),
+        ("fn main()->f32{return f32::from_bits(1u64);}", "E0300"),
+        ("fn main()->f64{return f64::from_bits(1u32+2u32);}", "E0300"),
+        ("fn main()->f64{return f64::from_bits(1.0);}", "E0300"),
+        ("fn main()->f32{return f32::from_bits(1u32,2u32);}", "E0100"),
+        ("fn main()->f32{return f32::from_bits();}", "E0100"),
         ("fn main()->u32{let n=1;return n.to_bits();}", "E0300"),
         ("fn main()->f64{return 1.0&1.0;}", "E0300"),
         ("struct f32{value:i32}fn main()->i32{return 0;}", "E0208"),
@@ -253,11 +286,80 @@ fn formatting_preserves_scientific_literals_and_qualified_bit_constructors() {
 ))]
 #[test]
 #[ignore = "requires Linux x86_64 or ARM64 and LLVM 19.1.7"]
+fn native_nan_results_keep_their_canonical_bits_in_both_profiles() {
+    let source = r#"
+fn narrow(bits:u32)->bool {
+    let payload=f32::from_bits(bits);
+    let sum=payload+1f32;
+    let converted=payload.to_f64();
+    let negated=-sum;
+    let propagated=2f32+payload*3f32;
+    let negative=-propagated;
+    return propagated.to_bits()==2143289344u32 && negative.to_bits()==4290772992u32 &&
+        payload.to_bits()==bits && sum.to_bits()==2143289344u32 &&
+        converted.to_bits()==9221120237041090560u64 && negated.to_bits()==4290772992u32;
+}
+fn wide(bits:u64)->bool {
+    let payload=f64::from_bits(bits);
+    let product=payload*1f64;
+    let small=payload.to_f32();
+    let zero=-0f64;
+    let quotient=zero/zero;
+    let unit=1f64;
+    let infinity=unit/zero;
+    let minus=-unit;
+    let root=minus.sqrt();
+    let propagated=unit/(payload+unit);
+    let finite=unit*(zero/unit);
+    let generated=zero*(unit/zero);
+    return propagated.to_bits()==9221120237041090560u64 &&
+        generated.to_bits()==9221120237041090560u64 && finite.to_bits()==9223372036854775808u64 &&
+        payload.to_bits()==bits && product.to_bits()==9221120237041090560u64 &&
+        small.to_bits()==2143289344u32 && quotient.to_bits()==9221120237041090560u64 &&
+        infinity.to_bits()==18442240474082181120u64 && root.to_bits()==9221120237041090560u64;
+}
+fn rounded(a:f32,b:f32)->bool {
+    let result=-1f32+a*b;
+    return result.to_bits()==0u32;
+}
+fn main()->bool {
+    return rounded(f32::from_bits(1065353217u32),f32::from_bits(1065353214u32)) &&
+        narrow(2143289377u32) && narrow(4286578689u32) &&
+        wide(9221120237041090571u64) && wide(18442240474082181121u64);
+}
+"#;
+    for policy in ["bounded", "hosted"] {
+        let project = Project::new(source, policy);
+        project.result("bool", "true");
+        for profile in ["dev", "release"] {
+            let built = project.invoke(&["build", "--profile", profile]);
+            assert!(built.status.success(), "{built:?}");
+            let output = Command::new(project.0.join(".oxid/bin/floats"))
+                .env_clear()
+                .output()
+                .unwrap();
+            assert_eq!(
+                (output.status.code(), output.stdout, output.stderr),
+                (Some(0), b"true\n".to_vec(), Vec::new())
+            );
+        }
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+#[ignore = "requires Linux x86_64 or ARM64 and LLVM 19.1.7"]
 fn native_float_aggregates_and_quad_conversions_keep_their_values() {
     for policy in ["bounded", "hosted"] {
         for (source, expected) in [
             ("struct Packet{values:[f32;2],scale:f64}fn scaled(packet:&Packet)->f64{let first=packet.values[0];let value=first.to_f64();return value*packet.scale;}fn main()->f64{let mut packet=Packet{values:[0.5f32,-0.25f32],scale:8f64};packet.values[0]=1.5f32;return scaled(&packet);}","12"),
             ("enum Number{Value(f64),Empty}fn unpack(value:Number)->f64{match value{Number::Value(n)=>{return n;},Number::Empty=>{return 0.0;}}}fn main()->f64{return unpack(Number::Value(0.25));}","0.25"),
+            ("use std::env::arg_count;fn main()->f64{let n=arg_count();let x=n.to_f64();return 7.5%x;}","0.5"),
             ("fn convert(n:u128)->f32{return n.to_f32();}fn main()->f32{return convert(340282366920938463463374607431768211455u128);}","inf"),
         ] {
             let project=Project::new(source,policy);

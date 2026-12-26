@@ -286,6 +286,7 @@ fn identity(
     fields: &[FieldName],
     private: bool,
     work: &WorkMeter,
+    parent: Option<Identity>,
 ) -> Answer<Identity> {
     let at = record.name();
     let root = session.root(record.module()).ok_or_else(|| invalid(at))?;
@@ -307,6 +308,9 @@ fn identity(
     let source = project.sources().get(at.file);
     let mut hash = Sha256::new();
     digest_part(&mut hash, b"oxid-editor-record-v1", work, at)?;
+    if let Some(parent) = parent {
+        digest_part(&mut hash, &parent.0, work, at)?;
+    }
     digest_part(
         &mut hash,
         package.root.to_str().ok_or_else(|| invalid(at))?.as_bytes(),
@@ -449,7 +453,7 @@ fn complete_limited(
             .ok_or_else(|| failure("editor namespace size overflow", at))?,
     )?;
     let requester = ModuleId(ordinal);
-    let Some(record) = namespace.member_record(requester, query.path())? else {
+    let Some(mut record) = namespace.member_record(requester, query.path())? else {
         return Ok(empty(map, true, budget.used));
     };
     if let Some(annotation) = query.annotation() {
@@ -460,46 +464,79 @@ fn complete_limited(
             return Ok(empty(map, true, budget.used));
         }
     }
-    let Some(mut reader) = namespace.member_fields(record)? else {
-        return Ok(empty(map, true, budget.used));
+    let mut projections = query.projections().iter();
+    let mut parent = None;
+    let mut arity = query.arity();
+    let (fields, private, identity) = loop {
+        let Some(mut reader) = namespace.member_fields(record, arity)? else {
+            return Ok(empty(map, true, budget.used));
+        };
+        let mut count = 0usize;
+        while reader.next()?.is_some() {
+            count = count
+                .checked_add(1)
+                .ok_or_else(|| failure("editor field count overflow", at))?;
+        }
+        budget.charge(
+            count
+                .checked_mul(size_of::<FieldName>())
+                .ok_or_else(|| failure("editor field size overflow", at))?,
+        )?;
+        let mut fields = Vec::new();
+        allocator
+            .vector_exact(&mut fields, count, "editor record fields")
+            .map_err(|_| failure("cannot reserve editor record fields", at))?;
+        if fields.capacity() != count {
+            return Err(failure("editor field capacity exceeded admission", at));
+        }
+        let mut reader = namespace
+            .member_fields(record, arity)?
+            .ok_or_else(|| invalid(at))?;
+        let private = namespace.member_private_visible(record, requester)?;
+        let next = projections.next();
+        let mut selected = None;
+        while let Some(field) = reader.next()? {
+            if let Some(&name) = next {
+                if (field.public || private) && compare(field.name, name, map, work)?.is_eq() {
+                    selected = reader.record_type()?;
+                }
+            }
+            fields.push(field);
+        }
+        if fields.len() != count {
+            return Err(invalid(at));
+        }
+        sort(&mut fields, map, work)?;
+
+        if parent.is_none() {
+            let constructor = match constructor_matches(session, &query, &fields, private, work) {
+                Ok(matched) => matched,
+                Err(error) if error.code == "E0101" => false,
+                Err(error) => return Err(error),
+            };
+            if !constructor {
+                return Ok(empty(map, true, budget.used));
+            }
+        }
+        let current = identity(session, packages, record, &fields, private, work, parent)?;
+        if next.is_none() {
+            break (fields, private, current);
+        }
+        // A generic field name can refer to a type parameter that shadows a
+        // module item. No substitution is available in this declaration query.
+        if arity != 0 {
+            return Ok(empty(map, true, budget.used));
+        }
+        let Some((path, child_arity)) = selected else {
+            return Ok(empty(map, true, budget.used));
+        };
+        let Some(child) = namespace.projected_record(record, path, requester)? else {
+            return Ok(empty(map, true, budget.used));
+        };
+        parent = Some(current);
+        record = child;
+        arity = child_arity;
     };
-    let mut count = 0usize;
-    while reader.next()?.is_some() {
-        count = count
-            .checked_add(1)
-            .ok_or_else(|| failure("editor field count overflow", at))?;
-    }
-    budget.charge(
-        count
-            .checked_mul(size_of::<FieldName>())
-            .ok_or_else(|| failure("editor field size overflow", at))?,
-    )?;
-    let mut fields = Vec::new();
-    allocator
-        .vector_exact(&mut fields, count, "editor record fields")
-        .map_err(|_| failure("cannot reserve editor record fields", at))?;
-    if fields.capacity() != count {
-        return Err(failure("editor field capacity exceeded admission", at));
-    }
-    let mut reader = namespace
-        .member_fields(record)?
-        .ok_or_else(|| invalid(at))?;
-    while let Some(field) = reader.next()? {
-        fields.push(field);
-    }
-    if fields.len() != count {
-        return Err(invalid(at));
-    }
-    sort(&mut fields, map, work)?;
-    let private = namespace.member_private_visible(record, requester)?;
-    let constructor = match constructor_matches(session, &query, &fields, private, work) {
-        Ok(matched) => matched,
-        Err(error) if error.code == "E0101" => false,
-        Err(error) => return Err(error),
-    };
-    if !constructor {
-        return Ok(empty(map, true, budget.used));
-    }
     let prefix = &source.text()[query.replacement().start..query.cursor()];
     let (mut candidates, mut names, mut output_bytes) = (0usize, 0usize, 0usize);
     for &field in &fields {
@@ -526,7 +563,6 @@ fn complete_limited(
         .and_then(|bytes| bytes.checked_add(source.path().len()))
         .ok_or_else(|| failure("editor field result size overflow", at))?;
     budget.charge(payload)?;
-    let identity = identity(session, packages, record, &fields, private, work)?;
     let replacement = query.replacement();
     let (start, end) = positions(source, replacement, work)?;
     let mut entries = Vec::new();

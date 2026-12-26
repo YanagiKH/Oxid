@@ -17,7 +17,12 @@
 _Static_assert(sizeof(struct timespec) == 2 * sizeof(int64_t), "termination wait timespec layout");
 _Static_assert(sizeof(struct pollfd) == 8, "stdin readiness poll descriptor layout");
 
-static volatile sig_atomic_t termination_flag;
+/* A process signal can arrive on a file reader while the owner checks
+ * for shutdown. The handler must never enter a lock or allocate. */
+#include <stdatomic.h>
+#include <pthread.h>
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal flag requires lock-free atomic int");
+static atomic_int termination_flag;
 static int termination_active;
 static int termination_enabled;
 static struct sigaction termination_previous[2];
@@ -35,7 +40,7 @@ static int termination_block(sigset_t *previous) {
     sigset_t selected;
     if (sigemptyset(&selected) != 0 || sigaddset(&selected, SIGINT) != 0 ||
         sigaddset(&selected, SIGTERM) != 0) return 0;
-    return sigprocmask(SIG_BLOCK, &selected, previous) == 0;
+    return pthread_sigmask(SIG_BLOCK, &selected, previous) == 0;
 }
 
 int32_t __oxid_termination_scope_start(void) {
@@ -59,21 +64,21 @@ int32_t __oxid_enable_termination_notifications(void) {
     struct sigaction action = {0};
     action.sa_handler = termination_notify;
     if (sigemptyset(&action.sa_mask) != 0) {
-        termination_restore_or_exit(sigprocmask(SIG_SETMASK, &previous_mask, NULL));
+        termination_restore_or_exit(pthread_sigmask(SIG_SETMASK, &previous_mask, NULL));
         return 0;
     }
     termination_flag = 0;
     if (OXID_TERMINATION_INSTALL(SIGINT, &action, &termination_previous[0], 1) != 0) {
-        termination_restore_or_exit(sigprocmask(SIG_SETMASK, &previous_mask, NULL));
+        termination_restore_or_exit(pthread_sigmask(SIG_SETMASK, &previous_mask, NULL));
         return 0;
     }
     if (OXID_TERMINATION_INSTALL(SIGTERM, &action, &termination_previous[1], 2) != 0) {
         termination_restore_or_exit(sigaction(SIGINT, &termination_previous[0], NULL));
-        termination_restore_or_exit(sigprocmask(SIG_SETMASK, &previous_mask, NULL));
+        termination_restore_or_exit(pthread_sigmask(SIG_SETMASK, &previous_mask, NULL));
         return 0;
     }
     termination_enabled = 1;
-    termination_restore_or_exit(sigprocmask(SIG_SETMASK, &previous_mask, NULL));
+    termination_restore_or_exit(pthread_sigmask(SIG_SETMASK, &previous_mask, NULL));
     return 1;
 }
 
@@ -139,7 +144,7 @@ void __oxid_termination_scope_end(void) {
         termination_restore_or_exit(sigaction(SIGINT, &termination_previous[0], NULL));
         termination_restore_or_exit(sigaction(SIGTERM, &termination_previous[1], NULL));
         termination_enabled = 0;
-        termination_restore_or_exit(sigprocmask(SIG_SETMASK, &previous_mask, NULL));
+        termination_restore_or_exit(pthread_sigmask(SIG_SETMASK, &previous_mask, NULL));
     }
     termination_flag = 0;
     termination_active = 0;

@@ -71,7 +71,7 @@ static uint8_t *owned_vector_data(oxid_allocation *node) {
 static uint64_t owned_vector_extent(const oxid_allocation *node) {
     if (node->capacity == OXID_OWNED_VECTOR_NODE) return oxid_owned_vector_node_charge(node);
     if (node->capacity == OXID_VECTOR_NODE) return oxid_vector_node_charge(node);
-    return OXID_BYTEBUF_HEADER + (node->capacity == UINT32_MAX ? 0 : (uint64_t)node->capacity);
+    return OXID_BYTEBUF_HEADER + oxid_payload_size(node->capacity);
 }
 static int owned_vector_disjoint(oxid_byte_heap *heap,
     const owned_vector_range *ranges, size_t count) {
@@ -243,11 +243,7 @@ int32_t oxid_owned_vector_reserve(oxid_byte_heap *heap, oxid_owned_vector *value
         {heap->head, NULL, heap->next_identity++, OXID_OWNED_VECTOR_NODE, 0},
         (uint32_t)capacity, record, schema->stride, bytes, offset
     };
-    if (heap->head) heap->head->previous = &target->prefix;
-    heap->head = &target->prefix;
-    heap->ledger.live_bytes += bytes;
-    ++heap->ledger.live_allocations; ++heap->ledger.allocations;
-    if (heap->ledger.live_bytes > heap->ledger.peak_bytes) heap->ledger.peak_bytes = heap->ledger.live_bytes;
+    oxid_link_allocation(heap, &target->prefix, bytes);
     if (fail(heap, INITIALIZE)) { unlink_node(heap, &target->prefix); return OXID_ALLOCATION_FAILED; }
     memset(owned_vector_data(&target->prefix), 0, bytes - 64u);
     if (fail(heap, COMMIT)) { unlink_node(heap, &target->prefix); return OXID_ALLOCATION_FAILED; }

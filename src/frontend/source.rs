@@ -191,6 +191,21 @@ impl SourceMap {
         self.try_text(span).expect("invalid source-map span")
     }
 
+    pub(super) fn into_files(self) -> std::vec::IntoIter<SourceFile> {
+        self.files.into_iter()
+    }
+
+    /// Keep the source generation and parsed module paired. Name, position
+    /// and every byte must agree with the newly read file.
+    pub(super) fn restore_identical(&mut self, id: SourceFileId, previous: SourceFile) -> bool {
+        let current = &mut self.files[id.0];
+        if previous.id != id || current.path != previous.path || current.text != previous.text {
+            return false;
+        }
+        *current = previous;
+        true
+    }
+
     pub(super) fn files(&self) -> &[SourceFile] {
         &self.files
     }

@@ -1,6 +1,8 @@
 //! Explicit, immutable private library releases. Registry work stays outside
 //! compiler carriers; ordinary path/Git projects do not allocate this session.
+mod fetch;
 mod mirror;
+mod publish;
 mod repair;
 mod resources;
 mod search_catalog;
@@ -31,6 +33,7 @@ pub(crate) struct Dependency {
     pub source: String,
     pub name: String,
     pub version: String,
+    pub sha256: Option<String>,
 }
 
 /// Immutable parsed declarations share both identity and the operation's
@@ -94,7 +97,8 @@ impl Declarations {
                     Ok(std::mem::size_of::<Dependency>()
                         + dependency.source.capacity()
                         + dependency.name.capacity()
-                        + dependency.version.capacity())
+                        + dependency.version.capacity()
+                        + dependency.sha256.as_ref().map_or(0, String::capacity))
                 },
             )?;
             budget.reserve(&mut self.entries, 1)?;
@@ -183,17 +187,18 @@ impl Dependency {
             return Err("registry dependency descriptor exceeds 4096 bytes".into());
         }
         let bad = || {
-            "registry dependencies require exactly { registry = \"file:///DIRECTORY\", package = \"name\", version = \"1.2.3\" } without unknown or duplicate fields".to_owned()
+            "registry dependencies require registry, package and version without unknown or duplicate fields. HTTPS sources also require sha256".to_owned()
         };
         let mut rest = raw.trim().strip_prefix('{').ok_or_else(bad)?;
-        let mut fields = [None; 3];
-        for ordinal in 0..3 {
+        let mut fields = [None; 4];
+        loop {
             rest = rest.trim_start();
             let (key, tail) = rest.split_once('=').ok_or_else(bad)?;
             let slot = match key.trim() {
                 "registry" => 0,
                 "package" => 1,
                 "version" => 2,
+                "sha256" => 3,
                 _ => return Err(bad()),
             };
             let tail = tail.trim_start().strip_prefix('"').ok_or_else(bad)?;
@@ -207,31 +212,65 @@ impl Dependency {
                 return Err(bad());
             }
             rest = tail.trim_start();
-            rest = if ordinal == 2 {
-                rest.strip_prefix('}')
-            } else {
-                rest.strip_prefix(',')
+            if let Some(tail) = rest.strip_prefix('}') {
+                rest = tail;
+                break;
             }
-            .ok_or_else(bad)?;
+            rest = rest.strip_prefix(',').ok_or_else(bad)?;
         }
         if !rest.trim().is_empty() && !rest.trim_start().starts_with('#') {
             return Err(bad());
         }
         let source = fields[0].ok_or_else(bad)?;
-        if source != "self" {
-            uri_path(source)?;
-        }
         name(fields[1].ok_or_else(bad)?)?;
         let requirement = fields[2].ok_or_else(bad)?;
-        version(requirement.strip_prefix('^').unwrap_or(requirement))?;
+        if source.starts_with("https://") {
+            fetch::validate_base(source)?;
+            version(requirement.strip_prefix('^').unwrap_or(requirement))?;
+            if !fields[3].is_some_and(valid_hash) {
+                return Err(
+                    "HTTPS registry dependencies require a lowercase SHA-256 for the selected release"
+                        .into(),
+                );
+            }
+        } else {
+            if fields[3].is_some() {
+                return Err(bad());
+            }
+            if source != "self" {
+                uri_path(source)?;
+            }
+            version(requirement.strip_prefix('^').unwrap_or(requirement))?;
+        }
         Ok(Self {
             source: source.into(),
             name: fields[1].unwrap().into(),
             version: requirement.into(),
+            sha256: fields[3].map(str::to_owned),
         })
     }
 
+    fn verify_hash(&self, actual: &str) -> Result<(), String> {
+        if self
+            .sha256
+            .as_deref()
+            .is_some_and(|expected| expected != actual)
+        {
+            return Err(format!(
+                "registry release {} {} differs from the manifest SHA-256",
+                self.name, self.version
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn encode(&self) -> String {
+        if let Some(hash) = &self.sha256 {
+            return format!(
+                r#"{{ registry = "{}", package = "{}", version = "{}", sha256 = "{}" }}"#,
+                self.source, self.name, self.version, hash
+            );
+        }
         format!(
             "{{ registry = \"{}\", package = \"{}\", version = \"{}\" }}",
             self.source, self.name, self.version
@@ -295,6 +334,10 @@ pub(crate) fn uri_path(uri: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn normalized_uri(uri: &str) -> Result<String, String> {
+    if uri.starts_with("https://") {
+        fetch::validate_base(uri)?;
+        return Ok(uri.to_owned());
+    }
     let path = uri_path(uri)?;
     let path = path.to_str().ok_or("registry directory must be UTF-8")?;
     let width = path
@@ -793,6 +836,10 @@ impl Budget {
     }
 
     pub(crate) fn normalized_uri(&mut self, uri: &str) -> Result<String, String> {
+        if uri.starts_with("https://") {
+            fetch::validate_base(uri)?;
+            return self.text(uri);
+        }
         let path = self.uri_path(uri)?;
         let path = path.to_str().ok_or("registry directory must be UTF-8")?;
         let width = path
@@ -1078,11 +1125,33 @@ fn newest_release(
     remaining: &mut usize,
     budget: &mut Budget,
 ) -> Result<Option<String>, String> {
+    let mut best = None;
+    visit_releases(package, accepts, remaining, budget, |candidate, name| {
+        if best
+            .as_ref()
+            .is_none_or(|(previous, _)| candidate > *previous)
+        {
+            best = Some((candidate, name));
+        }
+    })?;
+    best.map(|(_, name)| {
+        name.into_string()
+            .map_err(|_| "registry version is not UTF-8".into())
+    })
+    .transpose()
+}
+
+fn visit_releases(
+    package: &Path,
+    accepts: impl Fn([u32; 3]) -> bool,
+    remaining: &mut usize,
+    budget: &mut Budget,
+    mut visit: impl FnMut([u32; 3], std::ffi::OsString),
+) -> Result<(), String> {
     ordinary(package, false)?;
     let yanked = yank_directory(package, budget)?;
     let entries = fs::read_dir(package)
         .map_err(|error| format!("cannot inspect registry versions: {error}"))?;
-    let mut best = None;
     for entry in entries {
         *remaining = remaining
             .checked_sub(1)
@@ -1113,18 +1182,9 @@ fn newest_release(
         )? {
             continue;
         }
-        if best
-            .as_ref()
-            .is_none_or(|(previous, _)| candidate > *previous)
-        {
-            best = Some((candidate, name));
-        }
+        visit(candidate, name);
     }
-    best.map(|(_, name)| {
-        name.into_string()
-            .map_err(|_| "registry version is not UTF-8".into())
-    })
-    .transpose()
+    Ok(())
 }
 
 pub(crate) struct Session {
@@ -1225,6 +1285,10 @@ impl Session {
                 "compatible registry dependency `{alias}` requires a matching locked release"
             ));
         }
+        if source.starts_with("https://") {
+            return fetch::cached_version(&self.owner, source, dependency, requirement, budget)
+                .map(Cow::Owned);
+        }
         let package = registry_package_path(source, &dependency.name, budget)?;
         newest_compatible(&package, requirement, budget).map(Cow::Owned)
     }
@@ -1258,6 +1322,7 @@ impl Session {
                 && origin.pin.name == dependency.name
                 && origin.pin.version == version
         }) {
+            dependency.verify_hash(&origin.pin.artifact)?;
             return budget.path(&origin.root);
         }
         if self.origins.len() >= 256 {
@@ -1276,6 +1341,9 @@ impl Session {
         if !existing && self.no_fetch {
             return Err("registry release is not cached; locked/offline/frozen commands never fetch, including file registries".into());
         }
+        if !existing && source.starts_with("https://") {
+            return Err(format!("{} {} is not cached. Use oxid registry fetch with the registry URL, package, version and trusted SHA-256", dependency.name, version));
+        }
         let release = if existing {
             budget.path(&cache)?
         } else {
@@ -1290,6 +1358,7 @@ impl Session {
         if record.name != dependency.name || record.version != version {
             return Err("registry release name/version differs from the requested identity".into());
         }
+        dependency.verify_hash(&record.artifact)?;
         if self
             .trusted
             .as_ref()
@@ -1466,6 +1535,7 @@ pub(crate) fn publication_replacements<'a>(
             }
             let mut exported = dependency.clone();
             exported.source = "self".into();
+            exported.sha256 = None;
             if let Some(minimum) = dependency.version.strip_prefix('^') {
                 let required = CompatibleVersion(version_parts(minimum).map_err(str::to_owned)?);
                 let pin = locked(alias).ok_or("publication requires a resolved version for every range")?;
@@ -1528,9 +1598,9 @@ fn validate_manifest(
         .as_deref()
         .map_or(&[][..], |entries| entries.as_slice());
     if registry.len() != manifest.dependencies.len()
-        || registry
-            .iter()
-            .any(|(_, dependency)| dependency.source != "self")
+        || registry.iter().any(|(_, dependency)| {
+            dependency.source != "self" || dependency.version.starts_with('^')
+        })
     {
         return Err("published libraries require only same-registry dependencies; external path/Git/registry sources are unsupported".into());
     }
@@ -1991,6 +2061,14 @@ fn command(args: &[String]) -> Result<String, String> {
                 let results = search_file(source, "", &mut budget)?;
                 return render_search(results, true, &mut budget);
             }
+            Some("versions") => {
+                let [_, _, source, library] = args else {
+                    return Err("use oxid registry versions FILE_URI PACKAGE".into());
+                };
+                return fetch::versions(source, library, &mut Budget::new()?);
+            }
+            Some("fetch") => return fetch::command(args),
+            Some("import") => return publish::import(args),
             Some("mirror") => return mirror::command(args),
             Some("repair-cache") => return repair::command(args),
             Some("yank") => return change_yank_status(args, true),
@@ -1998,7 +2076,7 @@ fn command(args: &[String]) -> Result<String, String> {
             _ => {}
         }
         if args.len() != 3 || args[1] != "init" || args[2].starts_with('-') {
-            return Err("use oxid registry init NEW_DIRECTORY, search SOURCE [PREFIX], catalog FILE_URI, mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX, repair-cache FILE_URI PACKAGE VERSION, or yank/unyank FILE_URI PACKAGE VERSION".into());
+            return Err("use oxid registry init NEW_DIRECTORY, search SOURCE [PREFIX], catalog FILE_URI, versions FILE_URI PACKAGE, fetch HTTPS_BASE PACKAGE VERSION --sha256 HEX, mirror FILE_URI PACKAGE VERSION HTTPS_BASE --sha256 HEX, repair-cache FILE_URI PACKAGE VERSION, or yank/unyank FILE_URI PACKAGE VERSION".into());
         }
         let mut budget = Budget::new()?;
         if args[2].len() > 8192 {
@@ -2041,6 +2119,7 @@ fn command(args: &[String]) -> Result<String, String> {
     }
     let mut source = None;
     let mut selection = None;
+    let mut token = None;
     let mut iter = args.iter().skip(1);
     while let Some(flag) = iter.next() {
         let value = iter
@@ -2049,10 +2128,11 @@ fn command(args: &[String]) -> Result<String, String> {
             .ok_or("publish option requires a value")?;
         match flag.as_str() {
             "--registry" if source.is_none() => source = Some(value.as_str()),
+            "--token-env" if token.is_none() => token = Some(value.as_str()),
             "--package" | "-p" if selection.is_none() => selection = Some(value.as_str()),
             _ => {
                 return Err(
-                    "publish accepts one --registry URI and an optional --package MEMBER".into(),
+                    "publish accepts --registry URI, optional --package MEMBER and --token-env NAME for HTTPS".into(),
                 )
             }
         }
@@ -2060,62 +2140,15 @@ fn command(args: &[String]) -> Result<String, String> {
     let allowance = operation_budget()?;
     let source = allowance
         .borrow_mut()
-        .normalized_uri(source.ok_or("publish requires --registry file:///DIRECTORY")?)?;
-    let registry = allowance.borrow_mut().uri_path(&source)?;
-    ordinary(&registry, false)?;
-    {
-        let mut budget = allowance.borrow_mut();
-        let marker = budget.join(&registry, "registry.toml")?;
-        if read_regular(&marker, MARKER.len(), &mut budget)? != MARKER {
-            return Err("unsupported private registry".into());
-        }
-    }
+        .normalized_uri(source.ok_or("publish requires --registry URI")?)?;
+    let target = publish::Target::new(&source, token, &mut allowance.borrow_mut())?;
     let publication =
         crate::project_cli::registry_release_plan(&source, selection, allowance.clone())?;
-    let raw = &publication
-        .archive
-        .files
-        .iter()
-        .find(|file| file.path == "source/oxid.toml")
-        .ok_or("missing publication manifest")?
-        .bytes;
     let mut budget = allowance.borrow_mut();
-    let snapshot = parse_manifest(Path::new("oxid.toml"), raw, &mut budget)?;
-    let manifest = &snapshot.manifest;
-    let mut record = Record {
-        name: budget.text(manifest.name.as_deref().ok_or("library name is required")?)?,
-        version: budget.text(
-            manifest
-                .version
-                .as_deref()
-                .ok_or("library version is required")?,
-        )?,
-        entry: budget.text(manifest.entry.as_deref().unwrap_or("src/lib.ox"))?,
-        manifest: budget.digest(raw)?,
-        artifact: String::new(),
-        bytes: 0,
-    };
     let info = package::write_library(&publication.archive, &mut io::sink(), &mut budget)?;
-    record.artifact = budget.text(&info.sha256)?;
-    record.bytes = info.bytes;
-    validate_manifest(&publication.archive, &record, &mut budget)?;
-    let packages = budget.join(&registry, "packages")?;
-    ordinary(&packages, false)?;
-    let parent = budget.join(&packages, &record.name)?;
-    match fs::symlink_metadata(&parent) {
-        Ok(_) => ordinary(&parent, false)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir(&parent).map_err(|error| error.to_string())?
-        }
-        Err(error) => return Err(error.to_string()),
-    }
-    let destination = budget.join(&parent, &record.version)?;
-    match fs::symlink_metadata(&destination) {
-        Ok(_) => return Err("registry versions are immutable; publish a new version".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("cannot inspect release destination: {error}")),
-    }
-    let mut stage = private_stage(&parent, &mut budget)?;
+    let record = publish::record(&publication.archive, &info, &mut budget)?;
+    let parent = target.staging_parent(&publication.owner);
+    let stage = private_stage(parent, &mut budget)?;
     let encoded_record = record.encode(&mut budget)?;
     write(
         &budget.join(&stage.path, "release.toml")?,
@@ -2131,7 +2164,7 @@ fn command(args: &[String]) -> Result<String, String> {
         return Err("library publication changed during staging".into());
     }
     drop(decoded);
-    let verification = private_stage(&parent, &mut budget)?;
+    let verification = private_stage(parent, &mut budget)?;
     materialize(&publication.archive, &verification.path, &mut budget)?;
     let checked_root = budget.join(&verification.path, "source")?;
     drop(budget);
@@ -2162,10 +2195,6 @@ fn command(args: &[String]) -> Result<String, String> {
         )
         .map_err(|_| "cannot render registry publication result")?;
     }
-    package::publish_directory(&stage.path, &destination)?;
-    stage.published = true;
-    fs::File::open(&parent)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| format!("release published but parent sync failed: {error}"))?;
+    target.publish(&source, &record, stage, &mut allowance.borrow_mut())?;
     Ok(message)
 }

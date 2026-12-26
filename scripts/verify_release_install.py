@@ -17,7 +17,7 @@ import tempfile
 import zipfile
 
 from check_release_gates import TAG_PATTERN, load_package_version
-from package_release import OFFLINE_FILES, PACKAGE_FILES
+from package_release import GUIDES, OFFLINE_FILES, PACKAGE_FILES, guide_bytes
 from release_runtime import TARGETS, runtime_manifest
 
 
@@ -74,7 +74,8 @@ def archived_executable_digest(archive: Path) -> str:
 
 def check_offline_files(archive: Path, version: str) -> bytes:
     """Check only the candidate. Published rollback archives predate the offline kit."""
-    expected = {path.as_posix(): (ROOT / path).read_bytes() for path in OFFLINE_FILES}
+    expected = {path.as_posix(): (guide_bytes(ROOT / path, version) if path in GUIDES
+                                  else (ROOT / path).read_bytes()) for path in OFFLINE_FILES}
     expected["VERSION"] = (version + "\n").encode("ascii")
 
     required = {p.as_posix() for p in PACKAGE_FILES} | {"VERSION", "RUNTIME.json"}
@@ -146,6 +147,27 @@ def check_offline_example(oxid: str, work: Path, env: dict[str, str]) -> None:
     result = run([oxid, "run", "hello.ox"], work, env)
     if result.stdout.splitlines() != [b"Hello, Oxid!"] or result.stderr:
         raise ValueError("unexpected output from the offline guide example")
+
+
+def check_guides(oxid: str, work: Path, env: dict[str, str]) -> None:
+    for guide in GUIDES:
+        folder = work / guide.stem
+        folder.mkdir()
+        parts = (ROOT / guide).read_text(encoding="utf-8").split("```oxid\n")
+        if len(parts) != 3 or any("\n```" not in part for part in parts[1:]):
+            raise ValueError(f"expected a script and a typed example in {guide}")
+        script, typed = (part.partition("\n```")[0] + "\n" for part in parts[1:])
+        (folder / "order.ox").write_text(script, encoding="utf-8")
+        script_result = run([oxid, "run", "order.ox"], folder, env)
+        run([oxid, "new", "total", "--edition", "typed-preview"], folder, env)
+        project = folder / "total"
+        (project / "src/main.ox").write_text(typed, encoding="utf-8")
+        for command in (["check"], ["fmt", "--check"], ["test"]):
+            run([oxid, *command], project, env)
+        typed_result = run([oxid, "run", "--entry-mode=result"], project, env)
+        for result in (script_result, typed_result):
+            if result.stdout.splitlines() != [b"42"] or result.stderr:
+                raise ValueError(f"unexpected output from {guide}")
 
 
 def prepare_typed_project(oxid: str, work: Path, env: dict[str, str]) -> tuple[Path, dict[Path, str]]:
@@ -298,6 +320,7 @@ def verify(archive: Path, previous: tuple[Path, str] | None = None) -> None:
         check_files({user_file: user_digest})
         check_version(oxid, version, work, env)
         check_offline_example(oxid, work, env)
+        check_guides(oxid, work, env)
         typed, typed_files = prepare_typed_project(oxid, work, env)
         typed_files[user_file] = user_digest
         check_typed_project(oxid, typed, typed_files, env)

@@ -16,7 +16,10 @@ from pathlib import Path
 from release_runtime import TARGETS, runtime_manifest
 
 
+GUIDES = (Path("docs/START.md"), Path("docs/START_ZH.md"), Path("docs/START_JP.md"))
+
 OFFLINE_FILES = (
+    *GUIDES,
     Path("LICENSE"),
     Path("LICENSE-APACHE"),
     Path("docs/OFFLINE.md"),
@@ -55,6 +58,14 @@ def version_file(root: Path) -> bytes:
     ):
         raise SystemExit("invalid package version in Cargo.toml")
     return (version + "\n").encode("ascii")
+
+
+def guide_bytes(source: Path, version: str) -> bytes:
+    """Keep the examples identical to the source and identify the packaged edition."""
+    contents = source.read_bytes()
+    if not contents.startswith(b"# Oxid "):
+        raise ValueError(f"missing Oxid heading in {source.name}")
+    return b"# Oxid " + version.encode("ascii") + contents[len(b"# Oxid"):]
 
 
 def member_mode(name: str) -> int:
@@ -198,7 +209,13 @@ def main() -> int:
                 shutil.copyfile(binary, staged)
                 version_path = Path(temp_dir) / "VERSION"
                 version_path.write_bytes(version)
-                files = [(staged, staged_name), (version_path, "VERSION"), *release_files]
+                files = [(staged, staged_name), (version_path, "VERSION")]
+                for source, member in release_files:
+                    if Path(member) in GUIDES:
+                        guide = Path(temp_dir) / source.name
+                        guide.write_bytes(guide_bytes(source, version.decode("ascii").strip()))
+                        source = guide
+                    files.append((source, member))
                 if asset_name in TARGETS:
                     if staged_name != ("oxid.exe" if asset_name.endswith(".zip") else "oxid"):
                         raise ValueError("binary name does not match the release target")

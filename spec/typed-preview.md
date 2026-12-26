@@ -158,12 +158,16 @@ for precedence, examples and execution rules.
 
 Use `f32` or `f64` for IEEE 754 binary floating-point arithmetic. Named float
 values support `.sqrt()`, preserving the operand width and rounding to nearest,
-ties to even. Negative inputs produce the canonical NaN; signed zeros keep
-their signs. Decimal and
-scientific literals default to `f64`; write `0.1f32` for single precision.
+ties to even. Negative inputs produce the canonical NaN. Signed zeros keep
+their signs. Each arithmetic operation rounds to its result width before the
+next operation. For example, `a * b + c` rounds the product before adding `c`.
+Decimal and scientific literals default to `f64`; write `0.1f32` for single precision.
 Operations require matching types. Named numeric values convert explicitly
 with `.to_f32()` or `.to_f64()`; `.to_bits()` and the matching `from_bits`
-constructor preserve raw representations. Floats support calls and aggregate
+constructor preserve raw representations. `f32::from_bits` takes a `u32`
+expression and `f64::from_bits` takes a `u64` expression. For example,
+`f32::from_bits(1065353216u32)` gives `1f32`.
+Floats support calls and aggregate
 storage. JSON result values are decimal strings, including `-0`, `inf` and
 `NaN`. See [floating-point numbers](../rfcs/0055-floating-point.md) for rounding,
 comparison, conversion and native execution rules.
@@ -191,6 +195,26 @@ return and all loop transfers retain ordinary ownership cleanup. The implicit
 increment cannot overflow: it executes only when the current value is strictly
 below the end. Compiler limits and the selected execution policy still apply.
 Inclusive ranges, range values and general iterator protocols are unavailable.
+
+## Collection loops
+
+`for item in values { ... }` accepts a named array, slice or vector, including
+a record field path, when both length and indexed reads are available. Elements
+must be scalars or records implementing `Copy`. A generic slice or vector can
+use an element parameter bounded by `Copy`. Bind a temporary collection to
+a local before iterating over it.
+
+The loop reads the length once in the enclosing scope. For each index in
+ascending order from zero up to that exclusive bound it performs a checked
+indexed read and binds the copy to an immutable local scoped to the body.
+An empty collection performs no reads. The loop neither consumes the
+collection nor keeps an element reference across iterations. Ordinary
+move and loan checks apply to the length and each read.
+
+Writes to later elements are visible. Appending cannot increase the iteration
+count. Shortening a vector can cause a later read to fail with E0606. Each
+iteration has the usual cleanup on fallthrough, `continue`, `break` and
+`return`. The innermost loop handles `break` and `continue`.
 
 ## Fixed scalar arrays
 
@@ -231,7 +255,7 @@ from a call, return or replacement context. Length spellings may have leading
 zeros but not signs, separators, names or expressions. Nested/reference/record
 elements, repeated-element syntax, temporary or grouped
 index bases, element borrowing/moving and array equality/printing remain
-unavailable. Call-only scalar slices may borrow complete arrays or initialized
+unavailable. Scalar slices may borrow complete arrays or initialized
 ranges, as described below; owned unsized values remain unavailable.
 Existing source, ownership, runtime fuel and native admission limits
 are unchanged; native limits can reject a source-legal large program.
@@ -329,7 +353,7 @@ lengths and capacity arguments are i32 element counts. Reads and writes require
 an initialized element and obey the existing whole-owner loan rules.
 
 Shared or exclusive scalar slices borrow matching arrays, vectors or existing
-slices, including call-only ranges. Record slices borrow a vector of the exact
+slices, including half-open ranges. Record slices borrow a vector of the exact
 checked Copy record type or a matching existing record slice. Generic slice
 parameters with `T: Copy` specialize both scalar and checked record elements.
 An indexed record read initializes an independent owned Copy value; a whole
@@ -391,8 +415,14 @@ checking every definition, including an unused one. Moving an owning vector
 invalidates its old binding; returning `take(&mut *values)` leaves the borrowed
 owner empty. Every call must specialize to an independently checked finite
 scalar, Copy record, non-Copy record, or enum element type before execution.
-Unconstrained elements do not authorize slices, owning-vector fields or nested
-type arguments, local `Vec<T>` annotations, or `new::<T>()` construction.
+A generic function may construct an empty `new::<T>()` and a generic record
+may own a `Vec<T>`. The element can also be a record or enum applied to an
+enclosing parameter, such as `Vec<Packet<T>>` or `Vec<Event<T>>`. These
+types retain their distinct identities while checking the generic definition.
+Executable operations require a concrete, finite element layout. An
+unconstrained parameter does not grant permission to copy a value or
+borrow a slice. Recursive layouts, vectors of vectors and owning vector
+elements that themselves contain owning vectors are rejected.
 
 The `owned_vec` package implements recoverable insertion and removal using
 these operations. Its `try_push` returns the incoming value and `GrowStatus`
@@ -430,7 +460,7 @@ allocation. A move, including `take`, retains the ID. In-place updates retain
 it as well. A successful reallocation receives a fresh ID. Released IDs are
 never reused during the execution.
 
-Call-only byte views admit `&buffer[start..end]` and
+Byte slice arguments admit `&buffer[start..end]` and
 `&mut buffer[start..end]`, including byte arrays, named record fields and
 explicitly dereferenced parameters. Endpoints evaluate once in source order
 and must satisfy `0 <= start <= end <= len`. Views retain whole-root loans and
@@ -460,12 +490,57 @@ checks that the path is unused and creates it in one operation. An existing
 file returns `Error(17)` with its contents intact. A successful call returns
 an owned file for writing.
 
+`std::fs::try_open_locked(&path)` opens or creates a regular file for
+reading and writing without truncation. It checks the opened file and makes
+one nonblocking exclusive lock attempt. A successful `OpenResult::Opened`
+owns the lock with the file. Moving the file transfers the lock. Explicit
+close, drop and process exit release it. Contention returns `Error(11)`.
+On failure the caller receives no handle, but a newly created file may remain.
+
+Linux and macOS use advisory `flock` locks. Windows uses `LockFile` over the
+whole file, which can also prevent ordinary reads and writes through other
+handles. Filesystem support varies, particularly on network mounts. The
+nonblocking guarantee applies to the lock attempt. Opening a path and
+accessing storage can still take time.
+
 `std::fs::read_some(&mut file, &mut bytes)` and
 `std::fs::write_some(&mut file, &bytes)` use the existing partial I/O status
 enums from `std::io`. They expose partial progress, EOF and immediate errors;
 callers choose how to continue. `sync_all` and `close` return `FileStatus::Ok`
 or `FileStatus::Error(errno)`. Closing an already closed handle succeeds;
 other operations on it return `Error(9)`.
+
+`std::fs::open_async(&path)` opens a regular file synchronously and starts
+a background reader before returning `OpenResult::Opened(file)`. Each
+execution can have up to eight such files open. Opening a ninth file or
+failing to start a worker returns `OpenResult::Error(11)`. The live heap
+charge is 16,672 bytes per file, including a 16 KiB block. OS thread stacks
+and runtime scheduling resources are outside the language heap limit.
+
+`std::fs::try_read_some(&mut file, &mut bytes)` checks an asynchronous file
+without waiting for I/O. `ReadSomeStatus::Error(11)` means no result is
+available yet. `read_some` waits for a result from the same cursor. With an
+empty destination both operations return `Data(0)` without consuming input.
+With a nonempty destination, `Data(n)` overwrites just the first `n` bytes.
+Unread bytes stay available in order. Consuming the last byte of a block
+allows the worker to start the next read. EOF and read errors persist until
+close. An OS read error numbered 11 is reported as 5 to distinguish it from
+a pending read. Errors and EOF leave the destination unchanged.
+
+`std::fs::wait_readable(&mut file, milliseconds)` waits for a read result
+without consuming it. The timeout is a nonnegative `i32` in milliseconds.
+Zero checks once. `FileStatus::Ok` means that the next `read_some` can
+return bytes, EOF or an error immediately. A timeout returns `Error(11)`
+and leaves the read in progress. An ordinary file or a negative timeout
+returns `Error(22)`. A closed file returns `Error(9)`.
+
+Only the worker advances the file cursor. Writing, syncing or seeking on
+this handle returns `Error(9)`. Polling an ordinary open file returns
+`Error(22)`. The worker has no access to the caller's buffer. A move
+transfers ownership of the reader. Closing, leaving scope or terminating
+execution discards unread data and stops further reads. Cleanup waits for an
+outstanding OS read to return before releasing the file. This wait has no
+time limit.
 
 `std::fs::seek_absolute(&mut file, offset)` accepts a nonnegative `i64`
 byte offset from the start of the file and returns `FileStatus`. It makes one
@@ -482,6 +557,184 @@ files, with signal setup before source effects. See
 [native file ownership and I/O](../rfcs/0048-native-file-io.md) for the API and
 error contracts.
 
+## Outbound TCP
+
+`std::net::connect_ipv4(address: &[u8])` starts a nonblocking connection
+and returns `std::fs::OpenResult`. The address contains four decimal IPv4
+octets (0 through 255) separated by dots, a colon, and a decimal port
+(1 through 65535). Leading zeros in multi-digit fields, hostnames, whitespace
+and embedded NULs are invalid. Invalid input returns error 22. As with file
+paths, 4096 bytes or more return the host's filename-too-long error.
+The call reserves the return value and a 48-byte endpoint before opening
+the socket. A failed open releases the endpoint.
+
+`Opened` owns a move-only `File`. Call `std::net::poll_connect(&mut file)`
+to check the connection without waiting. It returns `FileStatus::Ok` on
+success or `FileStatus::Error(11)` while pending. Other errors report
+the host failure. A successful or failed connection attempt keeps its
+final result across repeated polls. Polling a listener, accepted stream,
+or unrelated resource returns error 22. Polling a closed handle returns
+error 9.
+
+Until connected, read, write and readiness operations return the pending
+or failed status. Connected streams use the same transfer and EOF rules
+as [accepted TCP streams](#loopback-tcp). Closing or dropping a pending
+handle cancels the attempt. The plain TCP client performs no name resolution
+or encryption.
+
+### TLS clients on Linux
+
+`std::net::connect_tls_ipv4(address: &[u8])` accepts the same numeric address
+and returns the same result type. It requires OpenSSL 3 on Linux. An
+unavailable TLS adapter returns error 38. Trust store setup can perform
+local file I/O. The TCP connection and TLS handshake are nonblocking.
+
+`std::net::connect_tls_host(address: &[u8])` takes an ASCII DNS name and
+port, such as `b"api.example.com:443"`. The name is at most 253 bytes with
+1 to 63 bytes per label. Each label contains letters, digits or internal
+hyphens. The final label must contain a letter. Numeric addresses, trailing
+dots and ports outside 1 to 65535 or with leading zeroes return error 22.
+The system resolver runs synchronously and Oxid selects the first IPv4
+address. A name with no IPv4 result returns error 2. A temporary resolver
+failure returns error 11 from open and leaves no file to poll.
+
+`std::net::connect_tls_host_async(address: &[u8])` validates the same input
+and sets up trust on the calling thread. A background worker resolves a
+copy of the name. Only a call to `poll_connect` can start TCP after lookup.
+The caller may discard the address immediately. Before completion,
+`poll_connect` returns 11. A missing IPv4 result gives 2 and temporary name
+resolution failure gives 113. Polling again returns the same final result.
+Closing or dropping the file releases its socket and cancels the connection
+without waiting for the system resolver. No connection can start after close.
+
+Each runtime allows eight outstanding lookups. Opening a ninth returns 11
+without a file. A lookup releases its slot when the resolver has returned
+and the result is consumed or the handle is closed, whichever happens last.
+
+The client requires TLS 1.2 or later. It verifies the peer's certificate
+chain against the OpenSSL default trust paths. Numeric connections require a
+matching IP subject alternative name and send no server name indication (SNI).
+Named connections send the lowercase name as SNI and require a matching DNS
+subject alternative name. A certificate common name alone, a partial-label
+wildcard or an IP entry matching the resolved address cannot authorize a name.
+`poll_connect` returns error 11 until both TCP and TLS are ready. A failed
+handshake, invalid certificate or address mismatch returns error 71.
+The stream never falls back to plaintext. Before successful authentication
+no application bytes can be sent or received. For a pending transfer retry
+the same bytes.
+
+## Loopback TCP
+
+`std::net::listen_loopback(port: i32)` binds a nonblocking TCP listener to
+IPv4 address `127.0.0.1` on the given host port. Values outside 1 through
+65535 return `OpenResult::Error(22)`. `std::net::try_accept(&mut listener)`
+takes one queued connection without waiting. Both operations return
+`std::fs::OpenResult`. The `Opened` variant owns a move-only `std::fs::File`.
+A listener and each accepted connection have independent lifetimes.
+
+Each live endpoint costs 48 bytes against the language heap. The operating
+system manages socket buffers separately. Storage and return costs are
+reserved before binding or accepting. A failed storage reservation leaves
+pending connections queued. Closing or dropping the handle releases its
+socket. Accepted streams remain usable after closing the listener.
+
+`std::fs::wait_readable` waits for a connection on a listener and for data,
+EOF or a socket error on a stream. Zero polls once. A negative timeout
+returns error 22. Readiness is a hint and can change before the next call.
+`read_some`, `try_read_some` and `write_some` on a stream each perform at
+most one nonblocking transfer. A successful short transfer only consumes
+the reported bytes. A nonempty read that receives zero bytes reports EOF.
+An empty buffer transfers zero bytes without observing EOF.
+
+Error 11 reports a timeout or an operation that would block. Error 4
+reports interruption. Accepting on a stream or ordinary file, reading
+a listener or writing a listener returns error 22. Using a closed
+endpoint, seeking or syncing a socket returns error 9. Other socket
+errors use the host's error numbers. TCP provides no encryption,
+authentication or message framing.
+
+### TLS listeners
+
+On Linux, `std::net::enable_tls(listener: &mut File, identity: &[u8])`
+returns `std::fs::FileStatus`. The byte slice names a PEM file with the
+certificate chain and a matching unencrypted private key. The path must
+contain 1 through 4095 bytes and no NUL. OpenSSL 3 headers must be available
+when building the interpreter or native program, and `libssl.so.3` must be
+available when enabling TLS. Unavailable TLS support returns error 38.
+A non-listener, a repeated setup or an invalid identity returns error 22
+on supported hosts. A failed call leaves the listener's current mode intact.
+
+After success, every subsequent accept creates a TLS server session with
+a minimum protocol version of TLS 1.2. Earlier connections keep their
+original mode. A session retains its context even after the listener closes.
+OpenSSL manages its own memory outside the language heap.
+
+Reads and writes drive the handshake without blocking. Error 11 may mean
+that either direction needs more progress. Retry a pending write with the
+same bytes and length. Readiness includes decrypted bytes buffered by
+OpenSSL. A received TLS close notification yields EOF. A protocol failure
+returns a stream error. Release the failed stream. Closing a live session
+attempts a close notification without waiting for the peer's reply.
+
+## SQLite connections
+
+On Linux, `std::sqlite::open(path: &[u8])` returns `std::fs::OpenResult`.
+A successful call owns a move-only `File` that holds one SQLite connection.
+The path is a nonempty filename or `:memory:`. An embedded NUL or a path
+longer than 4095 bytes is an error. Opening a missing file creates it.
+Opening a database requires SQLite 3.31 or later, with headers at compilation
+and `libsqlite3.so.0` at runtime. Unavailable support returns error 38.
+
+A live connection costs 40 bytes against the language heap. SQLite manages
+its own memory. Byte I/O, readiness, seek and file sync return error 9.
+Closing or dropping a connection rolls back any uncommitted transaction.
+
+- `std::sqlite::execute(database: &mut File, sql: &[u8])` returns
+  `std::fs::FileStatus`. The statement must have no result columns.
+- `std::sqlite::query_i32(database: &mut File, sql: &[u8])` takes a read-only
+  statement with one column. It returns `std::io::ReadSomeStatus::Data(n)`
+  for one signed 32-bit integer or `Eof` for no rows.
+
+These two calls compile, run and finalize one statement synchronously. Use
+trusted SQL only. Statements cannot contain a NUL, a second statement
+or unbound parameters. The maximum length is 65536 bytes. The progress
+handler requests cancellation after 2000 callbacks at intervals of about
+1000 virtual machine instructions. There is no wall-clock time guarantee.
+
+SQLite failures report primary result codes. Busy or locked returns 5 or 6.
+A second row returns 18, a column or type mismatch returns 20 and an
+out-of-range integer returns 25. Calls on a closed handle return error 9.
+Calling a database operation on a different kind of file returns 22.
+
+### Background statements
+
+On Linux with a thread-safe build of SQLite, each connection can run one
+statement at a time on a dedicated worker. The first submission starts the
+worker. Reusing that connection reuses the worker. A process can have up to
+eight such connections. Each worker uses a system thread and a private
+65536-byte SQL buffer outside the language heap. A connection opened for
+synchronous use needs no worker.
+
+- `std::sqlite::start_execute(database: &mut File, sql: &[u8])` and
+  `std::sqlite::start_query_i32(database: &mut File, sql: &[u8])` return
+  `FileStatus`. Success means the worker owns a copy of the statement.
+  The same SQL limits and result rules apply as for the synchronous calls.
+  Error -2 means all eight workers are in use.
+- `std::sqlite::poll(database: &mut File)` returns `ReadSomeStatus`.
+  `Error(-1)` means the result is pending. `Data(n)` returns the signed
+  integer, including negative values. `Eof` means a successful execution
+  without a row. Any other error reports a failed statement. A terminal
+  result is consumed once. A new statement or a synchronous call before
+  collection returns error 21. Polling an idle connection also returns 21.
+- `std::sqlite::cancel(database: &mut File)` returns `FileStatus`. An idle
+  connection returns error 21. Otherwise cancellation is requested and the
+  result must still be collected. An interrupted statement reports error 9.
+  A statement that finished first retains its result. Cancellation cannot
+  undo a completed commit. SQLite may roll back a transaction on interruption.
+- Closing or dropping the handle requests cancellation, waits for the worker
+  to stop, releases its slot and closes the database. An outstanding result
+  is discarded. A blocked operating system call can delay shutdown.
+
 ## Scalar native libraries
 
 `oxid --edition typed-preview library --export crate::NAME --output NEW_DIRECTORY SOURCE`
@@ -496,6 +749,20 @@ result (Boolean values are 0 and 1). A null callback returns status 4 before
 evaluation. Errors never invoke the callback. No pointers are retained.
 Every invocation owns its bounded execution allowance, including reentrant
 calls from a callback. The allowance covers Oxid code only.
+
+`--batch` and `--owned-batch` are alternatives to `--callback`. Each input
+row contains one `i32` per parameter, in declaration order. A batch shares
+one execution allowance. Rows run in order until completion or the first
+error. A Boolean result is represented as an `i32` containing 0 or 1.
+
+With `--batch`, the caller supplies the output array. A non-null completion
+function receives the final status and the number of initialized rows.
+With `--owned-batch`, the caller supplies an empty owner and paired allocation
+and deallocation callbacks. Only complete results are published. If any
+row fails, the library releases the allocated storage and leaves the owner
+empty. On success the caller can read the array until calling
+`oxid_library_release_v1`. Release empties the owner before returning storage
+to its allocator. Empty owners can be released repeatedly.
 
 Helpers support `bool`, `i32`, unit, conditions, loops and direct calls; all loaded
 declarations are checked, including unused functions. Owned values, references,
@@ -637,7 +904,8 @@ entire root record. Different fields therefore still conflict for exclusive
 borrows; shared/shared loans may coexist. Parent permissions restore on return.
 Array views cannot escape, grant field ownership, borrow scalar fields,
 supply an exact fixed-array formal, or enable element references. Scalar views
-also support call-only `start..end` ranges, including projected arrays.
+also support `start..end` arguments, including projected arrays. For a local
+range on a field, [name the field first](#local-slice-bindings).
 
 Runtime and native consumers preserve field offsets, actual lengths, argument
 staging, RHS/index/fuel/bounds/store order and neighboring fields. Retained view
@@ -650,7 +918,7 @@ other-platform or exact-head hosted CI claims do not transfer automatically.
 Explicit typed-preview `check`, `run` and native `compile --backend llvm` also
 accept shared `&[T]` and exclusive `&mut [T]` function parameters for all supported
 scalar element types. A generic element parameter requires `T: Copy`. Views can
-borrow fixed arrays of length0..1024, existing scalar slices and `Vec<T>`; byte
+borrow fixed arrays of length 0..1024, existing scalar slices and `Vec<T>`; byte
 slices can also borrow `ByteBuf`. A call may borrow the complete initialized
 contents or a `start..end` range. This lets one helper process different lengths
 without allocating or owning a collection:
@@ -670,8 +938,8 @@ fn sum(p: &[i32]) -> i32 {
 `sum(&a)` accepts an available `[i32; N]` owner at any supported length, including
 an explicitly initialized `[i32; 0]`. An exclusive helper takes `&mut a` and may
 assign `p[i]`. A named slice parameter supports only scalar indexing, exclusive
-indexed writes and `p.len()` returning i32. No owned `[T]`, slice literal, local,
-field, element, result, equality or display operation is added.
+indexed writes and `p.len()` returning i32. Slices cannot be owned, stored in fields or returned. For a reference that
+remains available between statements, see [local slice bindings](#local-slice-bindings).
 
 Passing a reference parameter onward requires explicit `&*p` or `&mut *p`.
 An exclusive parameter can supply a shared view with `&*p`; direct `&mut a`
@@ -1482,6 +1750,31 @@ algorithm or resource limit is added. Out-of-loop transfers give E0204/resolve;
 malformed/value/labeled transfer statements give E0100/parse. See
 [RFC 0013](../rfcs/0013-loop-control.md).
 
+### Local slice bindings
+
+A local reference can borrow all initialized elements of a fixed array or
+a vector with a matching element type. A `ByteBuf` permits a `u8` view.
+A slice of records requires a vector of the same nominal `Copy` record.
+An annotation such as `let values: &mut [i32] = &mut data;` selects the
+slice view. Without an annotation a whole-value borrow retains its original
+reference type. A slice parameter or local slice can be reborrowed with `&*values` or
+`&mut *values`. A reborrow preserves the parent view's length and offset,
+including when the caller supplied a subrange. A local slice cannot restore
+the owner's type, resize its storage or acquire greater permissions.
+
+A range initializer such as `let tail = &data[1..end];` infers a slice.
+Use `let part = &mut *tail[start..end];` when `tail` is a mutable reference.
+The two `i32` bounds are evaluated once, left to right. They must satisfy
+`0 <= start <= end <= len` in the current view. Equal endpoints produce an
+empty slice. The first selected element has index zero. To select a range
+from a field, bind `let values = &row.data;` before `let part = &*values[1..3];`.
+
+The borrow lasts through the declaring block. A range reserves the same
+access as a borrow of the entire binding, even for disjoint index ranges.
+Disjoint fields remain independent. Returning, breaking and continuing
+release local references before their owners, in reverse order.
+See [an example](../docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements).
+
 ### Nominal owned structs and call-only borrowing
 
 Whole aggregates additionally support [local reference bindings](../rfcs/0068-local-reference-bindings.md).
@@ -1490,10 +1783,11 @@ declaring block ends. Explicit reborrows use `&*view` or `&mut *view`.
 Use `let view = &mut value.field;` to borrow a struct, fixed array, `ByteBuf`,
 `File`, or a vector of scalars or `Copy` records. Disjoint fields can be
 borrowed independently within the block.
-An optional reference annotation must match the initializer exactly. Early
+An annotation must match the borrow mode and either preserve the source type
+or select a compatible [slice view](#local-slice-bindings). Early
 returns and loop exits release references in reverse declaration order before
 ending owner storage. This does not add reference returns, references stored
-inside values, local slice borrows or lifetimes shortened to the last use.
+inside values or lifetimes shortened to the last use.
 
 The owned contract is [RFC 0014](../rfcs/0014-owned-structs-call-borrows.md).
 Type names have a separate namespace from functions/locals; fields belong to
@@ -1762,6 +2056,7 @@ characters instead of emitting source-controlled terminal commands.
 | E0202 | Unknown type |
 | E0203 | Exact decimal literal outside i32 range (resolve stage) |
 | E0204 | Loop transfer outside a while in the same function (resolve stage) |
+| E0207 | Private record field access or exposure of a private type |
 | E0300 | Binding, argument, scalar/logical operand, condition or return type mismatch |
 | E0301 | Call arity mismatch |
 | E0302 | Missing explicit terminal return |
@@ -2162,7 +2457,8 @@ callee. Limits and runtime errors are specified in
 [hosted native recursion](../rfcs/0058-hosted-native-recursion.md). The bounded
 native policy retains its acyclic call-graph and depth requirements.
 
-Hosted native projects permit up to 1,024 functions, 32,768 scalar storage slots,
+Hosted native projects permit up to 2,048 scalar and owner slots per function.
+The program as a whole permits up to 1,024 functions, 32,768 scalar storage slots,
 16,384 basic blocks and 65,536 compiler inventory items and owner width cells.
 All declarations count, including dependencies and unused functions. Per-function,
 verification, metadata, native storage and output limits also apply. See
