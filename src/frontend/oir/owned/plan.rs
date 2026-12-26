@@ -415,6 +415,18 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             .is_some()
             || self
                 .witness
+                .experimental_function(Function::ConnectTlsIpv4)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectIpv4)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::PollConnect)
+                .is_some()
+            || self
+                .witness
                 .experimental_function(Function::TryAccept)
                 .is_some()
             || self

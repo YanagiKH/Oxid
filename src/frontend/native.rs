@@ -38,6 +38,7 @@ const BYTEBUF_CORE: &str = include_str!("../../native/experimental_bytebuf.c");
 const CHILD_CORE: &str = include_str!("../../native/experimental_child.c");
 const SQLITE_CORE: &str = include_str!("../../native/experimental_sqlite.c");
 const TLS_CORE: &str = include_str!("../../native/experimental_tls.c");
+const CONNECT_CORE: &str = include_str!("../../native/experimental_connect.c");
 const TCP_CORE: &str = include_str!("../../native/experimental_tcp.c");
 const FILE_CORE: &str = include_str!("../../native/experimental_files.c");
 const ARGUMENT_CORE: &str = include_str!("../../native/experimental_arguments.c");
@@ -551,9 +552,10 @@ fn compile_inner(
         } else {
             ""
         };
-        let tcp = if uses_file_op(&[13, 14, 15]) {
+        let tcp = if uses_file_op(&[13, 14, 15, 26, 27, 28]) {
+            fs::write(workspace.0.join("experimental_connect.c"), CONNECT_CORE).map_err(io)?;
             fs::write(workspace.0.join("experimental_tcp.c"), TCP_CORE).map_err(io)?;
-            if uses_file_op(&[15]) {
+            if uses_file_op(&[15, 28]) {
                 fs::write(workspace.0.join("experimental_tls.c"), TLS_CORE).map_err(io)?;
                 "#define OXID_TCP_RUNTIME 1\n#define OXID_TLS_RUNTIME 1\n"
             } else {
