@@ -145,7 +145,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [JSON ライブラリ](packages/json/README.md)でオブジェクトのフィールドを読み取ったり、[UTF-8 文字列マップ](packages/text_map/README.md)で名前から値を検索したりできます。
 
-[ファイル処理ワーカー](apps/file-worker/README.md)でキュー、再試行、キャンセルを試せます。`--timeout-ms 2000` を指定すると、ファイルごとに読み込みの制限時間を2秒に設定できます。
+[ファイル処理ワーカー](apps/file-worker/README.md)でバイト数を数え、ファイルが見つからない場合の再試行や処理のキャンセルを試せます。`--jobs 4 --timeout-ms 2000` を指定すると、最大4ファイルを同時に読み込み、1ファイルあたりの制限時間を2秒に設定できます。
 
 C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。
 

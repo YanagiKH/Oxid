@@ -145,7 +145,7 @@ The [byte counter](apps/byte-count/README.md) shows how to split a command-line 
 
 Read fields with the [JSON library](packages/json/README.md) or look up values by name in a [UTF-8 text map](packages/text_map/README.md).
 
-Try queues, retries and cancellation with the [file worker](apps/file-worker/README.md). Pass `--timeout-ms 2000` to allow two seconds to read each file.
+Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file.
 
 Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once.
 
