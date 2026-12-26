@@ -148,12 +148,12 @@ Read fields with the [JSON library](packages/json/README.md) or look up values b
 
 Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file. On Linux, [retry a command](apps/retry/README.md) with a time limit for each attempt.
 
-Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including mutable locals, loops and calls within the same file.
+Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including mutable locals and loops. Use `--modules` to include private modules.
 
 Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array. Add `result_view = true` to read the results as a [read-only array](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list).
 
 Train a neural network with [CPU tensors](apps/cpu-training/README.md) and save the model. Use [tensor views](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it) to slice or reverse data without copying it. You can also [define custom gradients](apps/cpu-training/tensor/README.md#custom-gradients) or run inference with `graph::no_grad()`.
 
-For larger datasets, [stream batches](apps/streaming-training/README.md) from disk and resume from a saved epoch. Add `--prefetch` to read ahead while training.
+For larger datasets, [stream batches](apps/streaming-training/README.md) from disk and resume from a saved epoch. Use `--prefetch` to read ahead or `--interleave FILE` to alternate rows from two files.
 
 Try a [recurrent network](apps/sequence-training/README.md) that estimates two moving averages from four readings.

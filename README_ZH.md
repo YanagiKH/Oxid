@@ -147,12 +147,12 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 用[檔案工作程序](apps/file-worker/README.md) 計算檔案大小、重試找不到的檔案或取消工作。加上 `--jobs 4 --timeout-ms 2000`，就能同時讀取最多四個檔案，每個檔案限時兩秒。在 Linux 上，也可以用 [retry](apps/retry/README.md) 重試命令，並為每次執行設定時限。
 
-從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也能將使用 `i32` 和 `bool` 的 [Rust 函式轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)，支援可變區域變數、迴圈及同一檔案內的函式呼叫。
+從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也能將使用 `i32` 和 `bool` 的 [Rust 函式轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)，支援可變區域變數和迴圈。加上 `--modules` 可一併轉換私有模組。
 
 建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。再加上 `result_view = true` 就能以[唯讀陣列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)讀取結果。
 
 用 [CPU 張量](apps/cpu-training/README.md) 訓練神經網路並儲存模型。透過[張量檢視](apps/cpu-training/tensor/README.md#read-a-tensor-without-copying-it)取出一段資料或反向讀取，無須複製內容。也能[自訂梯度](apps/cpu-training/tensor/README.md#custom-gradients)，或以 `graph::no_grad()` 執行推論。
 
-資料量較大時，可從磁碟[逐批讀取](apps/streaming-training/README.md)，並從上次存檔的訓練輪次繼續。加上 `--prefetch` 就能在訓練時預讀下一段資料。
+資料量較大時，可從磁碟[逐批讀取](apps/streaming-training/README.md)，並從上次存檔的訓練輪次繼續。用 `--prefetch` 預讀資料，或用 `--interleave FILE` 從兩個檔案交替讀取資料列。
 
 試試[循環神經網路](apps/sequence-training/README.md)，用四筆讀數估計兩種移動平均。
