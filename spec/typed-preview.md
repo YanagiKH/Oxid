@@ -606,6 +606,36 @@ OpenSSL. A received TLS close notification yields EOF. A protocol failure
 returns a stream error. Release the failed stream. Closing a live session
 attempts a close notification without waiting for the peer's reply.
 
+## SQLite connections
+
+On Linux, `std::sqlite::open(path: &[u8])` returns `std::fs::OpenResult`.
+A successful call owns a move-only `File` that holds one SQLite connection.
+The path is a nonempty filename or `:memory:`. An embedded NUL or a path
+longer than 4095 bytes is an error. Opening a missing file creates it.
+Opening a database requires SQLite 3.31 or later, with headers at compilation
+and `libsqlite3.so.0` at runtime. Unavailable support returns error 38.
+
+A live connection costs 40 bytes against the language heap. SQLite manages
+its own memory. Byte I/O, readiness, seek and file sync return error 9.
+Closing or dropping a connection rolls back any uncommitted transaction.
+
+- `std::sqlite::execute(database: &mut File, sql: &[u8])` returns
+  `std::fs::FileStatus`. The statement must have no result columns.
+- `std::sqlite::query_i32(database: &mut File, sql: &[u8])` takes a read-only
+  statement with one column. It returns `std::io::ReadSomeStatus::Data(n)`
+  for one signed 32-bit integer or `Eof` for no rows.
+
+Each call compiles, runs and finalizes one statement synchronously. Use
+trusted SQL only. Statements cannot contain a NUL, a second statement
+or unbound parameters. The maximum length is 65536 bytes. The progress
+handler requests cancellation after 2000 callbacks at intervals of about
+1000 virtual machine instructions. There is no wall-clock time guarantee.
+
+SQLite failures report primary result codes. Busy or locked returns 5 or 6.
+A second row returns 18, a column or type mismatch returns 20 and an
+out-of-range integer returns 25. Calls on a closed handle return error 9.
+Calling a database operation on a different kind of file returns 22.
+
 ## Scalar native libraries
 
 `oxid --edition typed-preview library --export crate::NAME --output NEW_DIRECTORY SOURCE`

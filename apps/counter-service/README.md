@@ -25,6 +25,25 @@ The first request returns `{"value":0}` on a new database. The update returns
 current value. Check that value before retrying. Both numbers must be integers
 from 0 to 2147483647.
 
+## Use SQLite on Linux
+
+Install the SQLite development headers before building the server. On Debian
+and Ubuntu install `libsqlite3-dev`. Run the server with `--sqlite` to store
+the counter in `counter.sqlite3` in the working directory.
+
+```sh
+.oxid/bin/counter-service 7878 --sqlite
+```
+
+You can start another instance on a different port in the same directory.
+Both read the same row. Each update checks the current value and saves the
+new value in one transaction. HTTP 409 means another update changed the
+value. HTTP 503 means the database is busy. Wait briefly, read the current
+value and decide whether to retry.
+
+The SQLite and default file stores are independent. Switching stores leaves
+the other file unchanged. Use SQLite's backup tools for a live database.
+
 ## Use HTTPS on Linux
 
 Build with the OpenSSL 3 development headers installed. On Debian and Ubuntu,
@@ -45,6 +64,12 @@ In another terminal, use the public CA certificate to verify the server.
 curl --cacert "$HOME/certs/ca.pem" https://127.0.0.1:8443/counter
 ```
 
+To combine HTTPS and SQLite, put `--sqlite` before `--tls`.
+
+```sh
+.oxid/bin/counter-service 8443 --sqlite --tls "$HOME/certs/server.pem"
+```
+
 The server accepts TLS 1.2 and 1.3. If it cannot load the identity, it exits
 without serving requests. HTTPS does not restrict which local users can update
 the counter.
@@ -58,7 +83,7 @@ the counter.
   request within 4096 bytes. Chunked uploads are unsupported.
 - Up to eight requests can be in progress. Each connection has five seconds
   after acceptance to complete. Press Ctrl+C to stop the service.
-- Only one process can open the database for updates. A successful write
+- Only one process can open `counter.db` for updates. A successful write
   syncs the new record before replying. If a connection drops, read the
   counter again to see whether the update took effect.
 - Stop the service before copying `counter.db` for backup. On restart it uses
@@ -76,6 +101,6 @@ python3 ../../scripts/load_counter_service.py .oxid/bin/counter-service \
   --clients 8 --seconds 60 --output /tmp/counter-results.json
 ```
 
-Each successful request adds one. The report records request latency,
+Pass `--sqlite` to measure the SQLite store. Each successful request adds one. The report records request latency,
 conflicts and successful updates. The test restarts the server and checks
 that the saved value equals the number of successful updates.
