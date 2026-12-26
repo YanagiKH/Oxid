@@ -482,6 +482,92 @@
       "value": "9221120237041090560"
     },
     {
+      "name": "bits-literal",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let n=f32::from_bits(4286578689u32); return n.to_bits(); }\n",
+      "value": "4286578689"
+    },
+    {
+      "name": "bits-expression",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let n=f64::from_bits(9221120237041090560u64 | 17u64); return n.to_bits(); }\n",
+      "value": "9221120237041090577"
+    },
+    {
+      "name": "bits-call",
+      "section": "Floating-point numbers",
+      "source": "fn add(n:u64)->u64 { return n+1u64; } fn main()->u64 { let n=f64::from_bits(add(9223372036854775807u64)); return n.to_bits(); }\n",
+      "value": "9223372036854775808"
+    },
+    {
+      "name": "bits-wrong-width",
+      "section": "Floating-point numbers",
+      "source": "fn main()->f32 { return f32::from_bits(10u64+3u64); }\n",
+      "reject": "E0300",
+      "at": "10u64+3u64"
+    },
+    {
+      "name": "bits-index",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let bits=[9u64,6u64]; let n=f64::from_bits(bits[1]); return n.to_bits(); }\n",
+      "value": "6"
+    },
+    {
+      "name": "bits-runtime-error",
+      "section": "Floating-point numbers",
+      "source": "fn main()->f64 { return f64::from_bits(5u64 / 0u64); }\n",
+      "runtime": "E0607",
+      "at": "/ 0u64"
+    },
+    {
+      "name": "chained-narrow-payload",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let x_bits=4286578689u32; let x=f32::from_bits(x_bits); let value=2f32+x*3f32; return value.to_bits(); }\n",
+      "value": "2143289344"
+    },
+    {
+      "name": "chained-wide-division",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let x_bits=18442240474082181121u64; let x=f64::from_bits(x_bits); let value=1.0/(x+1.0); return value.to_bits(); }\n",
+      "value": "9221120237041090560"
+    },
+    {
+      "name": "chained-infinite-product",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let z=0.0; let value=z*(1.0/z); return value.to_bits(); }\n",
+      "value": "9221120237041090560"
+    },
+    {
+      "name": "chained-negative-zero",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let z=-0.0; let value=2.0*(z/3.0); return value.to_bits(); }\n",
+      "value": "9223372036854775808"
+    },
+    {
+      "name": "chained-nan-negation",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let z=0f32; let value=-(z+z/z); return value.to_bits(); }\n",
+      "value": "4290772992"
+    },
+    {
+      "name": "chained-f32-rounding",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u32 { let a_bits=1065353217u32; let a=f32::from_bits(a_bits); let b_bits=1065353214u32; let b=f32::from_bits(b_bits); let value=-1f32+a*b; return value.to_bits(); }\n",
+      "value": "0"
+    },
+    {
+      "name": "chained-f64-rounding",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let a_bits=4607182418800017409u64; let a=f64::from_bits(a_bits); let b_bits=4607182418800017406u64; let b=f64::from_bits(b_bits); let value=-1.0+a*b; return value.to_bits(); }\n",
+      "value": "0"
+    },
+    {
+      "name": "subnormal-rounding",
+      "section": "Floating-point numbers",
+      "source": "fn main()->u64 { let a_bits=3u64; let a=f64::from_bits(a_bits); let value=2.0*(a/2.0); return value.to_bits(); }\n",
+      "value": "4"
+    },
+    {
       "name": "exact-minimum",
       "section": "Exact decimal i32 literals",
       "source": "fn main()->i32 { return -2147483648; }\n",

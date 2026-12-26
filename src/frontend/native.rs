@@ -836,9 +836,18 @@ fn compile_inner(
         } else {
             "-Wl,--gc-sections"
         }));
-    }
-    if float_operations {
-        link.push(OsString::from("-lm"));
+        // Hardware floating-point arithmetic often needs no math library.
+        // Keep libm for unresolved calls such as fmod, and restore the
+        // linker's original policy before Clang adds its system libraries.
+        if cfg!(target_os = "linux") {
+            link.extend(args(&[
+                "-Wl,--push-state,--as-needed",
+                "-lm",
+                "-Wl,--pop-state",
+            ]));
+        } else {
+            link.push(OsString::from("-lm"));
+        }
     }
     let (link_tool, link) =
         link_tool_and_args(&clang, &lld, NativeBuildSettings::windows_msvc_host(), link);

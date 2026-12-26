@@ -1781,6 +1781,57 @@ mod generic_source_tests {
     }
 
     #[test]
+    fn bit_constructor_rejects_a_snapshot_from_another_integer_expression() {
+        let path = std::env::temp_dir().join(format!("oxid-bit-origins-{}.ox", std::process::id()));
+        std::fs::write(
+            &path,
+            "enum Tag{One} fn main()->f32{let a=f32::from_bits(1u32);return f32::from_bits(2u32);}",
+        )
+        .unwrap();
+        let project =
+            ProjectSources::load_typed(path.to_str().unwrap(), ProjectLimits::default()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let work = WorkMeter::default();
+        let mut allocator = Allocator::default();
+        let index = collect_originals(
+            SourceOwner::project(&project),
+            IndexLimits::default(),
+            &work,
+            &mut allocator,
+        )
+        .unwrap()
+        .finish(&work, &mut allocator)
+        .unwrap();
+        let typed = super::super::resolve::type_enum_source(&index, &work, &mut allocator).unwrap();
+        let mut raw = super::super::lower::lower(&typed).unwrap();
+        let sources = project.sources();
+        check(&raw, &index, sources).unwrap();
+        let main = index.root_original_main().unwrap();
+        let statements = &mut raw.functions[main.0].blocks[0].statements;
+        let mut first = None;
+        let mut changed = false;
+        for instruction in statements {
+            if let OwnedInstruction::Scalar(Statement::Assign(Assign {
+                value: Rvalue::Copy(input),
+                ..
+            })) = &mut instruction.kind
+            {
+                match sources.get(input.span.file).text_at(input.span) {
+                    "1u32" => first = Some(input.local),
+                    "2u32" => {
+                        input.local = first.unwrap();
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(changed);
+        let error = check(&raw, &index, sources).unwrap_err();
+        assert_eq!((error.code, error.stage), ("E0500", "oir-project-bind"));
+    }
+
+    #[test]
     fn same_signature_generic_call_swap_is_rejected_by_source_association() {
         let path =
             std::env::temp_dir().join(format!("oxid-generic-call-auth-{}.ox", std::process::id()));

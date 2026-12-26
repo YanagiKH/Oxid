@@ -295,6 +295,54 @@ pub fn loss(model: &Model, input: &Tensor, expected: &Tensor) -> TensorResult<f6
     }
 }
 
+// For two input channels, keep both samples in registers for the whole row.
+// The leading zero and the order of the two products match the dense layer,
+// including the sign of a zero sum.
+fn paired_regression_mse(inputs: &[f64], targets: &[f64], first: &[f64], offsets: &[f64],
+                  second: &[f64], bias: &[f64], storage: &mut [f64],
+                  rows: i32, hidden: i32, training: bool) -> f64 {
+    let first_bias = 2 * hidden;
+    let second_weights = first_bias + hidden;
+    let second_bias = second_weights + hidden;
+    let activations = second_bias + 1;
+    let scale = 2.0 / rows.to_f64();
+    let intercept = bias[0];
+    let mut squared = 0.0;
+    for row in 0..rows {
+        let left = inputs[row * 2];
+        let right = inputs[row * 2 + 1];
+        let mut total = 0.0;
+        for unit in 0..hidden {
+            let projection = 0.0 + left * first[unit] + right * first[hidden + unit];
+            let mut value = projection + offsets[unit];
+            if value < 0.0 { value = 0.0; }
+            if training { storage[activations + unit] = value; }
+            total = total + value * second[unit];
+        }
+        let residual = total + intercept - targets[row];
+        squared = squared + residual * residual;
+        if !training { continue; }
+        let delta = scale * residual;
+        let previous_bias = storage[second_bias];
+        storage[second_bias] = previous_bias + delta;
+        for unit in 0..hidden {
+            let value = storage[activations + unit];
+            let previous = storage[second_weights + unit];
+            storage[second_weights + unit] = previous + value * delta;
+            let mut derivative = 0.0;
+            if value > 0.0 { derivative = 1.0; }
+            let upstream = (0.0 + delta * second[unit]) * derivative;
+            let previous_unit = storage[first_bias + unit];
+            storage[first_bias + unit] = previous_unit + upstream;
+            let previous_left = storage[unit];
+            storage[unit] = previous_left + left * upstream;
+            let previous_right = storage[hidden + unit];
+            storage[hidden + unit] = previous_right + right * upstream;
+        }
+    }
+    return squared / rows.to_f64();
+}
+
 // With one output each unit has exactly one upstream contribution. Accumulate
 // it directly, keeping the same reduction order as the general matrix path.
 fn regression_mse(inputs: &[f64], targets: &[f64], first: &[f64], offsets: &[f64],
@@ -351,6 +399,10 @@ fn batch_mse(inputs: &[f64], targets: &[f64], first: &[f64], offsets: &[f64],
                    second: &[f64], bias: &[f64], storage: &mut [f64],
                    rows: i32, features: i32, hidden: i32, outputs: i32, training: bool) -> f64 {
     if outputs == 1 {
+        if features == 2 {
+            return paired_regression_mse(&*inputs, &*targets, &*first, &*offsets, &*second, &*bias,
+                &mut *storage, rows, hidden, training);
+        }
         return regression_mse(&*inputs, &*targets, &*first, &*offsets, &*second, &*bias,
             &mut *storage, rows, features, hidden, training);
     }

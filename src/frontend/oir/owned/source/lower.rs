@@ -1781,6 +1781,31 @@ impl<'a, 'b> Walk<'a, 'b> {
                         name_span,
                     }
                 }
+                op @ source::ConversionOp::FloatFromBits(_)
+                    if !matches!(
+                        self.view.hir().expressions[operand.0].kind,
+                        source::ExprKind::Binding(_)
+                    ) =>
+                {
+                    // A call or index may finish outside the current scalar
+                    // statement sequence. Snapshot its already evaluated value
+                    // at the constructor, just as a name is read before use.
+                    let ValueTy::Scalar(ty) = self.view.expression_ty(operand) else {
+                        return Err(invariant(span));
+                    };
+                    let input = self.operand(operand)?;
+                    let local = self.local(ty, LocalKind::Temporary, input.span)?;
+                    self.scalar_assign(local, Rvalue::Copy(input), input.span, cause)?;
+                    Rvalue::FloatConvert {
+                        op,
+                        operand: Operand {
+                            local,
+                            span: input.span,
+                        },
+                        source_expr,
+                        name_span,
+                    }
+                }
                 op @ (source::ConversionOp::ToFloat(_)
                 | source::ConversionOp::FloatToBits
                 | source::ConversionOp::FloatSqrt

@@ -4799,7 +4799,7 @@ fn emit_function<W: PlanWitness>(
                     plan::instruction_span(statement),
                 );
             }
-            emit_statement(&storage, &name, statement, diagnostics, out);
+            emit_statement(&storage, &name, (b, i), diagnostics, out);
         }
         if out.exceeded {
             return;
@@ -5068,7 +5068,7 @@ fn emit_write_stdout<W: PlanWitness>(
 fn emit_statement<W: PlanWitness>(
     storage: &NativeFunctionStorage<'_, '_, W>,
     name: &str,
-    statement: &OwnedStatement,
+    position: (usize, usize),
     diagnostics: &Diagnostics,
     out: &mut Emission,
 ) {
@@ -5079,6 +5079,7 @@ fn emit_statement<W: PlanWitness>(
     }
     out.ordinary_visits += 1;
     let f = &plan.witness().functions()[id.0];
+    let statement = &f.blocks[position.0].statements[position.1];
     match &statement.kind {
         OwnedInstruction::OwnedVector {
             operation,
@@ -5652,7 +5653,7 @@ fn emit_statement<W: PlanWitness>(
                 writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();
             }
         }
-        OwnedInstruction::Scalar(_) => emit_scalar(storage, name, statement, diagnostics, out),
+        OwnedInstruction::Scalar(_) => emit_scalar(storage, name, position, diagnostics, out),
         OwnedInstruction::Construct {
             destination,
             fields,
@@ -5945,7 +5946,7 @@ fn emit_statement<W: PlanWitness>(
 fn emit_scalar<W: PlanWitness>(
     storage: &NativeFunctionStorage<'_, '_, W>,
     name: &str,
-    owned_statement: &OwnedStatement,
+    position: (usize, usize),
     diagnostics: &Diagnostics,
     out: &mut Emission,
 ) {
@@ -5955,10 +5956,11 @@ fn emit_scalar<W: PlanWitness>(
         return;
     }
     out.ordinary_visits += 1;
+    let f = &plan.witness().functions()[id.0];
+    let owned_statement = &f.blocks[position.0].statements[position.1];
     let OwnedInstruction::Scalar(statement) = &owned_statement.kind else {
         unreachable!("scalar operation")
     };
-    let f = &plan.witness().functions()[id.0];
     let assign = match statement {
         Statement::Assign(a) => a,
         Statement::Initialize { place, value, .. } | Statement::Store { place, value, .. } => {
@@ -6045,8 +6047,8 @@ fn emit_scalar<W: PlanWitness>(
         Rvalue::FloatArithmetic {
             op, left, right, ..
         } => {
-            let a = load_operand(out, f, &format!("{name}_left"), left);
-            let b = load_operand(out, f, &format!("{name}_right"), right);
+            let a = floats::arithmetic_operand(out, f, position, &format!("{name}_left"), left);
+            let b = floats::arithmetic_operand(out, f, position, &format!("{name}_right"), right);
             floats::arithmetic(out, name, t, op, &a, &b)
         }
         Rvalue::FloatConvert { op, operand, .. } => {

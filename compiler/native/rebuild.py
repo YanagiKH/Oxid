@@ -39,7 +39,7 @@ def stage_kit(root: Path, work: Path) -> str:
             "invalid compiler kit manifest")
     files = manifest["files"]
     required = {SEED.as_posix(), "compiler/native/build.py", "compiler/native/rebuild.py",
-                "compiler/native/runtime.c", "compiler/native/src/main.ox"}
+                "compiler/native/runtime.c", "compiler/native/oxid.toml", "compiler/native/src/main.ox"}
     require(isinstance(files, dict) and required <= files.keys(), "missing compiler kit inputs")
     for name, expected in files.items():
         relative = PurePosixPath(name)
@@ -86,9 +86,8 @@ def rebuild(root: Path, clang: Path, output: Path) -> dict:
             generations = []
             for number in range(1, 4):
                 destination = work / f"compiler-{number}"
-                build = driver.build(compiler, project / "src/main.ox", clang, driver.DEFAULT_RUNTIME,
-                                     destination, "release", entry_mode="process",
-                                     linker_environment=environment)
+                build = driver.build_project(compiler, project, clang, driver.DEFAULT_RUNTIME,
+                                             destination, "release", linker_environment=environment)
                 generations.append({key: build[key] for key in ("compiler_sha256", "module_sha256", "sha256")})
                 compiler = destination
             for field in ("sha256", "module_sha256"):

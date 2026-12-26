@@ -257,5 +257,9 @@ fn main() -> i32 {
     if !streaming_sgd(3, 4, 9, 2, 123456u32) { return 33; }
     if !streaming_sgd(19, 7, 6, 1, 9909u32) { return 34; }
     if !streaming_sgd(5, 1, 13, 1, 12345u32) { return 35; }
+    if !streaming_sgd(1, 2, 1, 1, 1u32) { return 36; }
+    if !streaming_sgd(6, 2, 3, 1, 215u32) { return 37; }
+    if !streaming_sgd(17, 2, 11, 1, 101023u32) { return 38; }
+    if !streaming_sgd(3, 2, 4, 2, 8021u32) { return 39; }
     return transactional_sgd();
 }
