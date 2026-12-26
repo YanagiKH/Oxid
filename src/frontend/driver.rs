@@ -485,8 +485,14 @@ pub(super) fn editor_navigation(
         NavigationRequest::References {
             include_declaration,
         } => {
-            let references = navigation::references(owner, path, offset, include_declaration)
-                .map_err(diagnose)?;
+            let references = navigation::references(
+                owner,
+                prepared.project(),
+                path,
+                offset,
+                include_declaration,
+            )
+            .map_err(diagnose)?;
             let locations = references
                 .into_iter()
                 .filter_map(|span| super::editor::location(sources, span))

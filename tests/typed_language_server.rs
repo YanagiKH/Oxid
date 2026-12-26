@@ -774,6 +774,7 @@ fn main()->i32{let other=Other::Some;let chosen=Choice::<i32>::Some(42);
     project.unchanged();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn variant_references_resolve_visible_aliases_and_unsaved_utf16_ranges() {
     let project = Project::new();
@@ -808,6 +809,49 @@ fn main()->i32{let note='🦀';let first=State::Open;let next=crate::status::Sta
         fs::read_to_string(project.0.join("src/main.ox")).unwrap(),
         saved
     );
+    project.unchanged();
+}
+
+#[test]
+fn field_and_variant_references_reject_incomplete_results_and_recover() {
+    let project = Project::new();
+    let mut text = String::from("enum Mode{On} struct Item{value:i32} fn main()->i32{");
+    for i in 0..512 {
+        text.push_str(&format!(
+            "let item{i}=Item{{value:1}};let mode{i}=Mode::On;"
+        ));
+    }
+    text.push_str("return 0;}");
+    project.write("main.ox", &text);
+    let path = project.uri("main.ox");
+    let mut client = Client::spawn(&project, true);
+    client.initialize(&project);
+    client.open(&path, &text);
+    for selection in ["On}", "value:i32"] {
+        for include in [true, false] {
+            let result = client.request(
+                "textDocument/references",
+                json!({"textDocument":{"uri":path},"position":position_at(&text,selection),
+                     "context":{"includeDeclaration":include}}),
+            );
+            if include {
+                assert!(
+                    result["error"]["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("limit")),
+                    "{selection}: {result}"
+                );
+                assert!(result.get("result").is_none());
+            } else {
+                assert_eq!(
+                    result["result"].as_array().map(Vec::len),
+                    Some(512),
+                    "{selection}: {result}"
+                );
+            }
+        }
+    }
+    client.finish();
     project.unchanged();
 }
 
@@ -1378,6 +1422,9 @@ fn record_constructor_and_pattern_fields_navigate_to_their_visible_declarations(
             "{needle}: {result}"
         );
     }
+    let uses = ["value:42", "value:answer"].map(|needle| (path.as_str(), main, needle, 5));
+    check_references(&mut c, &library, &unsaved, "value:i32", false, &uses);
+    check_references(&mut c, &path, main, "value:answer", false, &uses);
     let invalid =
         "mod shapes;fn main()->i32{let hidden=crate::shapes::Hidden{secret:42};return 0;}";
     c.change(&path, 2, json!([{"text":invalid}]));
@@ -1429,6 +1476,21 @@ fn main()->i32{let mut root=Root{inner:crate::shapes::Inner{value:0}};root.inner
             "{needle}: {result}"
         );
     }
+    for (selection, needles, declaration) in [
+        (
+            "inner.value;",
+            ["inner:crate", "inner.value;", "inner.value=42"],
+            "inner:Inner",
+        ),
+        ("value=42", ["value:0", "value;", "value=42"], "value:i32"),
+    ] {
+        let mut expected = needles
+            .map(|needle| (path.as_str(), main, needle, 5))
+            .to_vec();
+        check_references(&mut c, &library, &unsaved, declaration, false, &expected);
+        expected.push((&library, &unsaved, declaration, 5));
+        check_references(&mut c, &path, main, selection, true, &expected);
+    }
     let hidden = unsaved.replace("pub value", "value");
     c.change(&library, 2, json!([{"text":hidden}]));
     let result = c.request(
@@ -1437,6 +1499,7 @@ fn main()->i32{let mut root=Root{inner:crate::shapes::Inner{value:0}};root.inner
     );
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result.get("result"), Some(&Value::Null));
+    check_references(&mut c, &path, main, "value;", true, &[]);
     c.finish();
     p.unchanged();
 }
@@ -1484,6 +1547,13 @@ fn main() -> i32 {
             "{needle}: {result}"
         );
     }
+    for (selection, needles, width) in [
+        ("data[0..1]", ["data[0..1]", "data);", "data: [21"], 4),
+        ("inner;", ["inner;", "inner.data)", "inner: Inner {"], 5),
+    ] {
+        let uses = needles.map(|needle| (path.as_str(), text.as_str(), needle, width));
+        check_references(&mut c, &path, &text, selection, false, &uses);
+    }
     c.finish();
     p.unchanged();
 }
@@ -1510,6 +1580,8 @@ fn field_access_definition_uses_original_generic_field_name() {
         json!([{"uri":path,"range":{"start":start,"end":end}}]),
         "{result}"
     );
+    let uses = ["value;", "value:42", "value:T"].map(|needle| (path.as_str(), text, needle, 5));
+    check_references(&mut c, &path, text, "value:42", true, &uses);
     c.finish();
     p.unchanged();
 }

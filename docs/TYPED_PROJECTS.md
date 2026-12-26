@@ -256,9 +256,10 @@ reference resolve to another variable.
 Use Find References on a function or one of its calls to see calls and imports
 that resolve to the same declaration, including calls through import aliases.
 Select an enum variant to find its constructors and `match` arms, including
-uses through aliases and different type arguments. Select a parameter,
-local variable or pattern binding to see where that
-binding is used in its function.
+uses through aliases and different type arguments. Select a record field to
+find initializers, patterns, reads, assignments and borrows. Field searches
+require the project to pass type checking. Select a parameter, local variable
+or pattern binding to see where that binding is used in its function.
 
 ## Inspect a Rust project before porting it
 

@@ -199,6 +199,10 @@ fn value_use(syntax: &ast::Program, offset: usize) -> Option<ValueUse> {
     if let Some(site) = value_sites(syntax).find(|site| contains(site.name, offset)) {
         return Some(site.value);
     }
+    record_use(syntax, offset)
+}
+
+fn record_use(syntax: &ast::Program, offset: usize) -> Option<ValueUse> {
     syntax
         .expressions
         .iter()
@@ -415,6 +419,7 @@ fn reference_sites(syntax: &ast::Program) -> impl Iterator<Item = ReferenceSite>
 
 pub(in crate::frontend) fn references(
     owner: SourceOwner<'_>,
+    project: &crate::frontend::project::ProjectSources,
     path: &Path,
     offset: usize,
     include_declaration: bool,
@@ -428,6 +433,38 @@ pub(in crate::frontend) fn references(
     let syntax = owner.ast(module).map_err(|error| vec![*error])?;
     if let Some(local) = local_references(source, syntax, offset, include_declaration)? {
         return Ok(local.references);
+    }
+    let field = syntax
+        .records
+        .iter()
+        .flat_map(|record| &record.fields)
+        .find(|field| contains(field.name, offset))
+        .map(|field| FieldSelection::Declaration(field.name))
+        .or_else(|| {
+            let path =
+                projection_use(syntax, offset).or_else(|| match record_use(syntax, offset) {
+                    Some(ValueUse::RecordField(_, name)) => Some(name),
+                    _ => None,
+                })?;
+            Some(FieldSelection::Use { path, offset })
+        });
+    if let Some(selection) = field {
+        return match crate::frontend::oir::record_field_references(
+            project,
+            owner,
+            selection,
+            include_declaration,
+        ) {
+            Ok(locations) => Ok(locations),
+            Err(errors)
+                if errors
+                    .iter()
+                    .any(|error| matches!(error.code, "E0400" | "E0500")) =>
+            {
+                Err(errors)
+            }
+            Err(_) => Ok(Vec::new()),
+        };
     }
     let declared = syntax
         .functions
