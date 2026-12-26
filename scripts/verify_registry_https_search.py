@@ -463,6 +463,58 @@ def private_server(compiler, root, directory):
             thread.join()
 
 
+def verify_remote_versions(compiler, root, environment, registry, calls, base, original, digest, new_digest):
+    client = root / "compatible"
+    (client / "src").mkdir(parents=True)
+    (client / "src/main.ox").write_bytes((root / "upgrade/src/main.ox").read_bytes())
+    manifest = client / "oxid.toml"
+    lock = client / "oxid.lock"
+    request = original.replace('version="1.2.0"', 'version="^1.2.0"')
+    manifest.write_text(request.replace(digest, new_digest))
+
+    def fetch(requirement, checksum, status=0):
+        return invoke(compiler, client, environment, [
+            "registry", "fetch", base, "math", requirement, "--sha256", checksum,
+            "--token-env", "OXID_REGISTRY_TOKEN",
+        ], status=status)
+
+    before = len(calls)
+    invoke(compiler, client, environment, ["lock"], status=1)
+    require(not lock.exists() and len(calls) == before, "range discovery contacted the registry implicitly")
+    fetch("^2.0.0", new_digest, status=1)
+    require(calls[before:] == [("GET", "/versions/math.txt")], "incompatible range reached a release")
+    fetch("^1.2.0", digest, status=1)
+    require(not (client / ".oxid/registry-versions").exists(), "remembered an unverified selection")
+    result = fetch("^1.2.0", new_digest)
+    require(b"math 1.10.1" in result.stdout, "range selection is not numeric")
+    require(b"already cached" in fetch("^1.2.0", new_digest).stdout, "verified range was not reusable")
+    fetch("1.2.0", digest)
+    before = len(calls)
+    versions = list((client / ".oxid/registry-versions").glob("*/version"))
+    require(len(versions) == 1 and versions[0].read_bytes() == b"1.10.1", "unexpected version cache")
+    # An untrusted cache hint can never bypass the range or the digest.
+    for invalid in (b"2.0.0", b"../../math", b"1.2.0"):
+        versions[0].write_bytes(invalid)
+        invoke(compiler, client, environment, ["lock"], status=1)
+        require(not lock.exists(), "tampering produced a lock")
+    versions[0].write_bytes(b"1.10.1")
+    invoke(compiler, client, environment, ["lock"])
+    pinned = lock.read_bytes()
+    require(new_digest.encode() in pinned and len(calls) == before, "lock did not use the verified local release")
+    invoke(compiler, root, environment, ["registry", "yank", registry.as_uri(), "math", "1.10.1"])
+    require(invoke(compiler, client, {}, ["run", "--frozen"]).stdout == b"84\n"
+            and lock.read_bytes() == pinned, "withdrawal changed a locked build")
+    require(b"math 1.2.0" in fetch("^1.2.0", digest).stdout, "new selection included a withdrawn version")
+    manifest.write_text(request)
+    invoke(compiler, client, environment, ["lock", "--update"])
+    require(digest.encode() in lock.read_bytes() and new_digest.encode() not in lock.read_bytes(),
+            "compatible update ignored the new trusted digest")
+    require(invoke(compiler, client, {}, ["run", "--frozen"]).stdout == b"42\n",
+            "compatible rollback did not deploy")
+    invoke(compiler, root, environment, ["registry", "unyank", registry.as_uri(), "math", "1.10.1"])
+    return client
+
+
 def verify_publication(compiler, root, environment, releases):
     from concurrent.futures import ThreadPoolExecutor
     registry = root / "remote-index"
@@ -572,6 +624,10 @@ def verify_publication(compiler, root, environment, releases):
         ])
         invoke(compiler, upgrade, environment, ["lock", "--update"])
         require(new_digest.encode() in lock.read_bytes(), "an exact upgrade kept a stale digest")
+        compatible = verify_remote_versions(
+            compiler, root, environment, registry, calls, base, original, digest, new_digest)
+    require(invoke(compiler, compatible, {}, ["run", "--frozen"]).stdout == b"42\n",
+            "compatible selection depended on an online registry")
     require(invoke(compiler, upgrade, {}, ["run", "--frozen"]).stdout == b"84\n",
             "offline upgrade failed")
     manifest.write_text(original)

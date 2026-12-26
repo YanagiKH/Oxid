@@ -964,6 +964,29 @@ oxid lock
 oxid run --frozen
 ```
 
+For a compatible release, use the same range in the project and the fetch
+command. For example, `^1.2.0` selects the newest available version from
+`1.2.0` up to but excluding `2.0.0`. Use the checksum of that release.
+
+```toml
+[dependencies]
+math = { registry = "https://packages.example.com/ox", package = "math", version = "^1.2.0", sha256 = "<sha256>" }
+```
+
+```sh
+oxid registry fetch https://packages.example.com/ox math '^1.2.0' --sha256 "$MATH_SHA256" --token-env OXID_REGISTRY_TOKEN
+oxid lock --update
+oxid run --frozen
+```
+
+If a newer compatible release appears, verify its checksum with the publisher
+before updating both the manifest and the fetch command. A mismatch stops
+the download. A withdrawn version stays available to existing locked builds.
+The [private registry](../scripts/private_registry.py) serves the version list
+at `/versions/math.txt`. For a static mirror, generate that file with
+`oxid registry versions file:///home/me/oxid-registry math` after publishing
+or withdrawing a release.
+
 Omit `--token-env` for public downloads. Fetch each dependency with its own
 checksum, including libraries used by other libraries. The lock command tells
 you which release is missing. Reading a manifest never starts an HTTPS download.
