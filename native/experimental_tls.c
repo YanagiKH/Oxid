@@ -12,6 +12,7 @@
 #if __has_include(<openssl/ssl.h>)
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/x509v3.h>
 #endif
 #endif
 
@@ -29,6 +30,7 @@
     X(SSL_pending) X(SSL_read) X(SSL_write) X(SSL_get_error) X(SSL_shutdown) \
     X(TLS_client_method) X(SSL_CTX_set_verify) X(SSL_CTX_set_default_verify_paths) \
     X(SSL_get0_param) X(X509_VERIFY_PARAM_set1_ip) X(SSL_set_connect_state) \
+    X(X509_VERIFY_PARAM_set1_host) X(X509_VERIFY_PARAM_set_hostflags) \
     X(SSL_do_handshake) X(SSL_get_verify_result) X(ERR_clear_error)
 
 #define OXID_TLS_DECL(name) __typeof__(name) *p_##name;
@@ -95,9 +97,9 @@ void *oxid_tls_session(void *ctx, int fd) {
     return session;
 }
 
-/* The same four network-order bytes select the peer and its required
- * certificate IP address. OpenSSL retains its own copy of the address. */
-int32_t oxid_tls_client(int fd, const uint8_t *ip, void **out) {
+/* Verify a DNS SAN for named connections, or the exact destination IP
+ * for numeric connections. OpenSSL retains its own copy of the identity. */
+int32_t oxid_tls_client(int fd, const uint8_t *ip, const char *host, void **out) {
     if (pthread_once(&oxid_ssl_once, oxid_load_ssl) || !oxid_ssl.ready) return ENOSYS;
     oxid_ssl.p_ERR_clear_error();
     SSL_CTX *ctx = oxid_ssl.p_SSL_CTX_new(oxid_ssl.p_TLS_client_method());
@@ -112,8 +114,17 @@ int32_t oxid_tls_client(int fd, const uint8_t *ip, void **out) {
     oxid_ssl.p_SSL_CTX_free(ctx);
     if (!client) return EIO;
     X509_VERIFY_PARAM *param = oxid_ssl.p_SSL_get0_param(client);
-    if (!param || oxid_ssl.p_X509_VERIFY_PARAM_set1_ip(param, ip, 4) != 1 ||
-        oxid_ssl.p_SSL_set_fd(client, fd) != 1) {
+    int configured = 0;
+    if (param && host) {
+        oxid_ssl.p_X509_VERIFY_PARAM_set_hostflags(param,
+            X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+        configured = oxid_ssl.p_X509_VERIFY_PARAM_set1_host(param, host, 0) == 1 &&
+            oxid_ssl.p_SSL_ctrl(client, SSL_CTRL_SET_TLSEXT_HOSTNAME,
+                                TLSEXT_NAMETYPE_host_name, (void *)host) == 1;
+    } else if (param) {
+        configured = oxid_ssl.p_X509_VERIFY_PARAM_set1_ip(param, ip, 4) == 1;
+    }
+    if (!configured || oxid_ssl.p_SSL_set_fd(client, fd) != 1) {
         oxid_ssl.p_SSL_free(client);
         return EIO;
     }
@@ -182,8 +193,8 @@ int32_t oxid_tls_identity(const uint8_t *bytes, int32_t length, void **out) {
     (void)bytes; (void)length; (void)out;
     return 38;
 }
-int32_t oxid_tls_client(int fd, const uint8_t *ip, void **out) {
-    (void)fd; (void)ip; (void)out; return 38;
+int32_t oxid_tls_client(int fd, const uint8_t *ip, const char *host, void **out) {
+    (void)fd; (void)ip; (void)host; (void)out; return 38;
 }
 int32_t oxid_tls_handshake(void *session) { (void)session; return 38; }
 void oxid_tls_free_identity(void *ctx) { (void)ctx; }

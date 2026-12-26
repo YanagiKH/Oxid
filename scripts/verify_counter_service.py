@@ -212,7 +212,7 @@ def connections(port, value):
 
 
 @contextmanager
-def test_identity(days=1, *, address=HOST):
+def test_identity(days=1, *, address=HOST, dns=None):
     # Never copy private keys into the source package or the uploaded evidence.
     with tempfile.TemporaryDirectory(prefix="oxid-test-") as folder:
         root = Path(folder)
@@ -221,7 +221,7 @@ def test_identity(days=1, *, address=HOST):
         identity = root / "server.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                         "-keyout", key, "-out", cert, "-days", str(days), "-subj", "/CN=localhost",
-                        "-addext", f"subjectAltName=IP:{address}"], check=True, capture_output=True,
+                        "-addext", f"subjectAltName=IP:{address}" if dns is None else f"subjectAltName=DNS:{dns}"], check=True, capture_output=True,
                        stdin=subprocess.DEVNULL, timeout=30)
         identity.write_bytes(cert.read_bytes() + key.read_bytes())
         yield identity, cert, key

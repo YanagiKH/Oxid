@@ -120,7 +120,7 @@ static int32_t open_endpoint(oxid_byte_heap *heap, oxid_file *file, int32_t port
 }
 
 static int32_t connect_endpoint(oxid_byte_heap *heap, const uint8_t *bytes,
-    int32_t length, int secure, oxid_file_open_result *result) {
+    int32_t length, int operation, oxid_file_open_result *result) {
     if (length >= 4096) { result->tag = 1; result->value.error = ENAMETOOLONG; return 0; }
     oxid_allocation *node = NULL;
     int32_t status = reserve_file_node(heap, OXID_TCP_NODE, result, &node);
@@ -128,7 +128,8 @@ static int32_t connect_endpoint(oxid_byte_heap *heap, const uint8_t *bytes,
     uintptr_t raw;
     int32_t state;
     void *session = NULL;
-    int32_t error = oxid_connect_open(bytes, length, &raw, &state, secure ? &session : NULL);
+    int32_t error = oxid_connect_open(bytes, length, operation == 29, &raw, &state,
+                                      operation == 26 ? NULL : &session);
     if (error) {
         unlink_node(heap, node);
         result->tag = 1; result->value.error = error;
