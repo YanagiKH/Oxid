@@ -52,9 +52,11 @@ pub(in crate::frontend) enum Item {
     OpenAsync,
     TryReadSome,
     WaitReadable,
+    ListenLoopback,
+    TryAccept,
 }
 impl Item {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 40] = [
         Self::ByteBuf,
         Self::GrowStatus,
         Self::ReadSomeStatus,
@@ -93,6 +95,8 @@ impl Item {
         Self::OpenAsync,
         Self::TryReadSome,
         Self::WaitReadable,
+        Self::ListenLoopback,
+        Self::TryAccept,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -123,6 +127,8 @@ impl Item {
             Self::OpenAsync => "open_async",
             Self::TryReadSome => "try_read_some",
             Self::WaitReadable => "wait_readable",
+            Self::ListenLoopback => "listen_loopback",
+            Self::TryAccept => "try_accept",
             Self::AllocationId => "allocation_id",
             Self::FileReadSome => "read_some",
             Self::FileWriteSome => "write_some",
@@ -157,6 +163,8 @@ impl Item {
             | Self::CreateNew
             | Self::TryOpenLocked
             | Self::OpenAsync
+            | Self::ListenLoopback
+            | Self::TryAccept
             | Self::FileReadSome
             | Self::TryReadSome
             | Self::WaitReadable
@@ -178,6 +186,9 @@ impl Item {
     pub fn path(self) -> [&'static str; 3] {
         match self.family() {
             0 => ["alloc", "bytes", self.name()],
+            3 if matches!(self, Self::ListenLoopback | Self::TryAccept) => {
+                ["std", "net", self.name()]
+            }
             3 => ["std", "fs", self.name()],
             4 => ["std", "env", self.name()],
             5 => ["std", "process", self.name()],
@@ -208,6 +219,8 @@ impl Item {
             Self::OpenAsync => Function::OpenAsync,
             Self::TryReadSome => Function::TryReadSome,
             Self::WaitReadable => Function::WaitReadable,
+            Self::ListenLoopback => Function::ListenLoopback,
+            Self::TryAccept => Function::TryAccept,
             Self::AllocationId => Function::AllocationId,
             Self::FileReadSome => Function::FileReadSome,
             Self::FileWriteSome => Function::FileWriteSome,
@@ -339,6 +352,8 @@ pub(in crate::frontend) enum Function {
     OpenAsync,
     TryReadSome,
     WaitReadable,
+    ListenLoopback,
+    TryAccept,
 }
 impl Function {
     pub const PROCESS_IO: [Self; 4] = [
@@ -382,7 +397,7 @@ impl Function {
     pub fn is_arguments(self) -> bool {
         self.item().family() == 4
     }
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::New,
         Self::Len,
         Self::Capacity,
@@ -413,6 +428,8 @@ impl Function {
         Self::OpenAsync,
         Self::TryReadSome,
         Self::WaitReadable,
+        Self::ListenLoopback,
+        Self::TryAccept,
     ];
     pub fn item(self) -> Item {
         match self {
@@ -436,6 +453,8 @@ impl Function {
             Self::OpenAsync => Item::OpenAsync,
             Self::TryReadSome => Item::TryReadSome,
             Self::WaitReadable => Item::WaitReadable,
+            Self::ListenLoopback => Item::ListenLoopback,
+            Self::TryAccept => Item::TryAccept,
             Self::AllocationId => Item::AllocationId,
             Self::FileReadSome => Item::FileReadSome,
             Self::FileWriteSome => Item::FileWriteSome,
@@ -469,6 +488,8 @@ impl Function {
             | Self::CreateNew
             | Self::TryOpenLocked
             | Self::OpenAsync
+            | Self::ListenLoopback
+            | Self::TryAccept
             | Self::OpenAppend => Some(Enumeration::Open),
             Self::SyncAll | Self::Close | Self::SeekAbsolute | Self::WaitReadable => {
                 Some(Enumeration::File)
@@ -501,7 +522,9 @@ impl Function {
         let (parameters, count) = match self {
             New | ArgCount | EnableTermination | TerminationRequested | MonotonicMillis
             | UnixMillis | RandomU32 => ([unit; 3], 0),
-            WaitForTermination | WaitForStdin | SleepMillis => ([scalar(Ty::I32), unit, unit], 1),
+            ListenLoopback | WaitForTermination | WaitForStdin | SleepMillis => {
+                ([scalar(Ty::I32), unit, unit], 1)
+            }
             Take => ([exclusive, unit, unit], 1),
             Len | Capacity | AllocationId => ([shared, unit, unit], 1),
             Reserve | Truncate => ([exclusive, scalar(Ty::I32), unit], 2),
@@ -523,7 +546,7 @@ impl Function {
             ),
             FileReadSome | TryReadSome => ([file, bytes(BorrowKind::Exclusive), unit], 2),
             FileWriteSome => ([file, bytes(BorrowKind::Shared), unit], 2),
-            SyncAll | Close => ([file, unit, unit], 1),
+            TryAccept | SyncAll | Close => ([file, unit, unit], 1),
             WaitReadable => ([file, scalar(Ty::I32), unit], 2),
             SeekAbsolute => ([file, scalar(Ty::I64), unit], 2),
             ArgBytes => ([scalar(Ty::I32), bytes(BorrowKind::Exclusive), unit], 2),
@@ -599,6 +622,8 @@ const FILE_TRY_LOCK_ITEM_BIT: usize = 54;
 const FILE_OPEN_ASYNC_ITEM_BIT: usize = 55;
 const FILE_TRY_READ_ITEM_BIT: usize = 56;
 const FILE_WAIT_ITEM_BIT: usize = 57;
+const NET_LISTEN_ITEM_BIT: usize = 58;
+const NET_ACCEPT_ITEM_BIT: usize = 59;
 impl Item {
     const fn inventory_bit(self) -> usize {
         match self {
@@ -611,6 +636,8 @@ impl Item {
             Self::OpenAsync => FILE_OPEN_ASYNC_ITEM_BIT,
             Self::TryReadSome => FILE_TRY_READ_ITEM_BIT,
             Self::WaitReadable => FILE_WAIT_ITEM_BIT,
+            Self::ListenLoopback => NET_LISTEN_ITEM_BIT,
+            Self::TryAccept => NET_ACCEPT_ITEM_BIT,
             Self::AllocationId => ALLOCATION_ID_ITEM_BIT,
             Self::RandomU32 => RANDOM_U32_ITEM_BIT,
             Self::WriteStderr => STDERR_ITEM_BIT,
@@ -714,7 +741,9 @@ impl Inventory {
             assert!(FILE_TRY_LOCK_ITEM_BIT < FILE_OPEN_ASYNC_ITEM_BIT);
             assert!(FILE_OPEN_ASYNC_ITEM_BIT < FILE_TRY_READ_ITEM_BIT);
             assert!(FILE_TRY_READ_ITEM_BIT < FILE_WAIT_ITEM_BIT);
-            assert!(FILE_WAIT_ITEM_BIT < 60);
+            assert!(FILE_WAIT_ITEM_BIT < NET_LISTEN_ITEM_BIT);
+            assert!(NET_LISTEN_ITEM_BIT < NET_ACCEPT_ITEM_BIT);
+            assert!(NET_ACCEPT_ITEM_BIT < 60);
         }
         debug_assert!(legacy < 9);
         ((self.bits() << 4) | u64::from(legacy)).to_le_bytes()
@@ -1087,7 +1116,7 @@ mod tests {
         let all = Item::ALL
             .into_iter()
             .fold(Inventory::default(), Inventory::admit);
-        assert_eq!((all.enums(), all.functions()), (6, 30));
+        assert_eq!((all.enums(), all.functions()), (6, 32));
         for (index, item) in Function::ALL.into_iter().enumerate() {
             assert_eq!(all.function_rank(item), Some(index));
         }

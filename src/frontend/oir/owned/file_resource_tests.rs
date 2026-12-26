@@ -265,3 +265,98 @@ fn asynchronous_reads_do_not_advance_on_fuel_refusal_or_empty_output() {
     assert_eq!(heap.file_close(&mut file), Ok(Ok(())));
     assert_eq!(heap.ledger.live_bytes, 0);
 }
+
+#[test]
+fn loopback_refusals_leave_the_connection_queued_and_cleanup_drops_both_handles() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::Duration;
+    let mut heap = Heap::default();
+    let mut fuel = usize::MAX;
+    let charge = ALLOCATION_CHARGE + u64::from(TCP_CONTROL);
+    for invalid in [-1, 0, 65536] {
+        assert!(matches!(
+            heap.listen_loopback(invalid),
+            Ok(OpenValue::Error(22))
+        ));
+    }
+    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    let port = i32::from(address.port());
+    assert!(matches!(
+        heap.listen_loopback(port),
+        Ok(OpenValue::Error(libc::EADDRINUSE))
+    ));
+    assert_eq!(heap.ledger.live_allocations, 0);
+    drop(reservation);
+    heap.limit = charge - 1;
+    assert!(matches!(
+        heap.listen_loopback(port),
+        Ok(OpenValue::MemoryLimit)
+    ));
+    heap.limit = charge * 2;
+    let OpenValue::Opened(mut server) = heap.listen_loopback(port).unwrap() else {
+        panic!("listen failed");
+    };
+    assert!(matches!(heap.try_accept(&server), Ok(OpenValue::Error(11))));
+    assert_eq!(heap.ledger.live_bytes, charge);
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    client.write_all(b"x").unwrap();
+    heap.limit -= 1;
+    assert!(matches!(
+        heap.try_accept(&server),
+        Ok(OpenValue::MemoryLimit)
+    ));
+    heap.limit += 1;
+    for boundary in [Boundary::Allocate, Boundary::Initialize, Boundary::Commit] {
+        heap.fault = Some((boundary, 0));
+        assert!(matches!(
+            heap.try_accept(&server),
+            Ok(OpenValue::AllocationFailed)
+        ));
+        assert_eq!(heap.ledger.live_allocations, 1);
+    }
+    let OpenValue::Opened(stream) = heap.try_accept(&server).unwrap() else {
+        panic!("connection was consumed during a refused allocation");
+    };
+    assert_eq!(heap.ledger.live_bytes, charge * 2);
+    assert_eq!(heap.file_sync(&stream).unwrap(), Err(9));
+    assert_eq!(heap.file_seek_absolute(&stream, 0).unwrap(), Err(9));
+    assert_eq!(
+        heap.file_access(&server)
+            .unwrap()
+            .write(b"no", &mut fuel)
+            .unwrap(),
+        Err(22)
+    );
+    let mut data = [0];
+    assert_eq!(
+        heap.file_access(&stream).unwrap().wait_readable(2000),
+        Ok(())
+    );
+    assert_eq!(
+        heap.file_access(&stream).unwrap().read(&mut data, &mut 0),
+        Err(Failure::Fuel)
+    );
+    assert_eq!(data, [0]);
+    assert_eq!(
+        heap.file_access(&stream)
+            .unwrap()
+            .read(&mut data, &mut fuel)
+            .unwrap(),
+        Ok(1)
+    );
+    assert_eq!(data, *b"x");
+    let stale = server.encoding();
+    assert_eq!(heap.file_close(&mut server).unwrap(), Ok(()));
+    assert!(matches!(heap.try_accept(&server), Ok(OpenValue::Error(9))));
+    assert!(heap.file_descriptor(&stale).is_err());
+    heap.cleanup();
+    assert_eq!(client.read(&mut data).unwrap(), 0);
+    assert!(heap.file_descriptor(&stream.encoding()).is_err());
+    assert_eq!(heap.ledger.live_bytes, 0);
+    assert_eq!(heap.ledger.allocations, heap.ledger.releases);
+}

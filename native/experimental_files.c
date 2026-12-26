@@ -285,6 +285,10 @@ static int32_t close_file(oxid_byte_heap *heap, oxid_file *value, int32_t *error
         /* One close attempt only; never retry a descriptor number that may
          * already have been released and reused, including on a final error. */
         if (node->capacity == OXID_ASYNC_FILE_NODE) stop_reader(node);
+#ifdef OXID_TCP_RUNTIME
+        if (node->capacity == OXID_TCP_NODE) close_endpoint(node);
+        else
+#endif
         if (oxid_close_descriptor((int)node->initialized) < 0) *error = errno;
         node->initialized = UINT32_MAX;
         unlink_node(heap, node);
@@ -334,24 +338,8 @@ static int32_t try_exclusive_lock(int fd) {
 #endif
 }
 
-static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t length,
-    int mode, oxid_file_open_result *result) {
-    result->tag = 1;
-    if (length >= 4096) { result->value.error = ENAMETOOLONG; return 0; }
-    if (length && memchr(bytes, 0, (size_t)length)) { result->value.error = EINVAL; return 0; }
-    char path[4096];
-    if (length) memcpy(path, bytes, (size_t)length);
-    path[length] = 0;
-    uint32_t kind = mode == 10 ? OXID_ASYNC_FILE_NODE : UINT32_MAX;
-    if (mode == 10) {
-        unsigned int readers = 0;
-        for (oxid_allocation *item = heap->head; item; item = item->next) {
-            if (item->capacity == OXID_ASYNC_FILE_NODE && ++readers >= OXID_MAX_READERS) {
-                result->value.error = 11;
-                return 0;
-            }
-        }
-    }
+static int32_t reserve_file_node(oxid_byte_heap *heap, uint32_t kind,
+    oxid_file_open_result *result, oxid_allocation **reserved) {
     uint64_t charge = OXID_BYTEBUF_HEADER + oxid_payload_size(kind);
     if (heap->ledger.live_bytes > heap->limit || charge > heap->limit - heap->ledger.live_bytes) {
         result->tag = 2; return 0;
@@ -373,6 +361,35 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
     if (fail(heap, INITIALIZE) || fail(heap, COMMIT)) {
         unlink_node(heap, node); result->tag = 3; return 0;
     }
+    *reserved = node;
+    return 0;
+}
+
+#ifdef OXID_TCP_RUNTIME
+#include "experimental_tcp.c"
+#endif
+
+static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t length,
+    int mode, oxid_file_open_result *result) {
+    result->tag = 1;
+    if (length >= 4096) { result->value.error = ENAMETOOLONG; return 0; }
+    if (length && memchr(bytes, 0, (size_t)length)) { result->value.error = EINVAL; return 0; }
+    char path[4096];
+    if (length) memcpy(path, bytes, (size_t)length);
+    path[length] = 0;
+    uint32_t kind = mode == 10 ? OXID_ASYNC_FILE_NODE : UINT32_MAX;
+    if (mode == 10) {
+        unsigned int readers = 0;
+        for (oxid_allocation *item = heap->head; item; item = item->next) {
+            if (item->capacity == OXID_ASYNC_FILE_NODE && ++readers >= OXID_MAX_READERS) {
+                result->value.error = 11;
+                return 0;
+            }
+        }
+    }
+    oxid_allocation *node = NULL;
+    int32_t reserved = reserve_file_node(heap, kind, result, &node);
+    if (reserved || !node) return reserved;
 #if defined(_WIN32)
     wchar_t wide[4096];
     int fd;
@@ -432,7 +449,16 @@ static int32_t open_file(oxid_byte_heap *heap, const uint8_t *bytes, int32_t len
  * 10=open_async, 11=try_read_some, 12=wait_readable (scalar milliseconds). */
 int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
     int32_t length, uint64_t *fuel, void *result, uint64_t return_cost) {
-    if (operation < 0 || operation > 12 || !fuel || !result) return OXID_BUFFER_DESCRIPTOR;
+    if (!fuel || !result) return OXID_BUFFER_DESCRIPTOR;
+#ifdef OXID_TCP_RUNTIME
+    if (operation == 13 || operation == 14) {
+        if (bytes) return OXID_BUFFER_DESCRIPTOR;
+        if (*fuel < return_cost) return OXID_BUFFER_FUEL;
+        *fuel -= return_cost;
+        return open_endpoint(&execution_heap, file, length, operation == 14, result);
+    }
+#endif
+    if (operation < 0 || operation > 12) return OXID_BUFFER_DESCRIPTOR;
     int32_t milliseconds = 0;
     if (operation == 12) {
         if (bytes) return OXID_BUFFER_DESCRIPTOR;
@@ -468,6 +494,10 @@ int32_t __oxid_file_delivery(int32_t operation, oxid_file *file, uint8_t *bytes,
             if (error) { status->tag = 1; status->value = error; }
         } else if (!node) {
             status->tag = reading ? 2 : 1; status->value = EBADF;
+#ifdef OXID_TCP_RUNTIME
+        } else if (node->capacity == OXID_TCP_NODE) {
+            socket_delivery(endpoint_for(node), operation, reading, bytes, length, milliseconds, status);
+#endif
         } else if (operation == 12) {
             status->value = wait_readable(node, milliseconds);
             if (status->value) status->tag = 1;
@@ -520,7 +550,7 @@ int32_t __oxid_file_seek_absolute(const oxid_file *file, int64_t offset,
     if (*fuel < return_cost) return OXID_BUFFER_FUEL;
     *fuel -= return_cost;
     int error = 0;
-    if (!node || node->capacity == OXID_ASYNC_FILE_NODE) error = EBADF;
+    if (!node || node->capacity != UINT32_MAX) error = EBADF;
     else if (offset < 0) error = EINVAL;
     else {
 #if defined(_WIN32)

@@ -596,3 +596,215 @@ fn standalone_async_reads_preserve_unconsumed_bytes_across_moves() {
         check_async(&deployment.0, command);
     }
 }
+
+const LOOPBACK: &str = r#"
+use std::fs::File;
+use std::fs::FileStatus;
+use std::fs::OpenResult;
+use std::fs::close;
+use std::fs::wait_readable;
+use std::fs::try_read_some;
+use std::fs::read_some;
+use std::fs::write_some;
+use std::io::ReadSomeStatus;
+use std::io::WriteSomeStatus;
+use std::net::listen_loopback;
+use std::net::try_accept;
+
+fn ready(file: &mut File) -> bool {
+    let status = wait_readable(&mut *file, 8000);
+    match status {
+        FileStatus::Ok => { return true; },
+        FileStatus::Error(code) => { return false; },
+    }
+}
+
+fn echo(file: &mut File) -> bool {
+    let mut data = b" ";
+    if !ready(&mut *file) { return false; }
+    let result = read_some(&mut *file, &mut data);
+    match result {
+        ReadSomeStatus::Eof => { return false; },
+        ReadSomeStatus::Error(code) => { return false; },
+        ReadSomeStatus::Data(count) => { if count != 1 { return false; } },
+    }
+    let sent = write_some(&mut *file, &data);
+    match sent {
+        WriteSomeStatus::Error(code) => { return false; },
+        WriteSomeStatus::Written(count) => { return count == 1; },
+    }
+}
+
+fn service(first: &mut File, second: &mut File) -> i32 {
+    let mut data = b" ";
+    let early = try_read_some(&mut *first, &mut data);
+    match early {
+        ReadSomeStatus::Eof => { return 11; },
+        ReadSomeStatus::Error(code) => { if code != 11 { return 12; } },
+        ReadSomeStatus::Data(count) => { return 13; },
+    }
+    let immediate = wait_readable(&mut *first, 0);
+    match immediate {
+        FileStatus::Ok => { return 14; },
+        FileStatus::Error(code) => { if code != 11 { return 15; } },
+    }
+    let invalid = try_accept(&mut *second);
+    match invalid {
+        OpenResult::Opened(extra) => { return 16; },
+        OpenResult::Error(code) => { if code != 22 { return 17; } },
+        OpenResult::MemoryLimit => { return 18; },
+        OpenResult::AllocationFailed => { return 19; },
+    }
+    if !echo(&mut *second) { return 20; }
+    if !echo(&mut *first) { return 21; }
+    if !ready(&mut *second) { return 22; }
+    let end = try_read_some(&mut *second, &mut data);
+    match end {
+        ReadSomeStatus::Eof => { return 42; },
+        ReadSomeStatus::Data(count) => { return 23; },
+        ReadSomeStatus::Error(code) => { return 24; },
+    }
+}
+
+fn accept_pair(server: &mut File) -> i32 {
+    if !ready(&mut *server) { return 1; }
+    let one = try_accept(&mut *server);
+    match one {
+        OpenResult::Opened(handle) => {
+            let mut first = handle;
+            if !ready(&mut *server) { return 2; }
+            let two = try_accept(&mut *server);
+            match two {
+                OpenResult::Opened(peer) => {
+                    let mut second = peer;
+                    let stopped = close(&mut *server);
+                    match stopped {
+                        FileStatus::Ok => {},
+                        FileStatus::Error(code) => { return 3; },
+                    }
+                    return service(&mut first, &mut second);
+                },
+                OpenResult::Error(code) => { return 4; },
+                OpenResult::MemoryLimit => { return 5; },
+                OpenResult::AllocationFailed => { return 6; },
+            }
+        },
+        OpenResult::Error(code) => { return 7; },
+        OpenResult::MemoryLimit => { return 8; },
+        OpenResult::AllocationFailed => { return 9; },
+    }
+}
+
+fn main() -> i32 {
+    let result = listen_loopback(PORT);
+    match result {
+        OpenResult::Opened(socket) => {
+            let mut server = socket;
+            return accept_pair(&mut server);
+        },
+        OpenResult::Error(code) => { return code; },
+        OpenResult::MemoryLimit => { return 31; },
+        OpenResult::AllocationFailed => { return 32; },
+    }
+}
+"#;
+
+fn check_loopback(profile: Option<&str>) {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = reservation.local_addr().unwrap();
+    let project = Directory::project(&LOOPBACK.replace("PORT", &address.port().to_string()));
+    let deployment = Directory::new();
+    let mut command = if let Some(profile) = profile {
+        let built = project
+            .compiler(&["build", "--profile", profile])
+            .env(
+                "OXID_LLVM_BIN",
+                std::env::var_os("OXID_TEST_LLVM_BIN").unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let name = format!("append{}", std::env::consts::EXE_SUFFIX);
+        let executable = deployment.0.join(&name);
+        fs::copy(project.0.join(".oxid/bin").join(&name), &executable).unwrap();
+        fs::remove_dir_all(&project.0).unwrap();
+        let mut cmd = Command::new(executable);
+        cmd.current_dir(&deployment.0)
+            .env("PATH", deployment.0.join("no-tools"));
+        cmd
+    } else {
+        project.compiler(&["run"])
+    };
+    drop(reservation);
+    let mut server = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exchange = (|| -> std::io::Result<()> {
+        let timeout = Duration::from_secs(5);
+        let mut first = loop {
+            match TcpStream::connect_timeout(&address, timeout) {
+                Ok(connection) => break connection,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ConnectionRefused
+                        && Instant::now() < deadline
+                        && server.try_wait()?.is_none() =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let mut second = TcpStream::connect_timeout(&address, timeout)?;
+        for stream in [&first, &second] {
+            stream.set_read_timeout(Some(timeout))?;
+            stream.set_write_timeout(Some(timeout))?;
+        }
+        // The first peer is deliberately idle until the second has its reply.
+        let mut byte = [0];
+        second.write_all(&[255])?;
+        second.read_exact(&mut byte)?;
+        if byte != [255] {
+            return Err(std::io::Error::other("wrong second reply"));
+        }
+        first.write_all(&[0])?;
+        first.read_exact(&mut byte)?;
+        if byte != [0] {
+            return Err(std::io::Error::other("wrong first reply"));
+        }
+        second.shutdown(Shutdown::Write)?;
+        if second.read(&mut byte)? != 0 || first.read(&mut byte)? != 0 {
+            return Err(std::io::Error::other("missing EOF"));
+        }
+        Ok(())
+    })();
+    while server.try_wait().unwrap().is_none() {
+        if exchange.is_err() || Instant::now() >= deadline {
+            let _ = server.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out = server.wait_with_output().unwrap();
+    assert!(exchange.is_ok(), "{exchange:?}, {out:?}");
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    assert_eq!(out.stdout, b"42\n", "{out:?}");
+}
+
+#[test]
+fn interpreted_loopback_handles_two_clients_and_eof() {
+    check_loopback(None);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7 and a supported native target"]
+fn standalone_loopback_handles_two_clients_and_eof() {
+    for profile in ["dev", "release"] {
+        check_loopback(Some(profile));
+    }
+}
