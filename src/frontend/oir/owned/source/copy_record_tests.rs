@@ -151,47 +151,151 @@ fn checked_copy_rejects_affine_fields_cycles_and_borrow_conflicts() {
 }
 
 #[test]
-fn checked_copy_fields_preserve_the_generic_aggregate_extraction_fence() {
-    let known = "#[derive(Copy)]struct P{x:i32}#[derive(Copy)]struct H{p:P}fn hidden<T:Copy>(h:H)->P{return h.p;}";
-    for main in [
-        "fn main()->i32{return 0;}",
-        "fn main()->i32{let p=hidden::<i32>(H{p:P{x:42}});return p.x;}",
+fn checked_copy_fields_work_in_generic_bodies_and_concrete_substitutions() {
+    let known = "#[derive(Copy)]struct P{x:i32}struct H{p:P}fn hidden<T:Copy>(h:H)->P{return h.p;}";
+    let generic = "#[derive(Copy)]struct Holder<T:Copy>{value:T}fn read<T:Copy>(h:Holder<T>)->T{return h.value;}";
+    let scalar = "#[derive(Copy)]struct Holder<T:Copy>{value:i32}fn read<T:Copy>(h:Holder<T>)->i32{return h.value;}";
+    for (definition, main) in [
+        (known, "fn main()->i32{let p=hidden::<i32>(H{p:P{x:42}});return p.x;}"),
+        (generic, "fn main()->i32{return read::<i32>(Holder::<i32>{value:42});}"),
+        (scalar, "fn main()->i32{return read::<i32>(Holder::<i32>{value:42});}"),
+        (generic, "#[derive(Copy)]struct P{x:i32}fn main()->i32{let p=read::<P>(Holder::<P>{value:P{x:42}});return p.x;}"),
     ] {
-        let source = format!("{known}{main}");
-        let errors = source_error(&source);
-        assert_eq!(errors[0].code, "E0300", "{source}: {errors:?}");
-        assert_eq!(
-            errors[0].message, "cannot move an owned record field in a generic function",
-            "{source}: {errors:?}"
-        );
-    }
-    for definition in [
-        "#[derive(Copy)]struct Holder<T:Copy>{value:T}fn read<T:Copy>(h:Holder<T>)->T{return h.value;}",
-        "#[derive(Copy)]struct Holder<T:Copy>{value:i32}fn read<T:Copy>(h:Holder<T>)->i32{return h.value;}",
-    ] {
-        for (main, expected) in [
-            ("fn main()->i32{return 0;}", 0),
-            ("fn main()->i32{return read::<i32>(Holder::<i32>{value:42});}", 42),
-        ] {
-            let source = format!("{definition}{main}");
-            with_typed(&source, |typed, _| {
+        for (entry, expected) in [("fn main()->i32{return 0;}", 0), (main, 42)] {
+            let source = format!("{definition}{entry}");
+            with_typed(&source, |typed, map| {
                 let raw = lower::lower(typed).unwrap();
                 let witness = verified::verify_associated(
                     association::associate(raw, typed).unwrap()).unwrap();
                 assert_eq!(execute::run(&witness, typed.entry()).unwrap(),
                     Scalar::I32(expected), "{source}");
+                let checked = super::program::check_typed(typed).unwrap();
+                assert_eq!(checked.run(typed.entry(), map).unwrap(), Scalar::I32(expected));
             });
         }
     }
-    // The opaque Copy bound remains valid, but substituting a record cannot
-    // bypass the concrete field extractor's existing scalar-only boundary.
-    let errors = source_error("#[derive(Copy)]struct P{x:i32}#[derive(Copy)]struct Holder<T:Copy>{value:T}fn read<T:Copy>(h:Holder<T>)->T{return h.value;}fn main()->i32{let p=read::<P>(Holder::<P>{value:P{x:42}});return p.x;}");
-    assert_eq!(errors[0].code, "E0305", "{errors:?}");
-    assert_eq!(
-        errors[0].message,
-        "aggregate field extraction is unavailable; move or borrow the whole root",
-        "{errors:?}"
-    );
+}
+
+#[test]
+fn checked_copy_fields_reject_unmarked_or_unavailable_sources() {
+    for main in [
+        "fn main()->i32{return 0;}",
+        "fn main()->i32{let p=hidden::<i32>(H{p:P{x:42}});return p.x;}",
+    ] {
+        let source = format!(
+            "struct P{{x:i32}}struct H{{p:P}}fn hidden<T:Copy>(h:H)->P{{return h.p;}}{main}"
+        );
+        let errors = source_error(&source);
+        assert_eq!(errors[0].code, "E0300", "{source}: {errors:?}");
+        assert_eq!(
+            errors[0].message,
+            "cannot move an owned record field in a generic function"
+        );
+    }
+    for (source, code) in [
+        ("struct P{x:i32}struct H{p:P}fn read(h:&H)->P{return h.p;}fn main()->i32{return 0;}", "E0305"),
+        ("use alloc::bytes::ByteBuf;struct H{b:ByteBuf}fn read(h:&H)->ByteBuf{return h.b;}fn main()->i32{return 0;}", "E0305"),
+        ("use std::fs::File;struct H{f:File}fn read(h:&H)->File{return h.f;}fn main()->i32{return 0;}", "E0305"),
+        ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let h=H{p:P{x:1}};let moved=h;let p=h.p;return p.x;}", "E0310"),
+        ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let mut h=H{p:P{x:1}};let held=&mut h.p;let p=h.p;return p.x+held.x;}", "E0311"),
+        ("struct P{x:i32}struct H{p:P}fn set(h:&mut H,p:P)->(){h.p=p;return;}fn main()->i32{return 0;}", "E0305"),
+        ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let h=H{p:P{x:1}};h.p=P{x:2};return h.p.x;}", "E0300"),
+        ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let mut h=H{p:P{x:1}};let held=&h.p;h.p=P{x:2};return held.x;}", "E0311"),
+        ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let mut h=H{p:P{x:1}};let moved=h;h.p=P{x:2};return moved.p.x;}", "E0310"),
+    ] {
+        let errors = source_error(source);
+        assert_eq!(errors[0].code, code, "{source}: {errors:?}");
+    }
+}
+
+const COPY_FIELD: &str = concat!(
+    "#[derive(Copy)]struct P{x:i32}#[derive(Copy)]struct Q{x:i32}",
+    "struct H{p:P,q:Q,n:i32}fn main()->i32{let mut h=H{p:P{x:20},q:Q{x:7},n:42};",
+    "let p=h.p;h.p=P{x:22};return p.x+h.p.x;}"
+);
+
+#[test]
+fn checked_copy_field_verifier_requires_exact_record_path_and_fresh_destination() {
+    with_typed(COPY_FIELD, |typed, map| {
+        let raw = lower::lower(typed).unwrap();
+        let verified = verified::verify_owned(raw, map).unwrap();
+        assert_eq!(
+            execute::run(&verified, typed.entry()).unwrap(),
+            Scalar::I32(42)
+        );
+        for mutation in 0..9 {
+            let mut raw = lower::lower(typed).unwrap();
+            let f = &mut raw.functions[0];
+            let stmt = f
+                .blocks
+                .iter_mut()
+                .flat_map(|b| &mut b.statements)
+                .find(|s| matches!(s.kind, OwnedInstruction::CopyFieldInitialize { .. }))
+                .unwrap();
+            let OwnedInstruction::CopyFieldInitialize {
+                base,
+                destination,
+                path,
+            } = &mut stmt.kind
+            else {
+                unreachable!()
+            };
+            match mutation {
+                0 => raw.records[0].is_copy = false,
+                1 => path.clear(),
+                2 => path[0].index = 1,
+                3 => path[0].index = 2,
+                4 => path[0].index = usize::MAX,
+                5 => path[0].record = RecordId(0),
+                6 => *base = AccessBase::Owner(*destination),
+                7 => *base = AccessBase::Owner(OwnerPlaceId(usize::MAX)),
+                8 => f.owners[destination.0].kind = OwnerKind::Local { mutable: false },
+                _ => unreachable!(),
+            }
+            assert!(
+                verified::verify_owned(raw, map).is_err(),
+                "mutation={mutation}"
+            );
+        }
+    });
+}
+
+#[test]
+fn checked_copy_field_writes_require_matching_type_storage_and_permission() {
+    with_typed(COPY_FIELD, |typed, map| {
+        for mutation in 0..8 {
+            let mut raw = lower::lower(typed).unwrap();
+            let f = &mut raw.functions[0];
+            let statement = f
+                .blocks
+                .iter_mut()
+                .flat_map(|b| &mut b.statements)
+                .find(|s| matches!(s.kind, OwnedInstruction::CopyFieldWrite { .. }))
+                .unwrap();
+            let OwnedInstruction::CopyFieldWrite { base, source, path } = &mut statement.kind
+            else {
+                unreachable!()
+            };
+            let AccessBase::Owner(root) = *base else {
+                unreachable!()
+            };
+            match mutation {
+                0 => path.clear(),
+                1 => path[0].index = 1,
+                2 => path[0].index = 2,
+                3 => path[0].index = usize::MAX,
+                4 => *base = AccessBase::Owner(*source),
+                5 => *source = OwnerPlaceId(usize::MAX),
+                6 => f.owners[root.0].kind = OwnerKind::Local { mutable: false },
+                7 => *source = root,
+                _ => unreachable!(),
+            }
+            assert!(
+                verified::verify_owned(raw, map).is_err(),
+                "mutation={mutation}"
+            );
+        }
+    });
 }
 
 #[test]
@@ -326,26 +430,29 @@ fn checked_copy_raw_verifier_rejects_wrong_authority_identity_lifetime_and_desti
 
 #[test]
 fn checked_copy_lowering_retains_exact_raw_budget_and_refuses_one_short() {
-    with_typed(NESTED, |typed, map| {
-        let usage = budget::preflight(typed, budget::Limits::DEFAULT).unwrap();
-        let raw = lower::lower_with_limits(
-            typed,
-            budget::Limits {
-                raw_bytes: usage.raw_bytes,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            super::super::budget::preflight(&raw, super::super::budget::Limits::DEFAULT).unwrap(),
-            usage.analysis
-        );
-        verified::verify_owned(raw, map).unwrap();
-        assert!(lower::lower_with_limits(
-            typed,
-            budget::Limits {
-                raw_bytes: usage.raw_bytes - 1
-            }
-        )
-        .is_err());
-    });
+    for text in [NESTED, COPY_FIELD] {
+        with_typed(text, |typed, map| {
+            let usage = budget::preflight(typed, budget::Limits::DEFAULT).unwrap();
+            let raw = lower::lower_with_limits(
+                typed,
+                budget::Limits {
+                    raw_bytes: usage.raw_bytes,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                super::super::budget::preflight(&raw, super::super::budget::Limits::DEFAULT)
+                    .unwrap(),
+                usage.analysis
+            );
+            verified::verify_owned(raw, map).unwrap();
+            assert!(lower::lower_with_limits(
+                typed,
+                budget::Limits {
+                    raw_bytes: usage.raw_bytes - 1
+                }
+            )
+            .is_err());
+        });
+    }
 }

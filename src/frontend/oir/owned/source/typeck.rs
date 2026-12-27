@@ -3479,10 +3479,10 @@ fn expression_type(
                 paid,
             )?;
             let ty = program.records()[projection.field.record.0].fields[projection.field.index].ty;
-            if !matches!(ty, ValueTy::Scalar(_)) {
+            if !copy_field(program, ty) {
                 return Err(error(
                     "E0305",
-                    "aggregate field extraction is unavailable; move or borrow the whole root",
+                    "field reads require a scalar or Copy record; move or borrow the whole root",
                     *field_span,
                 ));
             }
@@ -3502,6 +3502,13 @@ fn expression_type(
     };
     finish_expression_type(program, function, id, ty, expressions, projections);
     Ok(ty)
+}
+fn copy_field(program: &ResolvedOwnedProgram<'_>, ty: ValueTy) -> bool {
+    match ty {
+        ValueTy::Scalar(_) => true,
+        ValueTy::Owned(AggregateTy::Record(id)) => program.records()[id.0].is_copy,
+        _ => false,
+    }
 }
 fn finish_expression_type(
     program: &ResolvedOwnedProgram<'_>,
@@ -4443,10 +4450,10 @@ fn check_body(
                 }
                 let expected =
                     program.records()[projection.field.record.0].fields[projection.field.index].ty;
-                if !matches!(expected, ValueTy::Scalar(_)) {
+                if !copy_field(program, expected) {
                     return Err(error(
                         "E0305",
-                        "aggregate field replacement is unavailable; replace the whole root",
+                        "field assignment requires a scalar or Copy record; replace the whole root",
                         target_span,
                     ));
                 }

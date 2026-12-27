@@ -13,11 +13,13 @@ fn main() -> i32 {
     first.x = 22;
     if second.x != 20 { return 1; }
     if inspect(&first, first) != 44 { return 2; }
-    let holder = Holder::<Point> { value: second };
+    let mut holder = Holder::<Point> { value: second };
     let duplicate = holder;
-    let Holder { value: extracted } = duplicate;
-    let Holder { value: original } = holder;
+    let extracted = duplicate.value;
+    let original = holder.value;
+    holder.value = first;
     if extracted.x + original.x != 40 { return 3; }
     if second.y != 1 { return 4; }
+    if holder.value.x != 22 || duplicate.value.x != 20 { return 5; }
     return 0;
 }

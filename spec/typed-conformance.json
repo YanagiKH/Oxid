@@ -280,6 +280,45 @@
       "value": "13"
     },
     {
+      "name": "copy-field-replacement",
+      "section": "Copy records",
+      "source": "#[derive(Copy)]\nstruct P { x: i32 }\nstruct H { p: P, q: P }\nfn old(h:&mut H)->P { let before=h.p; h.p=h.q; return before; }\nfn main()->i32 { let mut h=H{p:P{x:20},q:P{x:22}}; let p=old(&mut h); return p.x+h.p.x; }\n",
+      "value": "42"
+    },
+    {
+      "name": "copy-field-disjoint-borrow",
+      "section": "Copy records",
+      "source": "#[derive(Copy)]\nstruct P { x: i32 }\nstruct H { p: P, q: P }\nfn main()->i32 { let mut h=H{p:P{x:20},q:P{x:22}}; let held=&h.p; let q=h.q; h.q=q; return held.x+h.q.x; }\n",
+      "value": "42"
+    },
+    {
+      "name": "copy-field-generic",
+      "section": "Copy records",
+      "source": "#[derive(Copy)]struct P{x:i32}\nstruct Boxed<T:Copy>{p:T}\nfn read<T:Copy>(h:&Boxed<T>)->T {return h.p;}\nfn main()->i32 {let h=Boxed::<P>{p:P{x:21}}; let v=read::<P>(&h); return h.p.x+v.x;}\n",
+      "value": "42"
+    },
+    {
+      "name": "copy-field-borrow-conflict",
+      "section": "Copy records",
+      "source": "#[derive(Copy)]\nstruct P { x: i32 }\nstruct H { p: P, q: P }\nfn main()->i32 { let mut h=H{p:P{x:20},q:P{x:22}}; let held=&h.p; h.p=h.q; return held.x; }\n",
+      "reject": "E0311",
+      "at": "h.p="
+    },
+    {
+      "name": "copy-field-moved-parent",
+      "section": "Copy records",
+      "source": "#[derive(Copy)]\nstruct P { x: i32 }\nstruct H { p: P, q: P }\nfn main()->i32 { let mut h=H{p:P{x:20},q:P{x:22}}; let moved=h; let p=h.p; return p.x; }\n",
+      "reject": "E0310",
+      "at": "h.p"
+    },
+    {
+      "name": "copy-field-unmarked",
+      "section": "Copy records",
+      "source": "struct P{x:i32} struct H{p:P}\nfn get(h:&H)->P {return h.p;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0305",
+      "at": "p;}"
+    },
+    {
       "name": "use-after-move",
       "section": "Copy records",
       "source": "struct Point { x: i32 }\nfn main() -> i32 { let p = Point { x: 6 }; let q = p; return p.x + q.x; }\n",

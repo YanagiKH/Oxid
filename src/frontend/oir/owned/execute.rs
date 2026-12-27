@@ -3254,6 +3254,63 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 #[cfg(test)]
                 self.observe_end(observation);
             }
+            OwnedInstruction::CopyFieldInitialize {
+                destination: value,
+                base,
+                path,
+            }
+            | OwnedInstruction::CopyFieldWrite {
+                source: value,
+                base,
+                path,
+            } => {
+                let writing = matches!(instruction, OwnedInstruction::CopyFieldWrite { .. });
+                let (owner, access) = if writing {
+                    (
+                        self.base(frame, AccessBase::Owner(*value), Access::Read, span)?,
+                        Access::Write,
+                    )
+                } else {
+                    self.expect_owner(frame, *value, &[UNINITIALIZED], span)?;
+                    (self.raw_key(frame, *value), Access::Read)
+                };
+                let aggregate = self.aggregate(owner, span)?;
+                let (root, selected, relative) =
+                    self.projection_base(frame, *base, access, path, span)?;
+                let declarations = self.plan.witness().declarations();
+                if selected != ValueTy::Owned(aggregate) || !declarations.is_copy(aggregate) {
+                    return Err(bad("copy requires a checked Copy field", span));
+                }
+                // Validate every source leaf before changing any destination byte.
+                // Borrowed elements can live in vector storage outside the frame.
+                for commit in [false, true] {
+                    for leaf in declarations
+                        .leaves(aggregate)
+                        .map_err(|_| bad("copy field layout", span))?
+                    {
+                        let offset = relative
+                            .checked_add(leaf.offset)
+                            .ok_or_else(|| bad("copy field offset", span))?;
+                        let field = ScalarLeaf { offset, ..leaf };
+                        if writing {
+                            let scalar = self.load_leaf(owner, leaf, span)?;
+                            if commit {
+                                self.write_access_leaf(frame, *base, root, field, scalar, span)?;
+                            }
+                        } else {
+                            let scalar = self.read_access_leaf(frame, *base, root, field, span)?;
+                            if commit {
+                                self.store_leaf(owner, leaf, scalar, span)?;
+                            } else {
+                                self.leaf_offset(owner, leaf.offset, leaf.ty, span)?;
+                            }
+                        }
+                    }
+                }
+                if !writing {
+                    self.change_owner(frame, *value, AVAILABLE, span)?;
+                }
+            }
             OwnedInstruction::CopyIndexInitialize {
                 destination,
                 base,

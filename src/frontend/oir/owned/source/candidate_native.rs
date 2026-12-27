@@ -168,6 +168,8 @@ fn kind(statement: &OwnedInstruction) -> &'static str {
         OwnedInstruction::Scalar(Statement::Initialize { .. }) => "Scalar(Initialize)",
         OwnedInstruction::Scalar(Statement::Store { .. }) => "Scalar(Store)",
         OwnedInstruction::Construct { .. } => "Construct",
+        OwnedInstruction::CopyFieldInitialize { .. } => "CopyFieldInitialize",
+        OwnedInstruction::CopyFieldWrite { .. } => "CopyFieldWrite",
         OwnedInstruction::CopyInitialize { .. } => "CopyInitialize",
         OwnedInstruction::MoveInitialize { .. } => "MoveInitialize",
         OwnedInstruction::Replace { .. } => "Replace",

@@ -491,6 +491,8 @@ fn function(
                 | OwnedInstruction::PrepareScalar { value, .. } => visitor.span(value.span)?,
                 OwnedInstruction::StorageLive(_)
                 | OwnedInstruction::StorageEnd(_)
+                | OwnedInstruction::CopyFieldInitialize { .. }
+                | OwnedInstruction::CopyFieldWrite { .. }
                 | OwnedInstruction::CopyInitialize { .. }
                 | OwnedInstruction::MoveInitialize { .. }
                 | OwnedInstruction::Replace { .. }
