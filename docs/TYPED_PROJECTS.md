@@ -378,6 +378,34 @@ trait bounds, unsafe blocks, attributes, documentation comments and macros. Ordi
 comments are omitted. Each file can contain up to 64 KiB of source, 256 Rust
 tokens and 24 nested groups.
 
+### Convert a Cargo library and its local dependencies
+
+For a library that calls other crates in the same workspace, select the package
+that exposes the functions you want to use. For example, if `pricing` calls a
+local `rates` library, run this from the workspace root.
+
+```sh
+oxid migrate rust --emit-oxid --cargo-lib pricing/Cargo.toml --checked-arithmetic
+```
+
+Save the output as `pricing.ox`. If the library exported `pub fn total`, add
+`mod pricing;` to the Oxid entry file and call `crate::pricing::total` with the
+same arguments. Public functions in the selected library root keep their names.
+Other functions become private helpers. Cargo dependency aliases and custom
+library names work, and a shared dependency is included once.
+
+Use a trusted workspace with a current `Cargo.lock` and dependencies available
+offline. The command reads Cargo's locked dependency graph. It does not run
+build scripts or tests. It converts the library target, leaving binaries,
+tests and development dependencies out of the output.
+
+The same function and module rules apply. Up to 16 Rust 2018, 2021 or 2024
+libraries can participate. Use unconditional path dependencies between workspace
+members and keep each library source inside its package. Public modules in a
+dependency can supply functions. Build scripts, procedural macros, native links,
+optional dependencies and target-specific dependencies need manual review.
+If any library fails conversion, the command reports the error and emits no code.
+
 ## Generate API documentation
 
 ```sh
