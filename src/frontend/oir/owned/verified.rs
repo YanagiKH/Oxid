@@ -562,7 +562,7 @@ pub(super) fn verify_associated(
     let (mut usage, declarations, mut meter) = prepare_checked(
         &raw,
         sources,
-        budget::preflight_source(&raw, budget::Limits::DEFAULT)?,
+        budget::preflight_source(&raw, budget::Limits::SOURCE)?,
     )?;
     inventory_carriers(&raw, &mut meter)?;
     validate_proof_impl(&raw, &declarations, sources, &mut usage, &mut meter, true)?;

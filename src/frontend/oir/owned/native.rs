@@ -1914,12 +1914,11 @@ fn diagnostic_occurrences<W: PlanWitness>(
     }
     let dynamic = plan.uses_dynamic_resources() || plan.uses_enum_record_nesting();
     for f in plan.witness().functions() {
-        // A scalar-only body has no resource, enum or call instructions.
-        // Hosted scalar guards emit only a branch. Resource helpers may
-        // still emit fuel refusal labels under either execution policy.
-        let active = (dynamic || (guarded && policy.hosted())) && budget::active(f);
-        let resource_diagnostics = dynamic && active;
-        let body_fuel = guarded && (!policy.hosted() || active);
+        // In hosted programs ordinary guards only branch. A borrowed record
+        // alone cannot exhaust fuel. Dynamic resource helpers can still
+        // report exhaustion, including while validating nested owned vectors.
+        let resource_diagnostics = dynamic && budget::active(f);
+        let body_fuel = guarded && (!policy.hosted() || resource_diagnostics);
         if plan.uses_owned_vectors() {
             visit(FailureKind::Fuel, f.span)?;
         }

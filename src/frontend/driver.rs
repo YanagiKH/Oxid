@@ -11,6 +11,8 @@ use super::{
     source::SourceMap,
     typeck::FunctionCache,
 };
+mod session_ir;
+use session_ir::ModuleText;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -205,7 +207,7 @@ struct VerifiedModule {
     process: bool,
     settings: NativeBuildSettings,
     root: PathBuf,
-    ir: String,
+    ir: ModuleText,
 }
 
 impl VerifiedModule {
@@ -956,13 +958,17 @@ impl PreparedPackageProject<'_> {
         if let Some(session) = &self.session {
             if let Some(module) = &session.previous {
                 if module.matches(process, settings, root) {
-                    session.reused.store(true, Ordering::Relaxed);
-                    return Ok(Cow::Borrowed(&module.ir));
+                    if let Some(text) = module.ir.read() {
+                        session.reused.store(true, Ordering::Relaxed);
+                        return Ok(text);
+                    }
                 }
             }
             if let Some(module) = session.staged.get() {
                 if module.matches(process, settings, root) {
-                    return Ok(Cow::Borrowed(&module.ir));
+                    if let Some(text) = module.ir.read() {
+                        return Ok(text);
+                    }
                 }
             }
         }
@@ -971,20 +977,29 @@ impl PreparedPackageProject<'_> {
             .native_module_with_settings(&checked, process, settings, root)
             .map_err(|error| vec![*error])?;
         if let Some(session) = &self.session {
+            let stage = |ir| VerifiedModule {
+                graph: session.graph,
+                process,
+                settings: *settings,
+                root: root.to_owned(),
+                ir,
+            };
             if ir.capacity() <= session.limit {
-                let module = VerifiedModule {
-                    graph: session.graph,
-                    process,
-                    settings: *settings,
-                    root: root.to_owned(),
-                    ir,
+                let stored = match session.staged.set(stage(ModuleText::Plain(ir))) {
+                    Ok(()) => &session.staged.get().expect("just staged").ir,
+                    Err(other) => {
+                        let ModuleText::Plain(text) = other.ir else {
+                            unreachable!()
+                        };
+                        return Ok(Cow::Owned(text));
+                    }
                 };
-                if let Err(other) = session.staged.set(module) {
-                    return Ok(Cow::Owned(other.ir));
-                }
-                return Ok(Cow::Borrowed(
-                    &session.staged.get().expect("just staged").ir,
-                ));
+                return Ok(stored.read().expect("plain module"));
+            }
+            // The current operation can still use the freshly emitted text.
+            // Retain only a bounded representation for subsequent operations.
+            if let Some(packed) = ModuleText::pack(&ir, session.limit) {
+                let _ = session.staged.set(stage(packed));
             }
         }
         Ok(Cow::Owned(ir))

@@ -16,6 +16,12 @@ impl Limits {
         scratch: 32 * 1024 * 1024,
         metadata: 32 * 1024 * 1024,
     };
+    // Only authenticated source programs can distribute events over files.
+    // An unassociated raw program is still clamped to DEFAULT in preflight.
+    pub const SOURCE: Self = Self {
+        events: 2 * MAX_ASSIGNMENTS,
+        ..Self::DEFAULT
+    };
     fn bounded(self) -> Self {
         let d = Self::DEFAULT;
         Self {
@@ -118,12 +124,12 @@ pub(super) struct ProgramCounts {
     usage: OwnershipUsage,
     // Source admission has already established file identities. An untrusted
     // raw program has no file authority and retains the original single budget.
-    modules: Option<[[u32; 2]; crate::frontend::project::MAX_MODULES]>,
+    modules: Option<[[u32; 3]; crate::frontend::project::MAX_MODULES]>,
 }
 impl ProgramCounts {
     pub(super) fn for_source() -> Self {
         Self {
-            modules: Some([[0; 2]; crate::frontend::project::MAX_MODULES]),
+            modules: Some([[0; 3]; crate::frontend::project::MAX_MODULES]),
             ..Self::default()
         }
     }
@@ -151,7 +157,7 @@ impl ProgramCounts {
         statements: usize,
     ) -> Result<(), OwnedFailure> {
         if let Some(modules) = &mut self.modules {
-            let [used_slots, used_statements] = modules
+            let [used_slots, used_statements, _] = modules
                 .get_mut(file)
                 .ok_or_else(|| OwnedFailure::resource("modules"))?;
             const _: () =
@@ -163,6 +169,28 @@ impl ProgramCounts {
                 "assignments",
             )? as u32;
         }
+        Ok(())
+    }
+
+    fn charge_events(
+        &mut self,
+        file: usize,
+        events: usize,
+        limit: usize,
+    ) -> Result<(), OwnedFailure> {
+        const NAME: &str = "expanded ownership events";
+        let total = cap(
+            add(self.usage.expanded_events, events)?,
+            self.statement_limit().min(limit),
+            NAME,
+        )?;
+        if let Some(modules) = &mut self.modules {
+            let [_, _, used] = modules
+                .get_mut(file)
+                .ok_or_else(|| OwnedFailure::resource("modules"))?;
+            *used = cap(add(*used as usize, events)?, MAX_ASSIGNMENTS, NAME)? as u32;
+        }
+        self.usage.expanded_events = total;
         Ok(())
     }
 
@@ -275,11 +303,22 @@ pub(super) fn account_enum_declarations(
             mul(enums.variants, size_of::<RawVariantDecl>())?,
         )?,
     )?;
+    // Check shared declarations against every file's ceiling, but charge
+    // them only once in the program total. Both inventories visit them first.
     program.usage.expanded_events = cap(
         add(program.usage.expanded_events, events)?,
         limits.events,
         "expanded ownership events",
     )?;
+    if let Some(modules) = &mut program.modules {
+        for [_, _, used] in modules {
+            *used = cap(
+                add(*used as usize, events)?,
+                MAX_ASSIGNMENTS,
+                "expanded ownership events",
+            )? as u32;
+        }
+    }
     program.usage.metadata_bytes = cap(
         add(program.usage.metadata_bytes, bytes)?,
         limits.metadata,
@@ -308,6 +347,7 @@ pub(super) fn account_module_function(
     program: &mut ProgramCounts,
     file: usize,
 ) -> Result<(), OwnedFailure> {
+    let event_limit = limits.events;
     let limits = limits.bounded();
     program.functions = cap(add(program.functions, 1)?, MAX_BLOCKS, "functions")?;
     let slots = add(add(c.locals, c.places)?, c.owners)?;
@@ -343,7 +383,6 @@ pub(super) fn account_module_function(
     if !ownership_active && c.diagnostic_origins == 0 {
         return Ok(());
     }
-    let u = &mut program.usage;
     let mut work = mul(if ownership_active { 4 } else { 2 }, c.diagnostic_origins)?;
     let mut metadata = mul(
         add(c.statements, c.blocks)?,
@@ -355,21 +394,19 @@ pub(super) fn account_module_function(
             add(c.composite_fields, c.projection_fields)?,
             c.destructured_fields as usize,
         )?;
-        u.owners = cap(add(u.owners, c.owners)?, limits.owners, "owners")?;
-        u.expanded_events = cap(
-            add(
-                u.expanded_events,
-                add(
-                    add(add(s, a)?, c.constructed_fields)?,
-                    add(
-                        add(c.constructed_elements, composition)?,
-                        add(c.matches, c.match_arms)?,
-                    )?,
-                )?,
-            )?,
-            limits.events,
-            "expanded ownership events",
+        program.usage.owners = cap(
+            add(program.usage.owners, c.owners)?,
+            limits.owners,
+            "owners",
         )?;
+        let events = add(
+            add(add(s, a)?, c.constructed_fields)?,
+            add(
+                add(c.constructed_elements, composition)?,
+                add(c.matches, c.match_arms)?,
+            )?,
+        )?;
+        program.charge_events(file, events, event_limit)?;
         let mut n = 1;
         for count in [
             mul(2, c.blocks)?,
@@ -433,9 +470,13 @@ pub(super) fn account_module_function(
             metadata = add(metadata, mul(count, size)?)?;
         }
     }
-    u.work = cap(add(u.work, work)?, limits.work, "ownership work")?;
-    u.metadata_bytes = cap(
-        add(u.metadata_bytes, metadata)?,
+    program.usage.work = cap(
+        add(program.usage.work, work)?,
+        limits.work,
+        "ownership work",
+    )?;
+    program.usage.metadata_bytes = cap(
+        add(program.usage.metadata_bytes, metadata)?,
         limits.metadata,
         "ownership metadata",
     )?;
@@ -464,8 +505,8 @@ pub(super) fn account_module_function(
             .max(reconstruction)
             .max(c.max_constructor_fields.min(1024))
             .max(match_scratch);
-        u.scratch_bytes = cap(
-            u.scratch_bytes.max(scratch),
+        program.usage.scratch_bytes = cap(
+            program.usage.scratch_bytes.max(scratch),
             limits.scratch,
             "ownership scratch",
         )?;
@@ -791,6 +832,55 @@ mod module_tests {
         assert_eq!(
             account_module_function(active, limits, &mut shared, last),
             Err(OwnedFailure::resource("expanded ownership events"))
+        );
+    }
+
+    #[test]
+    fn ownership_events_follow_declarations_and_recheck_both_source_limits() {
+        let last = crate::frontend::project::MAX_MODULES - 1;
+        let active = |fields| FunctionCounts {
+            ownership_active: true,
+            statements: 1,
+            constructed_fields: fields,
+            ..FunctionCounts::default()
+        };
+        let excess = Err(OwnedFailure::resource("expanded ownership events"));
+        let count = |program: &mut ProgramCounts, file, events| {
+            account_module_function(active(events - 1), Limits::SOURCE, program, file)
+        };
+        let mut source = ProgramCounts::for_source();
+        count(&mut source, last, MAX_ASSIGNMENTS - 1).unwrap();
+        count(&mut source, 0, MAX_ASSIGNMENTS).unwrap();
+        assert_eq!(count(&mut source, 0, 1), excess);
+        count(&mut source, last, 1).unwrap();
+        assert_eq!(source.usage().expanded_events, 2 * MAX_ASSIGNMENTS);
+        assert_eq!(count(&mut source, 1, 1), excess);
+
+        let mut shared = ProgramCounts::for_source();
+        account_enum_declarations(
+            EnumUsage {
+                enums: 1,
+                variants: 2,
+                ..EnumUsage::default()
+            },
+            Limits::SOURCE,
+            &mut shared,
+        )
+        .unwrap();
+        for file in [0, last] {
+            count(&mut shared, file, MAX_ASSIGNMENTS - 3).unwrap();
+            assert_eq!(count(&mut shared, file, 1), excess);
+        }
+        assert_eq!(shared.usage().expanded_events, 2 * MAX_ASSIGNMENTS - 3);
+        count(&mut shared, 1, 3).unwrap();
+        assert_eq!(count(&mut shared, 2, 1), excess);
+
+        let mut raw = ProgramCounts::default();
+        count(&mut raw, 0, MAX_ASSIGNMENTS).unwrap();
+        assert_eq!(count(&mut raw, last, 1), excess);
+        assert_eq!(
+            source.charge_events(0, usize::MAX, usize::MAX),
+            Err(OwnedFailure::resource("count overflow"))
         );
     }
 }

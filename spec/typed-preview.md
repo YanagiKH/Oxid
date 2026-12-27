@@ -2494,7 +2494,7 @@ Owned source additionally applies the following inclusive preflight limits:
 | Checked declaration-table payload / sum of padded declaration layouts | 8 MiB / 1 MiB |
 | Scalar value/place plus owner slots | 100,000 per module, 200,000 per program |
 | Statements plus merges | 100,000 per module, 200,000 per program |
-| Expanded ownership events | 100,000 per program |
+| Expanded ownership events | 100,000 per module, 200,000 per program |
 | Aggregate blocks | 300,000 |
 | Counted ownership-analysis work | 100,000,000 |
 | Ownership metadata / peak ownership-flow scratch | 32 MiB / 32 MiB |
@@ -2503,7 +2503,10 @@ Owned source additionally applies the following inclusive preflight limits:
 Raw verification independently recounts actual nested vectors, rather than
 trusting source counts. Expanded events include statements/merges, call argument
 descriptors and preparation sites, constructed field operands, every array
-constructor operand and complete enum match descriptors/arms. Work is a
+constructor operand and complete enum match descriptors/arms. Shared enum
+declarations and variants count toward each module's limit and once toward
+the program total. Only source programs can use separate module budgets.
+Raw inputs share a single 100,000-event limit regardless of file IDs. Work is a
 checked inventory-based bound, not CPU instructions or a timeout. Declaration,
 raw-output, verifier, plan and consumer ledgers are separate admissions.
 
