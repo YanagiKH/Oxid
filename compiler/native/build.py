@@ -177,6 +177,8 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             command.extend(macos_link_flags(clang, staging, timeout, linker_environment))
         else:
             command.append("-fuse-ld=lld")
+        if runtime == DEFAULT_RUNTIME and b"call i32 @__oxid_scalar_print_float(" in module:
+            command.append("-DOXID_SCALAR_FLOAT_OUTPUT")
         if runtime == DEFAULT_RUNTIME and b"\ndeclare i64 @__oxid_monotonic_millis()\n" in module:
             command.append("-DOXID_SCALAR_TIME")
         if runtime == DEFAULT_RUNTIME and b"\ndeclare i64 @__oxid_random_u32()\n" in module:
@@ -195,7 +197,10 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
                 command.append("-DOXID_RECORD_VECTOR_SCHEMAS")
             if b"\ndeclare i64 @__oxid_scalar_environment_bytes(ptr, i32, ptr, i32)\n" in module:
                 command.append("-DOXID_SCALAR_ENVIRONMENT")
-        command.extend([str(module_path), str(runtime), "-o", str(binary)])
+        command.extend([str(module_path), str(runtime)])
+        if b" = frem " in module or b" = call float @llvm.sqrt." in module or b" = call double @llvm.sqrt." in module:
+            command.append("-lm")
+        command.extend(["-o", str(binary)])
         linked = invoke(command, timeout, staging, environment=linker_environment)
         if evidence is not None:
             (evidence / "program.ll").write_bytes(module)

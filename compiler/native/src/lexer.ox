@@ -80,6 +80,10 @@ fn pattern_keyword(source: &[u8], start: i32, end: i32) -> i32 {
     if word(&*source, start, end, &signed_byte) { return 73; }
     if word(&*source, start, end, &signed_short) { return 75; }
     if word(&*source, start, end, &unsigned_short) { return 77; }
+    let single = b"f32";
+    let double = b"f64";
+    if word(&*source, start, end, &single) { return 79; }
+    if word(&*source, start, end, &double) { return 81; }
     let enum_word = b"enum";
     let match_word = b"match";
     if word(&*source, start, end, &enum_word) { return 62; }
@@ -168,6 +172,43 @@ fn small_suffix(c: &mut Compiler, start: i32, at: i32, size: i32, value: i64) ->
     return end;
 }
 
+// Return the integer boundary unchanged when the spelling has no float marker.
+fn float_literal(c: &mut Compiler, start: i32, integer_end: i32, size: i32) -> i32 {
+    let mut i = integer_end;
+    let mut tag = 0;
+    if i < size && code(&*c.source, i) == 46 {
+        if i + 1 < size && code(&*c.source, i + 1) == 46 { return i; }
+        tag = 82;
+        i = i + 1;
+        while i < size && digit(code(&*c.source, i)) { i = i + 1; }
+    }
+    if i < size && (code(&*c.source, i) == 69 || code(&*c.source, i) == 101) {
+        tag = 82;
+        i = i + 1;
+        if i < size && (code(&*c.source, i) == 43 || code(&*c.source, i) == 45) { i = i + 1; }
+        let first = i;
+        while i < size && digit(code(&*c.source, i)) { i = i + 1; }
+        if first == i { c.error = 65; c.error_start = start; return i; }
+    }
+    let end = i;
+    if i + 3 <= size {
+        let single = b"f32";
+        let double = b"f64";
+        if word(&*c.source, i, i + 3, &single) { tag = 80; i = i + 3; }
+        else if word(&*c.source, i, i + 3, &double) { tag = 82; i = i + 3; }
+    }
+    if tag == 0 { return integer_end; }
+    if !suffix_end(&mut *c, start, i, size) { return i; }
+    let value = crate::decimal::bits(&*c.source, start, end, tag == 80);
+    if value < 0i64 {
+        c.error = 65; c.error_start = start;
+        if value == -2i64 { c.error = 68; }
+        return i;
+    }
+    push(&mut *c, tag, start, i, value);
+    return i;
+}
+
 fn integer(c: &mut Compiler, start: i32, size: i32) -> i32 {
     let byte_suffix = b"u8";
     let long_suffix = b"i64";
@@ -175,6 +216,8 @@ fn integer(c: &mut Compiler, start: i32, size: i32) -> i32 {
     let unsigned_long = b"u64";
     let mut limit = start;
     while limit < size && digit(code(&*c.source, limit)) { limit = limit + 1; }
+    let parsed = float_literal(&mut *c, start, limit, size);
+    if parsed != limit || c.error != 0 { return parsed; }
     if limit + 3 <= size && word(&*c.source, limit, limit + 3, &unsigned_long) {
         let end = limit + 3;
         if !suffix_end(&mut *c, start, end, size) { return end; }

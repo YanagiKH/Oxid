@@ -102,12 +102,12 @@ LLVM/Clang and the scalar C I/O adapter are explicit dependencies;
 they do not parse or check Oxid source. Existing output paths are refused.
 
 Use ASCII identifiers and the scalar types `i8`, `i16`, `i32`, `i64`, `u8`,
-`u16`, `u32`, `u64`, `bool`, `char` and `()`. You can write named functions
+`u16`, `u32`, `u64`, `f32`, `f64`, `bool`, `char` and `()`. You can write named functions
 with typed parameters/results, initialized let bindings, optional type
 annotations, mut/assignment, lexical blocks, calls, if/else, while, for, break,
 continue, explicit returns and short-circuit boolean operators. Active names
 cannot shadow bindings or functions. Integer arithmetic checks for overflow.
-Division and remainder reject zero divisors and signed MIN/-1. Use
+Integer division and remainder reject zero divisors and signed MIN/-1. Use
 decimal literals such as `-128i8`, `-32768i16`, `65535u16` and `9007199254740993i64`.
 Convert a local with a checked method such as `.to_i8_checked()`, `.to_i16_checked()`
 or `.to_u16_checked()`. For example, `let port = 443; return port.to_u16_checked();`
@@ -116,6 +116,24 @@ Use `&`, `^` and `|` on two integers of the same type, and `~` to flip all bits.
 Use `<<` or `>>` with an integer shift count from zero up to the value's bit
 width, excluding the width itself. Right shifts preserve the sign of signed
 values. Left shifts discard bits that move beyond the width.
+
+Write `1.5` or `1e-3` for an `f64` and `1.5f32` for an `f32`. Use the same
+type on both sides of an operation. Convert a number with `.to_f32()` or
+`.to_f64()`. To find the distance from the origin, sum the squared
+coordinates and take the square root.
+
+```oxid
+fn main() -> f64 {
+    let x = 3.0;
+    let y = 4.0;
+    return (x * x + y * y).sqrt();
+}
+```
+
+This prints `5`. Floating-point division by zero gives `inf`, `-inf` or `NaN`.
+Use `.to_bits()` and `f32::from_bits(bits)` or `f64::from_bits(bits)` to
+read or restore an exact bit pattern, including the sign of zero.
+
 A result-mode `main` has no arguments and prints its scalar result, then exits 0.
 Use `build.py --entry-mode=process` with `fn main() -> i32` to return an exit
 status without printing it. Valid exit statuses range from 0 to 255.
@@ -170,7 +188,7 @@ Use `allocation_id(&buffer)` to compare buffer allocations within a running
 program. It returns zero before storage is allocated. In-place changes and
 moves keep the ID. Growing the capacity gives the buffer a fresh ID.
 Create a vector with `alloc::vec::new::<i32>()`. Vectors accept
-all supported integers, `bool` and `char` elements.
+integers, floating-point numbers, `bool` and `char` elements.
 Use `try_push` to add an element, `values[index]` to read or replace one,
 and `&values[start..end]` to borrow a slice. Use `values.len()` to get the
 current length. The same operations work on a vector stored in a struct.
@@ -200,7 +218,7 @@ A conversion stops the program if the value is outside the target range.
 
 Use `[i32; 3]` for a fixed array type and `[10, 20, 30]` for a value.
 For an empty array, specify its type as in `let empty: [i32; 0] = [];`.
-An array holds up to 1024 values of one integer type, `bool` or `char`.
+An array holds up to 1024 values of one integer or floating-point type, `bool` or `char`.
 Passing or assigning a whole array moves it. Use a new value to reinitialize
 a mutable binding after a move. A loop can move arrays and owned structs
 declared inside its body.
@@ -257,7 +275,7 @@ Declare `#[derive(Copy)] struct Point { x: i32, y: i32 }` to group scalar
 fields. Construct it with `Point { y: 2, x: 40 }` and read a field with
 `point.x`. Use a `mut` binding to replace a field. Copies and function
 arguments hold independent values. These structs are private to their
-module by default and have up to 64 integer, `bool` or `char` fields.
+module by default and have up to 64 integer, floating-point, `bool` or `char` fields.
 Declare `pub struct` to use a record in another module.
 Refer to it by its `crate::module::Type` path or import it with `use`.
 Declare fields with `pub` to allow other modules to read, write or initialize them.

@@ -99,6 +99,8 @@ fn scalar_type(k: i32) -> i32 {
     if k == 73 { return 9; }
     if k == 75 { return 10; }
     if k == 77 { return 11; }
+    if k == 79 { return 12; }
+    if k == 81 { return 13; }
     return 0;
 }
 
@@ -666,9 +668,19 @@ fn register_file_types(c: &mut Compiler) -> () {
 
 fn register_vector_types(c: &mut Compiler) -> () {
     let nominal_count = len(&*c.records);
-    for element in 0..12 {
+    // Avoid charging integer-only projects two extra record descriptors.
+    let mut single = false;
+    let mut double = false;
+    for t in 0..len(&*c.tokens) {
+        let row_token = c.tokens[t];
+        if row_token.kind == 79 { single = true; }
+        if row_token.kind == 81 { double = true; }
+    }
+    for element in 0..14 {
         let mut index = -1;
-        if is_value_scalar(element) { index = register_resource(&mut *c, vector_type_binding(), element); }
+        if is_value_scalar(element) && (element < 12 || (element == 12 && single) || (element == 13 && double)) {
+            index = register_resource(&mut *c, vector_type_binding(), element);
+        }
         if c.error != 0 { return; }
         if !grown(try_push(&mut *c.vector_types, index)) { c.error = 68; return; }
     }

@@ -1,6 +1,7 @@
 mod model;
 mod delivery;
 mod lexer;
+mod decimal;
 mod headers;
 mod emit;
 mod vector_schema;
