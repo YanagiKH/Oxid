@@ -133,16 +133,42 @@ fn mismatch(expected: Ty, actual: Ty, span: super::source::Span) -> Box<Diagnost
 }
 /// Function-local facts from a successful build session. No borrowed source,
 /// symbol table or verification authority survives into the next request.
-#[derive(Debug, Default)]
-pub(super) struct FunctionCache {
+#[derive(Debug)]
+pub(super) struct FunctionCache<T> {
     previous: Option<(usize, Box<TypedProgram>)>,
-    owned: Option<Box<super::oir::OwnedCache>>,
+    owned: Option<Box<T>>,
     limit: usize,
     reused: usize,
 }
 
-impl FunctionCache {
-    pub(super) fn begin(&mut self, limit: usize) {
+// The scalar checker can be built independently of the owned backend.
+pub(super) trait Retained {
+    fn bytes(&self) -> usize;
+}
+
+#[cfg(test)]
+impl Retained for () {
+    fn bytes(&self) -> usize {
+        0
+    }
+}
+
+impl<T> Default for FunctionCache<T> {
+    fn default() -> Self {
+        Self {
+            previous: None,
+            owned: None,
+            limit: 0,
+            reused: 0,
+        }
+    }
+}
+
+impl<T> FunctionCache<T> {
+    pub(super) fn begin(&mut self, limit: usize)
+    where
+        T: Retained,
+    {
         self.reused = 0;
         self.limit = limit;
         if self
@@ -161,16 +187,12 @@ impl FunctionCache {
         }
     }
 
-    pub(super) fn take_owned(&mut self) -> (usize, Option<Box<super::oir::OwnedCache>>) {
+    pub(super) fn take_owned(&mut self) -> (usize, Option<Box<T>>) {
         self.previous = None;
         (self.limit, self.owned.take())
     }
 
-    pub(super) fn retain_owned(
-        &mut self,
-        retained: Option<Box<super::oir::OwnedCache>>,
-        reused: usize,
-    ) {
+    pub(super) fn retain_owned(&mut self, retained: Option<Box<T>>, reused: usize) {
         self.owned = retained;
         self.reused = reused;
     }
@@ -330,12 +352,12 @@ fn reusable(function: &Function, new: &Program, old: &Program) -> bool {
 }
 
 pub fn check(program: Program) -> Result<TypedProgram, Vec<Diagnostic>> {
-    check_with_cache(program, None)
+    check_with_cache::<()>(program, None)
 }
 
-pub(super) fn check_with_cache(
+pub(super) fn check_with_cache<T>(
     program: Program,
-    mut cache: Option<&mut FunctionCache>,
+    mut cache: Option<&mut FunctionCache<T>>,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
     let mut previous = cache
         .as_deref_mut()
@@ -873,7 +895,7 @@ mod tests {
 
     #[test]
     fn cached_type_facts_recheck_direct_calls_and_reject_changed_signatures() {
-        let mut cache = FunctionCache::default();
+        let mut cache = FunctionCache::<()>::default();
         let base = "fn a()->i32{return b();}fn b()->i32{return c();}fn c()->i32{return 1;}";
         let first = check(resolved(base)).unwrap();
         cache.begin(first.retained_bytes());
@@ -901,7 +923,7 @@ mod tests {
         let text = "fn f(x:i32)->i32{let y=x;return y;}fn main()->i32{return f(42);}";
         let first = check(resolved(text)).unwrap();
         let bytes = first.retained_bytes();
-        let mut cache = FunctionCache::default();
+        let mut cache = FunctionCache::<()>::default();
         cache.begin(bytes - 1);
         cache.retain(first);
         assert!(cache.previous.is_none());
@@ -929,7 +951,7 @@ mod tests {
     #[test]
     fn function_types_survive_location_changes_but_lowering_uses_new_spans() {
         let base = "fn f(x:i32)->i32{let mut y=x;if x>0{y=x+1;}return y;}";
-        let mut cache = FunctionCache::default();
+        let mut cache = FunctionCache::<()>::default();
         cache.begin(1024 * 1024);
         let prior = check(resolved(base)).unwrap();
         let end = prior.program.functions[0].end;
@@ -948,7 +970,7 @@ mod tests {
 
     #[test]
     fn cached_locals_and_loop_control_do_not_survive_body_changes() {
-        let mut cache = FunctionCache::default();
+        let mut cache = FunctionCache::<()>::default();
         cache.begin(1024 * 1024);
         let base = "fn f()->i32{let mut x=0;while x<2{x=x+1;}return x;}";
         for invalid in [

@@ -99,7 +99,7 @@ pub(in crate::frontend::oir) fn check_enum_source(
 
 pub(in crate::frontend::oir) fn check_enum_session(
     owner: SourceOwner<'_>,
-    cache: Option<&mut crate::frontend::typeck::FunctionCache>,
+    cache: Option<&mut crate::frontend::oir::FunctionCache>,
 ) -> Result<(SourceProgram, Option<hir::DefId>), Vec<Diagnostic>> {
     let work = WorkMeter::default();
     let mut allocator = Allocator::default();
