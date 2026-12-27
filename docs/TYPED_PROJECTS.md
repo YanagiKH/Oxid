@@ -1574,8 +1574,10 @@ fn main() -> i32 {
 Give the function one reference parameter and return that parameter or a
 path through its fields in a single `return` statement. Use `&` for a shared
 view or `&mut` for exclusive access throughout the signature and return.
-Bind the result with `let`. To select a field of an inner record, first bind
-a reference to that record and pass it with `&*inner` or `&mut *inner`.
+Bind the result with `let`. If a record named `row` contains a `Pair`,
+you can pass that field directly with `let point = first(&mut row.pair);`.
+This borrows `row.pair.left` and leaves `row.pair.right` available.
+If `row` is already a mutable reference, write `first(&mut *row.pair)` instead.
 
 See [reference results](../spec/typed-preview.md#reference-results) for
 the supported types and lifetime rules.

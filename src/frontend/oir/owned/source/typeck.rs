@@ -353,11 +353,14 @@ impl TypedOwnedProgram<'_> {
                             continue;
                         }
                         StmtKind::FieldAssign { field_span, .. } => (*field_span, false),
+                        // At a call, this span contains only the argument.
+                        // Zip its identifiers with the visible prefix of the
+                        // path. The return statement owns the suffix tokens.
                         StmtKind::BorrowLet {
-                            selector: None,
+                            selector,
                             borrow_span,
                             ..
-                        } => (*borrow_span, true),
+                        } => (selector.map_or(*borrow_span, |(_, arg)| arg), true),
                         StmtKind::Return(None) => {
                             let Some(selected) =
                                 selection(self.program.index(), self.work(), hir.id)?
@@ -2520,7 +2523,23 @@ fn projection(
     base_span: Span,
     field_span: Span,
     bindings: &[Option<ParameterTy>],
+    paid: Option<&mut BodyPaid<'_>>,
+) -> Result<Projection, Box<Diagnostic>> {
+    projection_with_result(
+        program, function, binding, base_span, field_span, bindings, paid, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn projection_with_result(
+    program: &ResolvedOwnedProgram<'_>,
+    function: &Function,
+    binding: BindingId,
+    base_span: Span,
+    field_span: Span,
+    bindings: &[Option<ParameterTy>],
     mut paid: Option<&mut BodyPaid<'_>>,
+    result: Option<(DefId, BorrowKind)>,
 ) -> Result<Projection, Box<Diagnostic>> {
     let (record, base) = match bindings[binding.0].expect("resolved field base initialized") {
         ParameterTy::Value(ValueTy::Owned(AggregateTy::Record(record))) => {
@@ -2543,7 +2562,35 @@ fn projection(
         .tokens
         .partition_point(projection_start(field_span.start));
     let tokens = projection_window(&ast.tokens[start..], field_span.end);
-    let length = projection_identifiers(tokens.clone()).count();
+    let mut length = projection_identifiers(tokens.clone()).count();
+    // Charge a single path. Its first fields belong to the argument and its
+    // remaining fields (if any) are visible to the declaring module.
+    let mut tail = None;
+    if let Some((target, _)) = result {
+        let selected = selection(program.index(), program.work(), target)?
+            .ok_or_else(|| error("E0500", "missing reference result", field_span))?;
+        if let Some((_, span)) =
+            local_fields(program, &program.functions()[target.0], selected.path)?
+        {
+            let module = program.requester(target)?;
+            let syntax = program.index().sources().ast(module)?;
+            let start = syntax.tokens.partition_point(projection_start(span.start));
+            let extra =
+                projection_identifiers(projection_window(&syntax.tokens[start..], span.end))
+                    .count();
+            length = length
+                .checked_add(extra)
+                .ok_or_else(|| error("E0400", "record projection length overflow", span))?;
+            tail = Some((module, span));
+        }
+        if length > 64 {
+            return Err(error(
+                "E0400",
+                "record access path depth limit exceeded",
+                field_span,
+            ));
+        }
+    }
     let mut path = match paid.as_deref_mut() {
         Some(paid) => storage::projection_fields_metered(
             paid.projection_bytes,
@@ -2564,7 +2611,57 @@ fn projection(
         // The successful reserve has len0; sample before semantic field walking.
         paid.observed.path(&path, field_span)?;
     }
-    let mut current = ValueTy::Owned(AggregateTy::Record(record));
+    let paid_length = paid.is_some().then_some(length);
+    let current = append_fields(
+        program,
+        requester,
+        tokens,
+        ValueTy::Owned(AggregateTy::Record(record)),
+        &mut path,
+        paid_length,
+    )?;
+    if let Some((target, kind)) = result {
+        let ValueTy::Owned(value) = current else {
+            return Err(error(
+                "E0300",
+                "borrowed argument must be an aggregate field",
+                field_span,
+            ));
+        };
+        let actual = ParameterTy::Reference {
+            kind,
+            referent: BorrowedTy::Exact(value),
+        };
+        if !value.supports_local_field_borrow()
+            || program.signatures()[target.0].params.as_slice() != [actual]
+        {
+            return Err(error(
+                "E0300",
+                "borrowed field must match the reference parameter exactly",
+                field_span,
+            ));
+        }
+        if let Some((module, span)) = tail {
+            let syntax = program.index().sources().ast(module)?;
+            let start = syntax.tokens.partition_point(projection_start(span.start));
+            let suffix = projection_window(&syntax.tokens[start..], span.end);
+            append_fields(program, module, suffix, current, &mut path, paid_length)?;
+        }
+    }
+    let field = *path
+        .last()
+        .ok_or_else(|| error("E0500", "empty resolved field path", field_span))?;
+    Ok(Projection { base, field, path })
+}
+
+fn append_fields<'a>(
+    program: &ResolvedOwnedProgram<'_>,
+    requester: crate::frontend::project::ModuleId,
+    tokens: impl Iterator<Item = &'a Token>,
+    mut current: ValueTy,
+    path: &mut Vec<FieldId>,
+    paid_length: Option<usize>,
+) -> Result<ValueTy, Box<Diagnostic>> {
     for token in tokens {
         if token.kind != crate::frontend::lexer::Kind::Ident {
             continue;
@@ -2605,15 +2702,12 @@ fn projection(
                 .private_field_diagnostic(field, token.span, "type")?);
         }
         current = field.ty;
-        if paid.is_some() {
-            storage::room(&path, length, token.span)?;
+        if let Some(length) = paid_length {
+            storage::room(path, length, token.span)?;
         }
         path.push(field.id);
     }
-    let field = *path
-        .last()
-        .ok_or_else(|| error("E0500", "empty resolved field path", field_span))?;
-    Ok(Projection { base, field, path })
+    Ok(current)
 }
 
 /// Look up fields with the declaring module's visibility. The caller
@@ -2683,6 +2777,17 @@ fn local_borrow_projection(
     bindings: &[Option<ParameterTy>],
     paid: Option<&mut BodyPaid<'_>>,
 ) -> Result<Option<Projection>, Box<Diagnostic>> {
+    let Some((root, field_span)) = local_fields(program, function, borrow_span)? else {
+        return Ok(None);
+    };
+    projection(program, function, binding, root, field_span, bindings, paid).map(Some)
+}
+
+fn local_fields(
+    program: &ResolvedOwnedProgram<'_>,
+    function: &Function,
+    borrow_span: Span,
+) -> Result<Option<(Span, Span)>, Box<Diagnostic>> {
     if !program.text(borrow_span).contains('.') {
         return Ok(None);
     }
@@ -2704,7 +2809,7 @@ fn local_borrow_projection(
     };
     let mut field_span = first.span;
     field_span.end = borrow_span.end;
-    projection(program, function, binding, root, field_span, bindings, paid).map(Some)
+    Ok(Some((root, field_span)))
 }
 #[allow(clippy::too_many_arguments)] // Existing projection inputs plus the construction-local context.
 fn projected_array_access(
@@ -4438,36 +4543,52 @@ fn check_body(
                 let root = match place {
                     BorrowPlace::Owner(id) | BorrowPlace::Forwarded(id) => id,
                 };
-                let projection = if let Some(target) = selector {
-                    if program.signatures()[target.0].params.as_slice() != [actual] {
-                        return Err(error(
-                            "E0300",
-                            "borrowed argument must match the reference parameter exactly",
-                            borrow_span,
-                        ));
+                let projection = if let Some((target, argument)) = selector {
+                    if let Some((base, fields)) = local_fields(program, function, argument)? {
+                        Some(projection_with_result(
+                            program,
+                            function,
+                            root,
+                            base,
+                            fields,
+                            &bindings,
+                            paid.as_deref_mut(),
+                            Some((target, kind)),
+                        )?)
+                    } else {
+                        if program.signatures()[target.0].params.as_slice() != [actual] {
+                            return Err(error(
+                                "E0300",
+                                "borrowed argument must match the reference parameter exactly",
+                                borrow_span,
+                            ));
+                        }
+                        let selected = selection(program.index(), program.work(), target)?
+                            .ok_or_else(|| {
+                                error("E0500", "missing reference result", borrow_span)
+                            })?;
+                        let mut projection =
+                            checked_selection(program, target, &selected, paid.as_deref_mut())?;
+                        if let Some(path) = projection.as_mut() {
+                            path.base = match place {
+                                BorrowPlace::Owner(binding) => AccessBase::Owner(binding),
+                                BorrowPlace::Forwarded(binding) => {
+                                    let Some(ParameterTy::Reference { kind, .. }) =
+                                        bindings[binding.0]
+                                    else {
+                                        return Err(error(
+                                            "E0312",
+                                            "reborrow requires a reference",
+                                            borrow_span,
+                                        ));
+                                    };
+                                    AccessBase::Reference { binding, kind }
+                                }
+                            };
+                        }
+                        actual = selected.result;
+                        projection
                     }
-                    let selected = selection(program.index(), program.work(), target)?
-                        .ok_or_else(|| error("E0500", "missing reference result", borrow_span))?;
-                    let mut projection =
-                        checked_selection(program, target, &selected, paid.as_deref_mut())?;
-                    if let Some(path) = projection.as_mut() {
-                        path.base = match place {
-                            BorrowPlace::Owner(binding) => AccessBase::Owner(binding),
-                            BorrowPlace::Forwarded(binding) => {
-                                let Some(ParameterTy::Reference { kind, .. }) = bindings[binding.0]
-                                else {
-                                    return Err(error(
-                                        "E0312",
-                                        "reborrow requires a reference",
-                                        borrow_span,
-                                    ));
-                                };
-                                AccessBase::Reference { binding, kind }
-                            }
-                        };
-                    }
-                    actual = selected.result;
-                    projection
                 } else {
                     local_borrow_projection(
                         program,

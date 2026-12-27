@@ -669,7 +669,7 @@ fn check_returned_borrow(
     declaration: &RawOwnedFunction,
     loan_id: usize,
     expr: &syntax::Expr,
-    target: hir::DefId,
+    (target, argument): (hir::DefId, Span),
     place: super::hir::BorrowPlace,
     expected_path: &[FieldId],
 ) -> Result<(), Box<Diagnostic>> {
@@ -725,11 +725,91 @@ fn check_returned_borrow(
     let origin = view.hir().bindings.get(root.0).ok_or_else(bad)?.span;
     if target != expected
         || *mutable != (loan.kind == BorrowKind::Exclusive)
-        || index.sources().text(name)? != index.sources().text(origin)?
-        || selected != expected_path
+        || name != argument
         || !matches!(selection.result, ParameterTy::Reference {kind: k,referent:r} if k==loan.kind && loan.referent().accepts(r))
     {
         return Err(bad());
+    }
+    // The caller names a prefix, the callee lends a suffix. Check them
+    // independently, even if several fields have exactly the same type.
+    let prefix = expected_path.strip_suffix(selected).ok_or_else(bad)?;
+    if prefix.is_empty() {
+        if index.sources().text(name)? != index.sources().text(origin)? {
+            return Err(bad());
+        }
+    } else {
+        typed
+            .work()
+            .debit(u64::from(usize::BITS), name, "borrowed argument lookup")?;
+        let syntax = index.sources().ast(module)?;
+        let start = syntax
+            .tokens
+            .partition_point(|token| token.span.end <= name.start);
+        let mut fields = prefix.iter();
+        let mut receiver = match view.binding_ty(root) {
+            ParameterTy::Value(ValueTy::Owned(ty))
+            | ParameterTy::Reference {
+                referent: BorrowedTy::Exact(ty),
+                ..
+            } => ty,
+            _ => return Err(bad()),
+        };
+        let mut found_root = false;
+        for token in &syntax.tokens[start..] {
+            if token.span.start >= name.end {
+                break;
+            }
+            typed
+                .work()
+                .debit(1, token.span, "borrowed argument field")?;
+            if token.kind != crate::frontend::lexer::Kind::Ident {
+                continue;
+            }
+            let text = index.sources().text(token.span)?;
+            if !found_root {
+                if text != index.sources().text(origin)? {
+                    return Err(bad());
+                }
+                found_root = true;
+                continue;
+            }
+            let field = *fields.next().ok_or_else(bad)?;
+            if receiver != AggregateTy::Record(field.record) {
+                return Err(bad());
+            }
+            let member = typed
+                .records()
+                .get(field.record.0)
+                .and_then(|record| record.fields.get(field.index))
+                .ok_or_else(bad)?;
+            if member.id != field
+                || index.sources().text(member.name_span)? != text
+                || matches!(
+                    index.query(typed.work()).field_access(
+                        module,
+                        index.template_field_for_instance(field)?,
+                        token.span
+                    )?,
+                    crate::frontend::declaration_index::Access::Denied(_)
+                )
+            {
+                return Err(bad());
+            }
+            let ValueTy::Owned(ty) = member.ty else {
+                return Err(bad());
+            };
+            receiver = ty;
+        }
+        if !found_root
+            || fields.next().is_some()
+            || callee.signature().params.as_slice()
+                != [ParameterTy::Reference {
+                    kind: loan.kind,
+                    referent: BorrowedTy::Exact(receiver),
+                }]
+        {
+            return Err(bad());
+        }
     }
     let mut acquisitions = 0;
     for block in &declaration.blocks {

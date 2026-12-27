@@ -1315,6 +1315,72 @@
       "value": "42"
     },
     {
+      "name": "return-borrow-argument-shared",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}fn main()->i32{let mut t=T{r:R{a:P{x:20},b:P{x:22}},p:P{x:3}};let p=get(&t.r);let b=t.r.b;return p.x+b.x;}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-argument-exclusive",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}fn main()->i32{let mut t=T{r:R{a:P{x:20},b:P{x:22}},p:P{x:3}};let p=edit(&mut t.r);p.x=p.x+t.r.b.x;return p.x;}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-argument-forwarded",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}fn inc(t:&mut T)->(){let a=edit(&mut *t.r);a.x=a.x+t.r.b.x;return;}fn main()->i32{let mut t=T{r:R{a:P{x:20},b:P{x:22}},p:P{x:3}};inc(&mut t);return t.r.a.x;}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-argument-identity",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}fn same(p:&P)->&P{return &*p;}fn main()->i32{let mut t=T{r:R{a:P{x:20},b:P{x:22}},p:P{x:3}};let first=same(&t.r.a);let second=same(&t.r.b);return first.x+second.x;}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-argument-overlap",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}fn main()->i32{let mut t=T{r:R{a:P{x:20},b:P{x:22}},p:P{x:3}};let p=get(&t.r);t.r.a.x=1;return p.x;}\n",
+      "reject": "E0311",
+      "at": "t.r.a.x"
+    },
+    {
+      "name": "return-borrow-argument-moved",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}fn main()->i32{let mut t=T{r:R{a:P{x:20},b:P{x:22}},p:P{x:3}};let moved=t.r;let p=get(&t.r);return p.x;}\n",
+      "reject": "E0310",
+      "at": "get(&t.r)"
+    },
+    {
+      "name": "return-borrow-argument-mismatch",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}fn main()->i32{let mut t=T{r:R{a:P{x:20},b:P{x:22}},p:P{x:3}};let p=get(&t.p);return p.x;}\n",
+      "reject": "E0300",
+      "at": "p);return p.x"
+    },
+    {
+      "name": "return-borrow-argument-hidden",
+      "section": "Reference results",
+      "source": "mod helper;fn main()->i32{let row=crate::helper::make();let p=crate::helper::select(&row.hidden);return p.x;}\n",
+      "helper": "pub struct P{pub x:i32}pub struct H{item:P}pub struct R{hidden:H}pub fn make()->R{return R{hidden:H{item:P{x:42}}};}pub fn select(h:&H)->&P{return &h.item;}\n",
+      "reject": "E0206",
+      "at": "hidden"
+    },
+    {
+      "name": "return-borrow-argument-public",
+      "section": "Reference results",
+      "source": "mod helper;fn main()->i32{let row=crate::helper::make();let p=crate::helper::select(&row.visible);return p.x;}\n",
+      "helper": "pub struct P{pub x:i32}pub struct H{item:P}pub struct R{pub visible:H}pub fn make()->R{return R{visible:H{item:P{x:42}}};}pub fn select(h:&H)->&P{return &h.item;}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-argument-generic",
+      "section": "Reference results",
+      "source": "struct P { n:i32 }\nstruct Boxed<T>{ item:T }\nstruct Frame{ box1:Boxed<P>, box2:Boxed<P> }\nfn get<T>(v:&Boxed<T>) -> &T { return &v.item; }\nfn change<T>(v:&mut Boxed<T>) -> &mut T { return &mut v.item; }\nfn main()->i32{\n    let mut frame=Frame{box1:Boxed {item:P{n:20}},box2:Boxed {item:P{n:22}}};\n    let left=change(&mut frame.box1);\n    let right=get::<P>(&frame.box2);\n    left.n=left.n+right.n;\n    return left.n;\n}\n",
+      "value": "42"
+    },
+    {
       "name": "return-borrow-cross-module",
       "section": "Reference results",
       "source": "mod helper;\nuse crate::helper::first;\nfn main() -> i32 {\n    let mut r = crate::helper::make();\n    let x = first(&r);\n    let y = crate::helper::second(&mut r);\n    return x.x + y.x;\n}\n",

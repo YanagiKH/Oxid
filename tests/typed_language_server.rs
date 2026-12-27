@@ -1505,6 +1505,51 @@ fn main()->i32{let mut root=Root{inner:crate::shapes::Inner{value:0}};root.inner
 }
 
 #[test]
+fn returned_borrow_projections_keep_call_and_return_fields_distinct() {
+    let p = Project::new();
+    let saved = "struct P { x: i32 }
+struct R { value: P }
+struct T { value: R }
+fn get(r: &R) -> &P { return &r.value; }
+fn read(t: &T) -> i32 {
+    let p = get(&*t.value);
+    return p.x;
+}
+fn main() -> i32 {
+    let t = T { value: R { value: P { x: 42 } } };
+    return read(&t);
+}";
+    p.write("main.ox", saved);
+    let text = saved.replace("get(&*t.value)", "get(&*t /* 🦀 */ . value)");
+    let uri = p.uri("main.ox");
+    let mut client = Client::spawn(&p, true);
+    client.initialize(&p);
+    client.open(&uri, &text);
+    client.clean(&uri);
+    for (needle, declaration, initializer) in [
+        ("value);", "value: R }", "value: R {"),
+        ("value; }", "value: P }", "value: P {"),
+    ] {
+        let result = client.request(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":position_at(&text,needle)}),
+        );
+        let start = position_at(&text, declaration);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + 5);
+        assert_eq!(
+            result["result"],
+            json!([{"uri":uri,"range":{"start":start,"end":end}}]),
+            "{needle}: {result}"
+        );
+        let uses = [needle, initializer].map(|name| (uri.as_str(), text.as_str(), name, 5));
+        check_references(&mut client, &uri, &text, needle, false, &uses);
+    }
+    client.finish();
+    p.unchanged();
+}
+
+#[test]
 fn borrowed_record_fields_and_roots_navigate_to_unsaved_declarations() {
     let p = Project::new();
     let saved = "struct Inner { data: [i32; 2] }

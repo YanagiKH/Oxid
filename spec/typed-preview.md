@@ -1528,12 +1528,15 @@ fn main() -> i32 {
 }
 ```
 
-The initializer of a local `let` calls the function with a whole borrowed
-owner or an explicit reborrow. The selected path becomes a local loan
-of the caller, with the same lifetime, aliasing and cleanup rules as a
-direct field borrow. The declaration determines the path. Its fields
-are resolved with the declaring module's permissions, and a public
-signature can only expose types visible to its callers. The function
+The initializer of a local `let` calls the function with a borrowed owner
+or an explicit reborrow. Either argument can name an aggregate field.
+For example, `left(&row.pair)` borrows `row.pair.left`. To reborrow that
+field through a reference, use `left(&*row.pair)`. The combined path
+can contain up to 64 fields. It becomes a local loan of the caller, with
+the same lifetime, aliasing and cleanup rules as a direct field borrow.
+Argument fields must be visible to the caller. The returned fields are
+resolved with the declaring module's permissions. A public signature
+can only expose types visible to its callers. The function
 creates no runtime frame or independent storage for this selection.
 An identity result borrows the whole input. In generic definitions a
 call can conservatively keep the entire argument borrowed.

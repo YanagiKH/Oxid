@@ -212,7 +212,8 @@ pub(super) enum StmtKind {
     },
     BorrowLet {
         // A selector returns one borrowed path of its sole parameter.
-        selector: Option<DefId>,
+        // Keep the full call as the loan origin and the argument for field lookup.
+        selector: Option<(DefId, Span)>,
         binding: BindingId,
         kind: BorrowKind,
         place: BorrowPlace,

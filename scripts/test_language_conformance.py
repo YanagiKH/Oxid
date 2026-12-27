@@ -14,7 +14,12 @@ class ConformanceTests(unittest.TestCase):
         cases = checks.load_cases()
         self.assertEqual(len({row["section"] for row in cases}), 39)
         self.assertEqual({key: sum(key in row for row in cases) for key in checks.OUTCOMES},
-                         {"value": 112, "reject": 59, "runtime": 24, "process": 11})
+                         {"value": 118, "reject": 63, "runtime": 24, "process": 11})
+        prefix = "return-borrow-argument-"
+        self.assertEqual({row["name"][len(prefix):] for row in cases
+                          if row["section"] == "Reference results" and row["name"].startswith(prefix)},
+                         {"shared", "exclusive", "forwarded", "identity", "overlap", "moved",
+                          "mismatch", "hidden", "public", "generic"})
         self.assertTrue(any("helper" in row and "value" in row for row in cases))
         self.assertTrue(any("helper" in row and "reject" in row for row in cases))
 
