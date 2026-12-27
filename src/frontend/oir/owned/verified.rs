@@ -32,6 +32,10 @@ pub(super) enum ProjectionRequest<'a> {
         path: &'a [FieldId],
         write: bool,
     },
+    Move {
+        base: AccessBase,
+        path: &'a [FieldId],
+    },
     Borrow(LoanId),
 }
 
@@ -39,6 +43,7 @@ pub(super) enum ProjectionRequest<'a> {
 pub(super) enum ProjectionAccess {
     Read,
     Write,
+    Move,
     Borrow(BorrowKind),
 }
 
@@ -425,6 +430,15 @@ fn projection_permission<'a, W: PlanWitness>(
             },
         ) if *base == requested && !path.is_empty() && std::ptr::eq(path.as_slice(), target) => {
             (*base, ProjectionAccess::Read)
+        }
+        (
+            OwnedInstruction::MoveFieldInitialize { base, path, .. },
+            ProjectionRequest::Move {
+                base: requested,
+                path: target,
+            },
+        ) if *base == requested && !path.is_empty() && std::ptr::eq(path.as_slice(), target) => {
+            (*base, ProjectionAccess::Move)
         }
         (
             OwnedInstruction::WriteProjection { base, path, .. }

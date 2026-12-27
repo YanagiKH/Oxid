@@ -539,6 +539,7 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             }
             OwnedInstruction::CopyInitialize { destination, .. }
             | OwnedInstruction::CopyFieldInitialize { destination, .. }
+            | OwnedInstruction::MoveFieldInitialize { destination, .. }
             | OwnedInstruction::CopyFieldWrite {
                 source: destination,
                 ..
@@ -993,7 +994,11 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 ) {
                     result.scalar_mode |= 4;
                 }
-                if matches!(statement.kind, OwnedInstruction::ReplaceField { .. }) {
+                if matches!(
+                    statement.kind,
+                    OwnedInstruction::ReplaceField { .. }
+                        | OwnedInstruction::MoveFieldInitialize { .. }
+                ) {
                     result.scalar_mode |= 16;
                 }
                 if let OwnedInstruction::DestructureRecord { source, fields } = &statement.kind {

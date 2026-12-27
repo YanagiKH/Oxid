@@ -625,7 +625,7 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 Access::Read => ProjectionAccess::Read,
                 Access::Write => ProjectionAccess::Write,
                 Access::Borrow(kind) => ProjectionAccess::Borrow(kind),
-                Access::Consume => return false,
+                Access::Consume => ProjectionAccess::Move,
             };
             permission.permits(
                 self.plan.witness(),
@@ -1297,10 +1297,14 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
             base,
             access,
             span,
-            ProjectionRequest::Path {
-                base,
-                path,
-                write: matches!(access, Access::Write),
+            if matches!(access, Access::Consume) {
+                ProjectionRequest::Move { base, path }
+            } else {
+                ProjectionRequest::Path {
+                    base,
+                    path,
+                    write: matches!(access, Access::Write),
+                }
             },
         )?;
         let function = self.function(self.frames[frame].function);
@@ -3256,6 +3260,13 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
             }
             OwnedInstruction::ReplaceField { base, path, source } => {
                 self.replace_field(frame, *base, path, *source, span)?;
+            }
+            OwnedInstruction::MoveFieldInitialize {
+                destination,
+                base,
+                path,
+            } => {
+                self.move_field(frame, *base, path, *destination, span)?;
             }
             OwnedInstruction::CopyFieldInitialize {
                 destination: value,

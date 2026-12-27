@@ -344,6 +344,51 @@ pub(super) const fn replacement_control_bytes() -> usize {
 }
 
 impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
+    /// Only an owned root may become partially moved. No frame or owner
+    /// generation changes for the surviving fields and their disjoint loans.
+    pub(super) fn move_field(
+        &mut self,
+        frame: usize,
+        base: AccessBase,
+        path: &[FieldId],
+        destination: OwnerPlaceId,
+        span: Span,
+    ) -> Result<()> {
+        let AccessBase::Owner(owner) = base else {
+            return Err(bad("borrowed field move", span));
+        };
+        let (root, selected, relative) =
+            self.projection_base(frame, base, Access::Consume, path, span)?;
+        self.expect_owner(frame, destination, &[UNINITIALIZED], span)?;
+        let target = self.raw_key(frame, destination);
+        let aggregate = self.aggregate(target, span)?;
+        if path.is_empty()
+            || owner == destination
+            || selected != ValueTy::Owned(aggregate)
+            || self.plan.witness().declarations().is_copy(aggregate)
+        {
+            return Err(bad("owned field move", span));
+        }
+        let output = self.owner_extent(target, span)?;
+        let parent = self.owner_extent(root, span)?;
+        let start = parent
+            .start
+            .checked_add(relative)
+            .ok_or_else(|| bad("field move offset", span))?;
+        let end = start
+            .checked_add(output.len())
+            .filter(|end| *end <= parent.end)
+            .ok_or_else(|| bad("field move extent", span))?;
+        let input = start..end;
+        self.preflight_active::<false>(root, input.clone(), aggregate, output.clone(), span)?;
+        self.copy_active(root, input.clone(), target, output, aggregate, span)?;
+        // No fallible resource operation follows the transfer. Empty
+        // descriptors and tag zero are cleanup-safe for every aggregate.
+        // The proof excludes reads of this storage until reinitialization.
+        self.frames[frame].payload[input].fill(0);
+        self.change_owner(frame, destination, AVAILABLE, span)
+    }
+
     /// The source is a fresh temporary. The parent stays initialized so a
     /// live loan of a disjoint sibling retains its existing generation.
     pub(super) fn replace_field(

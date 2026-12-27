@@ -245,6 +245,8 @@ impl DenialContext {
             (OwnedInstruction::Discard(o), SourceConsume) if base == AccessBase::Owner(*o) => {
                 DeniedOperation::Discard
             }
+            (OwnedInstruction::MoveFieldInitialize { destination, .. }, InitializationDestination) if base == AccessBase::Owner(*destination) => DeniedOperation::MoveInitialize,
+            (OwnedInstruction::MoveFieldInitialize { base: actual, .. }, FieldBase) if base == *actual => DeniedOperation::ReadField,
             (OwnedInstruction::CopyFieldInitialize { destination, .. }, InitializationDestination) if base == AccessBase::Owner(*destination) => DeniedOperation::CopyInitialize,
             (OwnedInstruction::CopyFieldInitialize { base: actual, .. } | OwnedInstruction::ReadField { base: actual, .. } | OwnedInstruction::ReadProjection { base: actual, .. } | OwnedInstruction::ProjectionLength { base: actual, .. }, FieldBase) if base == *actual => {
                 DeniedOperation::ReadField
@@ -463,6 +465,7 @@ fn step(
         | OwnedInstruction::ConstructComposite { destination, .. }
         | OwnedInstruction::CopyInitialize { destination, .. }
         | OwnedInstruction::CopyFieldInitialize { destination, .. }
+        | OwnedInstruction::MoveFieldInitialize { destination, .. }
         | OwnedInstruction::CopyIndexInitialize { destination, .. }
         | OwnedInstruction::MoveInitialize { destination, .. }
             if *destination == owner =>
@@ -540,6 +543,10 @@ fn step(
             role = DeniedRole::SourceConsume;
         }
         OwnedInstruction::CopyFieldInitialize {
+            base: AccessBase::Owner(o),
+            ..
+        }
+        | OwnedInstruction::MoveFieldInitialize {
             base: AccessBase::Owner(o),
             ..
         }
@@ -1120,6 +1127,16 @@ fn accesses(
                 DeniedRole::InitializationDestination,
             )?;
         }
+        OwnedInstruction::MoveFieldInitialize {
+            base, destination, ..
+        } => {
+            visit(*base, Access::Consume, DeniedRole::FieldBase)?;
+            visit(
+                AccessBase::Owner(*destination),
+                Access::Write,
+                DeniedRole::InitializationDestination,
+            )?;
+        }
         OwnedInstruction::ReplaceField { base, source, .. } => {
             visit(*base, Access::Write, DeniedRole::FieldBase)?;
             visit(
@@ -1307,6 +1324,7 @@ fn access_region<'a>(
         ) => std::slice::from_ref(field),
         (
             OwnedInstruction::CopyFieldInitialize { path, .. }
+            | OwnedInstruction::MoveFieldInitialize { path, .. }
             | OwnedInstruction::ReadProjection { path, .. }
             | OwnedInstruction::CopyFieldWrite { path, .. }
             | OwnedInstruction::ReplaceField { path, .. }
@@ -1781,6 +1799,91 @@ fn call_regions(
         Violation::CallRegion,
     )
 }
+/// Check the uses reached from a field move until a covering assignment
+/// or the end of this lifetime. The ordinary availability pass checks the
+/// root. Each move has a unique temporary, so one bounded walk per move
+/// avoids enumerating sets of missing fields at branches and loop joins.
+fn missing_field(
+    f: &RawOwnedFunction,
+    block: usize,
+    position: usize,
+    owner: OwnerPlaceId,
+    moved: &[FieldId],
+    meter: &mut Meter,
+) -> Result<(), OwnedFailure> {
+    let from = f.blocks[block].statements[position].primary_span();
+    let root = AccessBase::Owner(owner);
+    let mut entered = filled(f.blocks.len(), false)?;
+    let mut queue = reserve(f.blocks.len())?;
+    // The initial suffix does not count as a block entry. A backedge
+    // must visit the whole block, including the move itself.
+    let mut cursor = Some((block, position + 1));
+    while let Some((current, start)) = cursor {
+        meter.visit()?;
+        let b = &f.blocks[current];
+        let mut restored = false;
+        for statement in &b.statements[start..] {
+            meter.visit()?;
+            let instruction = &statement.kind;
+            accesses(f, instruction, |base, access, role| {
+                // A loan created after this move must pass the check at
+                // acquisition. Older overlapping loans forbid the move.
+                if base != root {
+                    return Ok(());
+                }
+                if matches!(access, Access::End) || role == DeniedRole::ReplacementDestination {
+                    restored = true;
+                    return Ok(());
+                }
+                let path = access_region(f, instruction, role);
+                if !regions_overlap(moved.iter().zip(path), meter)? {
+                    return Ok(());
+                }
+                if role == DeniedRole::FieldBase
+                    && matches!(instruction, OwnedInstruction::ReplaceField { .. })
+                    && path.len() <= moved.len()
+                {
+                    restored = true;
+                    return Ok(());
+                }
+                let mut error = OwnedFailure::violation(
+                    Violation::MissingField,
+                    statement.primary_span(),
+                    Some(f.owners[owner.0].span),
+                );
+                error.related = Origin(from);
+                error.context =
+                    DenialContext::instruction(f, instruction, base, role, ObservedState::Moved);
+                Err(error)
+            })?;
+            if restored {
+                break;
+            }
+        }
+        if !restored {
+            meter.visit()?;
+            let end = b
+                .terminator
+                .as_ref()
+                .ok_or_else(|| OwnedFailure::malformed(Malformed::MissingTerminator, b.span))?;
+            end_step(f, owner.0, State::Moved, end).map_err(|mut error| {
+                error.kind = OwnedFailureKind::Ownership(Violation::MissingField);
+                error.related = Origin(from);
+                error
+            })?;
+            for successor in f.successors(current)?.into_iter().flatten() {
+                meter.visit()?;
+                if !entered[successor.0] {
+                    entered[successor.0] = true;
+                    queue.push(successor.0);
+                }
+            }
+        }
+        cursor = queue.pop().map(|next| (next, 0));
+    }
+    Ok(())
+}
+
 pub(super) fn check(
     f: &RawOwnedFunction,
     shape: &shape::Shape,
@@ -1795,6 +1898,18 @@ pub(super) fn check(
     }
     for id in 0..f.calls.len() {
         call_regions(f, shape, id, meter)?;
+    }
+    for (block, body) in f.blocks.iter().enumerate() {
+        for (position, statement) in body.statements.iter().enumerate() {
+            if let OwnedInstruction::MoveFieldInitialize {
+                base: AccessBase::Owner(owner),
+                ref path,
+                ..
+            } = statement.kind
+            {
+                missing_field(f, block, position, owner, path, meter)?;
+            }
+        }
     }
     Ok(())
 }

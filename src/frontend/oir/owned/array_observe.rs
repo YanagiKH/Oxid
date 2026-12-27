@@ -434,6 +434,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
             OwnedInstruction::CopyFieldInitialize { base, .. }
             | OwnedInstruction::CopyFieldWrite { base, .. }
             | OwnedInstruction::ReplaceField { base, .. }
+            | OwnedInstruction::MoveFieldInitialize { base, .. }
             | OwnedInstruction::CopyIndexInitialize { base, .. }
             | OwnedInstruction::CopyIndexWrite { base, .. }
             | OwnedInstruction::ReadIndex { base, .. }

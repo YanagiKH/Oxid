@@ -1821,7 +1821,7 @@ struct Binding {
     name: Span,
     ty: Type,
     mutable: bool,
-    moved: bool,
+    moved: flow::Moved,
 }
 struct Loan {
     binding: usize,
@@ -1856,6 +1856,7 @@ struct Walker<'a, 's> {
     abstract_body: bool,
     reachable: bool,
     loop_frames: Vec<flow::LoopFrame>,
+    moved_paths: Vec<flow::Missing>,
 }
 
 #[derive(Clone, Copy)]
@@ -1918,6 +1919,7 @@ impl<'a, 's> Walker<'a, 's> {
             loans: Vec::new(),
             reachable: true,
             loop_frames: Vec::new(),
+            moved_paths: Vec::new(),
         })
     }
     fn check(mut self) -> Result<Checked, Box<Diagnostic>> {
@@ -2081,7 +2083,7 @@ impl<'a, 's> Walker<'a, 's> {
                 name,
                 ty,
                 mutable,
-                moved: false,
+                moved: flow::Moved::Available,
             },
             self.allocator,
             self.work,
@@ -2089,13 +2091,24 @@ impl<'a, 's> Walker<'a, 's> {
         )
     }
     fn local(&self, name: Span) -> Result<usize, Box<Diagnostic>> {
+        self.local_path(name, name, false)
+    }
+    fn local_path(
+        &self,
+        name: Span,
+        path: Span,
+        replacing: bool,
+    ) -> Result<usize, Box<Diagnostic>> {
         let spelling = self.index.sources().text(name)?;
         for (id, binding) in self.bindings.iter().enumerate().rev() {
             self.work.debit(1, name, "generic local lookup")?;
             if self.index.sources().text(binding.name)? == spelling
                 && (spelling != "?" || binding.name == name)
             {
-                if self.abstract_body && self.reachable && binding.moved {
+                if self.abstract_body
+                    && self.reachable
+                    && self.unavailable(binding.moved, path, replacing)?
+                {
                     return Err(error(
                         if self.in_repeated_loop() {
                             "use of a moved value on a previous loop iteration"
@@ -2387,7 +2400,7 @@ impl<'a, 's> Walker<'a, 's> {
                     let actual = self.expression(*value)?;
                     self.expect(actual, target.ty, *name)?;
                     if self.reachable {
-                        self.bindings[position].moved = false;
+                        self.bindings[position].moved = flow::Moved::Available;
                     }
                     Flow::FALL
                 }
@@ -2427,12 +2440,12 @@ impl<'a, 's> Walker<'a, 's> {
                         Flow::FALL
                     };
                     if then_flow.falls {
-                        for (other, binding) in then_state.iter().zip(&mut self.bindings) {
-                            if else_flow.falls {
-                                binding.moved |= other.moved;
+                        for (index, other) in then_state.iter().enumerate() {
+                            self.bindings[index].moved = if else_flow.falls {
+                                self.join_moves(self.bindings[index].moved, other.moved)?
                             } else {
-                                binding.moved = other.moved;
-                            }
+                                other.moved
+                            };
                         }
                     }
                     then_flow.union(else_flow)
@@ -2490,19 +2503,24 @@ impl<'a, 's> Walker<'a, 's> {
                 StmtKind::FieldAssign {
                     base, field, value, ..
                 } => {
-                    let position = self.local(*base)?;
-                    self.mutable_place(
-                        position,
-                        Span {
-                            start: base.start,
-                            ..*field
-                        },
-                    )?;
-                    // Reading a field may require Copy. Replacing one consumes
-                    // the incoming value without reading the old value by name.
+                    let path = Span {
+                        start: base.start,
+                        ..*field
+                    };
+                    let position = self.local_path(*base, path, true)?;
+                    self.mutable_place(position, path)?;
                     let expected = self.fields(self.bindings[position].ty, *field)?;
                     let actual = self.expression(*value)?;
                     self.expect(actual, expected, statement.span)?;
+                    if self.abstract_body && self.reachable {
+                        // The right-hand side may itself have moved this
+                        // field, one of its ancestors or the entire owner.
+                        let moved = self.bindings[position].moved;
+                        if self.unavailable(moved, path, true)? {
+                            return Err(error("cannot assign a field of a moved value", path));
+                        }
+                        self.bindings[position].moved = self.restore_fields(moved, path)?;
+                    }
                     Flow::FALL
                 }
                 StmtKind::IndexAssign { target, value, .. } => {
@@ -2522,7 +2540,7 @@ impl<'a, 's> Walker<'a, 's> {
                             let position = self.local(name)?;
                             let value = self.bindings[position].ty.value(name)?;
                             if self.abstract_body && self.reachable {
-                                self.bindings[position].moved = true;
+                                self.bindings[position].moved = flow::Moved::Whole;
                             }
                             (value, name)
                         }
@@ -2599,12 +2617,13 @@ impl<'a, 's> Walker<'a, 's> {
                         }
                         let flow = self.block(arm.body, loops)?;
                         if flow.falls {
-                            for (target, binding) in merged.iter_mut().zip(&self.bindings) {
-                                if first_fall {
-                                    target.moved = binding.moved;
+                            for (index, target) in merged.iter_mut().enumerate() {
+                                let current = self.bindings[index].moved;
+                                target.moved = if first_fall {
+                                    current
                                 } else {
-                                    target.moved |= binding.moved;
-                                }
+                                    self.join_moves(target.moved, current)?
+                                };
                             }
                             first_fall = false;
                         }
@@ -2791,7 +2810,7 @@ impl<'a, 's> Walker<'a, 's> {
                             return Err(error("value is borrowed", *name));
                         }
                         if !self.copy(value) {
-                            self.bindings[position].moved = true;
+                            self.bindings[position].moved = flow::Moved::Whole;
                         }
                     }
                 }
@@ -3245,24 +3264,32 @@ impl<'a, 's> Walker<'a, 's> {
         }
         Ok(())
     }
-    fn field(&self, base: Span, fields: Span) -> Result<Type, Box<Diagnostic>> {
-        let position = self.local(base)?;
+    fn field(&mut self, base: Span, fields: Span) -> Result<Type, Box<Diagnostic>> {
         let read = Span {
             start: base.start,
             ..fields
         };
+        let position = self.local_path(base, read, false)?;
+        let root = self.bindings[position];
+        let ty = self.fields(root.ty, fields)?;
+        let moving = self.abstract_body && matches!(ty,Type::Value(value) if !self.copy(value));
+        if moving && !matches!(root.ty, Type::Value(_)) {
+            return Err(error(
+                "cannot move a field out of a borrowed record",
+                fields,
+            ));
+        }
         if self.exclusive_loan(position, read)? {
             return Err(error(
                 "record is exclusively borrowed during this call",
                 fields,
             ));
         }
-        let ty = self.fields(self.bindings[position].ty, fields)?;
-        if self.abstract_body && matches!(ty, Type::Value(value) if !self.copy(value)) {
-            return Err(error(
-                "cannot move an owned record field in a generic function",
-                fields,
-            ));
+        if moving && self.reachable {
+            if self.borrow_conflict(position, true, read)? {
+                return Err(error("cannot move a borrowed record field", fields));
+            }
+            self.bindings[position].moved = self.add_move(root.moved, read)?;
         }
         Ok(ty)
     }
@@ -3344,7 +3371,7 @@ impl<'a, 's> Walker<'a, 's> {
         if root.kind != TokenKind::Ident || root.span.end > path.end {
             return Err(bad(path));
         }
-        let position = self.local(root.span)?;
+        let position = self.local_path(root.span, path, false)?;
         let ty = self.fields(
             self.bindings[position].ty,
             Span {
@@ -3559,6 +3586,11 @@ impl<'a, 's> Walker<'a, 's> {
         Ok(None)
     }
     fn paths_overlap(&self, left: Span, right: Span) -> Result<bool, Box<Diagnostic>> {
+        Ok(self.path_order(left, right)?.is_some())
+    }
+    // Compare the depth of two paths on the same binding. Incomparable
+    // paths diverge at a named field and cannot overlap.
+    fn path_order(&self, left: Span, right: Span) -> Result<Option<Ordering>, Box<Diagnostic>> {
         if left.file != right.file {
             return Err(bad(right));
         }
@@ -3567,10 +3599,11 @@ impl<'a, 's> Walker<'a, 's> {
         loop {
             let left_field = self.next_path_field(&mut left_tokens, left)?;
             let right_field = self.next_path_field(&mut right_tokens, right)?;
-            let (Some(left_field), Some(right_field)) = (left_field, right_field) else {
-                // Equal paths and either prefix share storage. Only a distinct
-                // field at the same depth proves that two places are disjoint.
-                return Ok(true);
+            let (left_field, right_field) = match (left_field, right_field) {
+                (None, None) => return Ok(Some(Ordering::Equal)),
+                (None, Some(_)) => return Ok(Some(Ordering::Less)),
+                (Some(_), None) => return Ok(Some(Ordering::Greater)),
+                (Some(a), Some(b)) => (a, b),
             };
             if compare_bytes(
                 self.index.sources().text(left_field)?,
@@ -3579,7 +3612,7 @@ impl<'a, 's> Walker<'a, 's> {
                 right,
             )? != Ordering::Equal
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
     }

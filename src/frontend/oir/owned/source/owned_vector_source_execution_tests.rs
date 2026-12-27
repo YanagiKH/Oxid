@@ -437,3 +437,27 @@ fn assert_native_outputs(
 
 #[path = "owned_vector_source_resource_tests.rs"]
 mod resource_tests;
+
+#[test]
+fn partial_move_native_fuel_accounts_for_vectors_and_live_elements() {
+    native_fuel_boundary(
+        r#"
+        struct Inbox { entries: Vec<Message>, base: i32 }
+        fn messages(n:i32) -> Vec<Message> {
+            let mut bytes = bytes_new();
+            bytes_push(&mut bytes, 7u8);
+            let mut queue = new::<Message>();
+            try_reserve(&mut queue, 1);
+            push_reserved(&mut queue, Message { value: n, bytes: bytes });
+            return queue;
+        }
+        fn main() -> i32 {
+            let mut inbox = Inbox { entries: messages(56), base: 2 };
+            let mut queue = inbox.entries;
+            inbox.entries = messages(1);
+            let m = pop_last(&mut queue);
+            return m.value + inbox.base;
+        }
+    "#,
+    );
+}

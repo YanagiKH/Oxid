@@ -165,3 +165,19 @@ fn record_enum_fields_reclaim_paid_source_and_raw_storage_after_allocation_failu
         assert!(completed);
     });
 }
+
+#[test]
+fn partial_move_transfers_enum_resources_once_at_every_fuel_boundary() {
+    let declarations = RESOURCES.split("fn main").next().unwrap();
+    let source = format!(
+        "{declarations}fn main()->i32{{
+        let mut pair=Pair{{first:Option::Some(make(7u8)),second:Option::Some(make(9u8))}};
+        let a=pair.first;
+        pair.first=Option::Some(make(42u8));
+        let b=pair.second;
+        let c=pair.first;
+        match c{{Option::None=>{{return -1;}},Option::Some(bytes)=>{{return len(&bytes)+41;}},}}
+    }}"
+    );
+    check_all_fuel_limits(&source);
+}

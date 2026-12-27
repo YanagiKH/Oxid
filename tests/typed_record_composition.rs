@@ -119,12 +119,12 @@ fn record_composition_whole_root_availability_and_permissions() {
 fn record_composition_exclusions_remain_explicit() {
     for (source, code, stage) in [
         (
-            "struct C{} struct R{c:C} fn f(r:R)->C{return r.c;}",
+            "struct C{} struct R{c:C} fn f(r:&R)->C{return r.c;}",
             "E0305",
             "type",
         ),
         (
-            "struct R{a:[i32;1]} fn f(r:R)->[i32;1]{return r.a;}",
+            "struct R{a:[i32;1]} fn f(r:&R)->[i32;1]{return r.a;}",
             "E0305",
             "type",
         ),
@@ -595,8 +595,8 @@ const REPLACEMENTS: &[(&str, &str)] = &[
     ("file lock", REPLACE_LOCKED),
 ];
 
-fn run_replacements(profiles: &[&str]) {
-    for &(name, source) in REPLACEMENTS {
+fn run_field_programs(cases: &[(&str, &str)], profiles: &[&str]) {
+    for &(name, source) in cases {
         for policy in ["bounded", "hosted"] {
             let p = Project::new(source);
             let limit = if policy == "hosted" {
@@ -643,11 +643,451 @@ fn run_replacements(profiles: &[&str]) {
 
 #[test]
 fn replacement_releases_previous_contents_and_preserves_sibling_borrows() {
-    run_replacements(&["interpreter"]);
+    run_field_programs(REPLACEMENTS, &["interpreter"]);
 }
 
 #[test]
 #[ignore = "requires LLVM 19.1.7"]
 fn replacement_native_profiles_release_previous_contents_and_preserve_siblings() {
-    run_replacements(&["dev", "release"]);
+    run_field_programs(REPLACEMENTS, &["dev", "release"]);
+}
+
+const MOVE_FIELDS: &str = r#"
+struct P { value: i32 }
+struct Pair { left: P, right: P }
+fn select(p: Pair) -> P { return p.right; }
+fn main() -> i32 {
+    let mut p = Pair { left: P { value: 20 }, right: P { value: 22 } };
+    let right = &p.right;
+    let first = p.left;
+    if right.value != 22 { return -1; }
+    p.left = P { value: 0 };
+    return first.value + right.value + p.left.value;
+}
+"#;
+
+const MOVE_ARRAYS: &str = r#"
+struct Packet { data: [i32; 2], id: i32 }
+fn main() -> i32 {
+    let p = Packet { data: [1, 40], id: 1 };
+    let data = p.data;
+    return data[0] + data[1] + p.id;
+}
+"#;
+
+const MOVE_NESTED: &str = r#"
+struct P { x: i32 }
+struct Pair { a: P, b: P }
+struct Message { head: Pair, body: P }
+fn check(m: Message) -> i32 { return m.head.a.x + m.head.b.x + m.body.x; }
+fn main() -> i32 {
+    let mut m = Message { head: Pair { a: P { x: 18 }, b: P { x: 22 } }, body: P { x: 2 } };
+    for i in 0..30 {
+        let part = m.head.a;
+        m.head.b.x = part.x + 4;
+        if m.head.b.x != 22 { return -1; }
+        m.head.a = part;
+    }
+    let first = m.head.a;
+    let second = m.head.b;
+    m.head = Pair { a: second, b: first };
+    return check(m);
+}
+"#;
+
+const MOVE_BRANCH: &str = r#"
+struct P { value: i32 }
+struct Pair { left: P, right: P }
+fn sum(p: Pair) -> i32 { return p.left.value + p.right.value; }
+fn compute(flag: bool) -> i32 {
+    let mut p = Pair { left: P { value: 20 }, right: P { value: 22 } };
+    if flag {
+        let original = p.left;
+        if original.value != 20 { return -1; }
+    }
+    p.left = P { value: 20 };
+    if sum(p) != 42 { return -2; }
+    return 21;
+}
+fn main() -> i32 { return compute(false) + compute(true); }
+"#;
+
+const MOVE_GENERIC: &str = r#"
+struct Pair<T> { first: T, second: T }
+struct Point { x: i32 }
+fn swap<T>(pair: Pair<T>, flag: bool) -> Pair<T> {
+    let mut p = pair;
+    if flag {
+        let old = p.first;
+        p.first = p.second;
+        p.second = old;
+    }
+    for i in 0..2 {
+        let before = p.second;
+        p.second = p.first;
+        p.first = before;
+    }
+    return p;
+}
+fn main() -> i32 {
+    let pair = Pair { first: Point { x: 20 }, second: Point { x: 22 } };
+    let p = swap(pair,true);
+    let q = swap(Pair { first: 20, second: 22 },false);
+    return p.first.x + q.first;
+}
+"#;
+
+const MOVE_REASSIGN: &str = r#"
+struct Bucket<T> { active: T, other: T }
+struct Point { x: i32 }
+fn read<T>(b: Bucket<T>, flag: bool, new: T) -> T {
+    let mut tmp = b;
+    if flag {
+        let old = tmp.active;
+    } else {
+        let spare = tmp.other;
+    }
+    tmp.active = new;
+    return tmp.active;
+}
+fn main() -> i32 {
+    let b = Bucket { active: Point { x: 0 }, other: Point { x: 1 } };
+    let r = read(b,true,Point { x: 42 });
+    return r.x;
+}
+"#;
+
+const MOVE_NESTED_GENERIC: &str = r#"
+struct Cell<T> { value: T }
+struct Pair<T> { a: Cell<T>, b: Cell<T> }
+struct Point { x: i32 }
+enum Turn { Left, Right }
+fn update<T>(pair: Pair<T>, side: Turn, replacement: T) -> T {
+    let mut p = pair;
+    match side {
+        Turn::Left => { let x = p.a.value; },
+        Turn::Right => { let y = p.b.value; },
+    }
+    p.a = Cell { value: replacement };
+    return p.a.value;
+}
+fn main() -> i32 {
+    let p = Pair { a: Cell { value: Point { x: 1 } }, b: Cell { value: Point { x: 2 } } };
+    let result = update(p, Turn::Left, Point { x: 42 });
+    return result.x;
+}
+"#;
+
+const MOVE_BYTES: &str = r#"
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new;
+use alloc::bytes::len;
+use alloc::bytes::try_resize;
+struct Inbox { today: ByteBuf, tomorrow: ByteBuf }
+fn data(n: i32) -> ByteBuf {
+    let mut b = new();
+    try_resize(&mut b, n, 7u8);
+    return b;
+}
+fn read(value: Inbox) -> ByteBuf {
+    let buf = value.today;
+    if len(&value.tomorrow) != 512 {return new();}
+    return buf;
+}
+fn main() -> i32 {
+    let mut p = Inbox { today: data(42), tomorrow: data(512) };
+    for i in 0..64 {
+        let current = p.today;
+        p.today = p.tomorrow;
+        if len(&p.today) != 512 || len(&current) != 42 { return -1; }
+        p.tomorrow = p.today;
+        p.today = current;
+    }
+    let buf = read(p);
+    return len(&buf);
+}
+"#;
+
+const MOVE_ENUMS: &str = r#"
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new;
+use alloc::bytes::len;
+use alloc::bytes::try_resize;
+enum Choice { Empty, Data(ByteBuf) }
+struct Packet { item: Choice, code: i32 }
+fn make() -> Packet {
+    let mut data = new();
+    try_resize(&mut data, 40, 7u8);
+    return Packet { item: Choice::Data(data), code: 2 };
+}
+fn main() -> i32 {
+    let mut p = make();
+    let value = p.item;
+    p = make();
+    match value {
+        Choice::Empty => { return -1; },
+        Choice::Data(bytes) => { return len(&bytes) + p.code; },
+    }
+}
+"#;
+
+const MOVE_PACKET: &str = r#"
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new;
+use alloc::bytes::len;
+use alloc::bytes::try_resize;
+enum Choice { Empty, Data(ByteBuf) }
+struct Packet { item: Choice, code: i32 }
+struct Envelope { packet: Packet, id: i32 }
+fn make() -> Envelope {
+    let mut data = new();
+    try_resize(&mut data, 39, 7u8);
+    let value = Packet { item: Choice::Data(data), code: 2 };
+    return Envelope { packet: value, id: 1 };
+}
+fn main() -> i32 {
+    let mut envelope = make();
+    let value = envelope.packet;
+    let id = envelope.id;
+    envelope.packet = Packet { item: Choice::Empty, code: 0 };
+    let payload = value.item;
+    match payload {
+        Choice::Empty => { return -1; },
+        Choice::Data(bytes) => { return len(&bytes) + value.code + id; },
+    }
+}
+"#;
+
+const MOVE_VECTORS: &str = r#"
+use alloc::vec::Vec;
+use alloc::vec::new;
+use alloc::vec::try_reserve;
+use alloc::vec::push_reserved;
+use alloc::vec::pop_last;
+use alloc::bytes::new as bytes_new;
+use alloc::bytes::ByteBuf;
+use alloc::bytes::try_resize;
+use alloc::bytes::len;
+struct Packet { data: ByteBuf, n: i32 }
+fn load(n: i32) -> ByteBuf {
+    let mut b = bytes_new();
+    try_resize(&mut b, n, 3u8);
+    return b;
+}
+enum Choice { Data(ByteBuf), Missing }
+struct Bag { rows: Vec<Packet>, extras: Vec<Choice> }
+fn packets() -> Vec<Packet> {
+    let mut q = new::<Packet>();
+    try_reserve(&mut q, 2);
+    push_reserved(&mut q, Packet { data: load(256), n: 1 });
+    push_reserved(&mut q, Packet { data: load(20), n: 2 });
+    return q;
+}
+fn extras() -> Vec<Choice> {
+    let mut q = new::<Choice>();
+    try_reserve(&mut q, 2);
+    push_reserved(&mut q, Choice::Data(load(20)));
+    push_reserved(&mut q, Choice::Missing);
+    return q;
+}
+fn main() -> i32 {
+    let mut bag = Bag { rows: packets(), extras: extras() };
+    for i in 0..45 {
+        let mut queue = bag.rows;
+        let top = pop_last(&mut queue);
+        if len(&top.data) != 20 { return -3; }
+        bag.rows = packets();
+    }
+    let mut more = bag.extras;
+    let item = pop_last(&mut bag.rows);
+    let skip = pop_last(&mut more);
+    match pop_last(&mut more) {
+        Choice::Missing => { return -1; },
+        Choice::Data(bytes) => { return len(&bytes) + item.n + len(&item.data); },
+    }
+}
+"#;
+
+const MOVE_OPTION: &str = r#"
+use alloc::bytes::ByteBuf;
+use alloc::bytes::try_resize;
+use alloc::bytes::new;
+use alloc::bytes::len;
+enum Option<T> { None, Some(T) }
+struct Record { value: Option<ByteBuf>, extra: ByteBuf }
+fn data(n: i32) -> ByteBuf {
+    let mut b = new();
+    try_resize(&mut b,n,9u8);
+    return b;
+}
+fn take(r: Record) -> Option<i32> {
+    let bytes = r.value?;
+    return Option::Some(len(&bytes) + len(&r.extra));
+}
+fn main() -> i32 {
+    for i in 0..64 {
+        match take(Record { value: Option::<ByteBuf>::None, extra: data(512) }) {
+            Option::None => {},
+            Option::Some(n) => { return -1; },
+        }
+    }
+    match take(Record { value: Option::Some(data(22)), extra: data(20) }) {
+        Option::None => { return -2; },
+        Option::Some(n) => { return n; },
+    }
+}
+"#;
+
+#[cfg(target_os = "linux")]
+const MOVE_FILES: &str = r#"
+use std::fs::try_open_locked;
+use std::fs::OpenResult;
+use std::fs::File;
+struct Guard { file: File }
+fn available(path: &[u8]) -> bool {
+    match try_open_locked(&*path) {
+        OpenResult::Opened(handle) => { return true; },
+        OpenResult::Error(code) => { return false; },
+        OpenResult::MemoryLimit => { return false; },
+        OpenResult::AllocationFailed => { return false; },
+    }
+}
+struct Pair { left: Guard, right: Guard }
+fn extract(pair: Pair) -> File { return pair.left.file; }
+fn main() -> i32 {
+    let a = b"a.bin";
+    let b = b"b.bin";
+    match try_open_locked(&a) {
+        OpenResult::Opened(first) => {
+            match try_open_locked(&b) {
+                OpenResult::Opened(second) => {
+                    let keep = extract(Pair { left: Guard { file: first }, right: Guard { file: second } });
+                    if available(&a) { return -1; }
+                    if !available(&b) { return -2; }
+                    return 42;
+                },
+                OpenResult::Error(code) => { return -3; },
+                OpenResult::MemoryLimit => { return -4; },
+                OpenResult::AllocationFailed => { return -5; },
+            }
+        },
+        OpenResult::Error(code) => { return -6; },
+        OpenResult::MemoryLimit => { return -7; },
+        OpenResult::AllocationFailed => { return -8; },
+    }
+}
+"#;
+
+const PARTIAL_MOVES: &[(&str, &str)] = &[
+    ("fields", MOVE_FIELDS),
+    ("arrays", MOVE_ARRAYS),
+    ("nested", MOVE_NESTED),
+    ("branch", MOVE_BRANCH),
+    ("generic", MOVE_GENERIC),
+    ("reassign", MOVE_REASSIGN),
+    ("nested generic", MOVE_NESTED_GENERIC),
+    ("bytes", MOVE_BYTES),
+    ("enums", MOVE_ENUMS),
+    ("packet", MOVE_PACKET),
+    ("vectors", MOVE_VECTORS),
+    ("option", MOVE_OPTION),
+    #[cfg(target_os = "linux")]
+    ("files", MOVE_FILES),
+];
+
+#[test]
+fn partial_moves_keep_siblings_and_restore_complete_values() {
+    run_field_programs(PARTIAL_MOVES, &["interpreter"]);
+    Project::new("struct C{} struct R{c:C} fn f(r:R)->C{return r.c;}fn main()->i32{let c=f(R{c:C{}});return 42;}").run("42\n");
+    Project::new("struct R{a:[i32;1]} fn f(r:R)->[i32;1]{return r.a;}fn main()->i32{let a=f(R{a:[42]});return a[0];}").run("42\n");
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn partial_moves_native_profiles_have_identical_results_and_cleanup() {
+    run_field_programs(PARTIAL_MOVES, &["dev", "release"]);
+}
+
+#[test]
+fn partial_moves_block_overlapping_paths_including_loop_backedges() {
+    let types = "struct P{x:i32}struct Pair{first:P,second:P}struct R{head:Pair,tail:P}";
+    let init = "let mut p=Pair{first:P{x:20},second:P{x:22}};";
+    let nested = "let mut r=R{head:p,tail:P{x:1}};";
+    for body in [
+        "let a=p.first;return p.first.x;",
+        "let a=p.first;let b=p.first;return b.x;",
+        "let a=p.first;let b=p;return b.second.x;",
+        "let a=p.first;let b=&p;return b.second.x;",
+        "let a=p.first;let b=&mut p.first;return b.x;",
+        "let a=p.first;p.first.x=1;return 0;",
+        "if true{let a=p.first;}return p.first.x;",
+        "for i in 0..2{let a=p.first;}return 42;",
+        "for i in 0..2{let a=p.first;if true {continue;}p.first=a;}return 42;",
+        "for i in 0..2{let a=p.first;if true {break;}p.first=a;}return p.first.x;",
+        "let a=p.first;let Pair{second,..}=p;return second.x;",
+    ] {
+        let s = format!("{types}fn main()->i32{{{init}{body}}}");
+        let message = Project::new(&s).reject("E0310", "ownership");
+        assert!(
+            message.contains("field that has been moved") && message.contains("field moved here"),
+            "{message}"
+        );
+    }
+    for body in [
+        "let a=r.head;let b=r.head.first;return b.x;",
+        "let a=r.head;r.head.first=P{x:0};return 0;",
+        "let a=r.head.first;let b=r.head;return b.second.x;",
+        "let a=r.head.first;let b=&r.head;return b.second.x;",
+        "let a=r.head.first;let b=r.head.second;r.head.first=a;let next=r;return next.tail.x;",
+    ] {
+        let s = format!("{types}fn main()->i32{{{init}{nested}{body}}}");
+        Project::new(&s).reject("E0310", "ownership");
+    }
+    for body in [
+        "let a=&p.first;let b=p.first;return b.x;",
+        "let a=&mut p;let b=p.first;return b.x;",
+    ] {
+        let s = format!("{types}fn main()->i32{{{init}{body}}}");
+        Project::new(&s).reject("E0311", "ownership");
+    }
+    for (parameters, call, code) in [
+        ("a:P,b:&Pair", "p.first,&p", "E0310"),
+        ("a:&Pair,b:P", "&p,p.first", "E0311"),
+        ("a:&P,b:P", "&p.first,p.first", "E0311"),
+    ] {
+        let s=format!("{types}fn take({parameters})->i32{{return 0;}}fn main()->i32{{{init}return take({call});}}");
+        Project::new(&s).reject(code, "ownership");
+    }
+    Project::new(&format!(
+        "{types}fn read(x:Pair)->Pair{{let a=x.first;return x;}}fn main()->i32{{return 0;}}"
+    ))
+    .reject("E0310", "ownership");
+}
+
+#[test]
+fn partial_moves_in_uncalled_generic_functions_join_both_branch_and_loop_exits() {
+    let setup = "struct P<T>{x:T,y:T}fn run<T>(pair:P<T>,item:T,flag:bool)->T{let mut p=pair;";
+    for body in [
+        "let a=p.x;return p.x;",
+        "let a=p.x;let h=&p;return p.y;",
+        "let a=&p;let b=p.x;return b;",
+        "if flag{let a=p.x;}return p.x;",
+        "while flag{let a=p.x;}return p.y;",
+        "while flag{let a=p.x;if flag {continue;}p.x=a;}return p.y;",
+        "while flag{let a=p.x;if flag {break;}p.x=a;}return p.x;",
+        "if flag{let a=p.x;}else{let b=p.y;}p.x=item;return p.y;",
+        "let a=p.x;p.x=p.y;return p.y;",
+    ] {
+        let s = format!("{setup}{body}}}fn main()->i32{{return 0;}}");
+        Project::new(&s).reject("E0300", "generics");
+    }
+    for body in [
+        "let a=p.x;let b=p.y;p.y=b;p.x=a;return p.x;",
+        "if flag{let a=p.x;}else{let b=p.y;}p.x=item;return p.x;",
+        "for i in 0..3{let a=p.x;p.x=a;}return p.x;",
+        "let a=p.x;let b=&p.y;return a;",
+    ] {
+        let s = format!("{setup}{body}}}fn main()->i32{{return 42;}}");
+        Project::new(&s).run("42\n");
+    }
 }
