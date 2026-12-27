@@ -157,7 +157,12 @@ REJECT_NAMES = {
     "record-field-write-after-rhs-move",
     "copy-record-array-field",
     "owned-record-array-field-replacement",
-    "enum-match-requires-binding",
+    "enum-input-not-enum",
+    "enum-input-wrong-enum",
+    "enum-input-moved",
+    "enum-input-reuse",
+    "enum-input-alias",
+    "enum-input-missing-arm",
     "enum-wildcard-payload-rejected",
     "enum-return-type-mismatch",
     "enum-duplicate-variant",
@@ -253,12 +258,12 @@ class NativeCompilerRegistration(unittest.TestCase):
 
     def test_all_subject_cases_and_rejections_remain_active_data(self):
         cases, sources = data.load_cases(self.root)
-        self.assertEqual(len(cases), 547)
+        self.assertEqual(len(cases), 561)
         self.assertEqual(set(sources), {case["name"] for case in cases})
         self.assertEqual({case["name"] for case in cases if case["kind"] == "reject"}, REJECT_NAMES)
         self.assertEqual({kind: sum(case["kind"] == kind for case in cases)
                           for kind in ("value", "reject", "runtime")},
-                         {"value": 237, "reject": 178, "runtime": 132})
+                         {"value": 245, "reject": 183, "runtime": 133})
         self.assertEqual(len([case for case in cases if "file" in case]), 11)
         self.assertEqual(data.fixture_data_sources(self.root),
                          {self.root / row[0] for row in data.FIXTURE_INPUTS})
@@ -288,6 +293,10 @@ class NativeCompilerRegistration(unittest.TestCase):
                         (("../unregistered.ox", 1, "0" * 64), *data.FIXTURE_INPUTS[1:])):
             with self.subTest(bank=changed), patch.object(data, "FIXTURE_INPUTS", changed):
                 with self.assertRaisesRegex(RuntimeError, "inventory"):
+                    data.fixture_data_sources(self.root)
+        for length in [0, 112 * 1024 + 1]:
+            with patch.object(data, "CASES_JSON", (data.CASES_JSON[0], length, data.CASES_JSON[2])):
+                with self.assertRaisesRegex(RuntimeError, "manifest identity"):
                     data.fixture_data_sources(self.root)
         with patch.object(data, "CASES_JSON", ("compiler/native/tests/unregistered.json", 1, "0" * 64)):
             with self.assertRaisesRegex(RuntimeError, "manifest identity"):

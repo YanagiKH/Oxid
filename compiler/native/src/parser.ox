@@ -1358,10 +1358,10 @@ fn match_payload(c: &mut Compiler, aggregate: Value, variant: i32, ty: i32) -> (
 fn match_statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> () {
     let unreachable = b"  unreachable\n";
     expect(&mut *c, 63);
-    let following = token(&*c, c.cursor + 1);
-    if kind(&*c) != 1 || following.kind != 22 || local(&*c, c.cursor) < 0 { fail(&mut *c); return; }
     let was_live = c.live;
-    let aggregate = named_value(&mut *c, 0);
+    // Finish the move or call before recording the shared state of all arms.
+    let aggregate = expression(&mut *c, 1, 0);
+    if c.error != 0 { return; }
     if !is_record(aggregate.ty) { fail(&mut *c); return; }
     let type_index = record_index(aggregate.ty);
     let row = c.records[type_index];
