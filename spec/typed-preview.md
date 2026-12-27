@@ -848,8 +848,9 @@ contents, including any resources in the active enum payload or vector
 elements. The root remains initialized. A loan of a disjoint field stays
 valid. A write cannot restore a moved root.
 
-Reading a non-Copy field by value is still disallowed. To move values out
-of a record, consume it with a record pattern.
+Reading a non-Copy field by value moves that field out of its owner.
+The [partial move rules](#partial-record-moves) apply. A reference only
+permits reads by value of scalars and checked Copy fields.
 
 Call-only field and contained-array slice borrows retain the outer owner's
 lifetime and cleanup authority. Partial initialization, arrays of records,
@@ -1094,8 +1095,9 @@ independent whole-program inventories I and W, each at most 8,192, plus unchange
 1 MiB aggregate/live explicit-byte bounds and its other stricter limits; see
 [RFC 0027](../rfcs/0027-native-admission-inventories.md).
 
-Enum borrows, arrays of enums, recursive payloads,
-partial moves, equality, printing and source-visible tags are unavailable.
+Enum borrows, arrays of enums, recursive payloads, partial moves from an
+enum payload without matching, equality, printing and source-visible tags
+are unavailable.
 A match statement produces no value. Guards, wildcard patterns, alternatives
 and nested patterns are unavailable. An enum-returning `main` may check;
 run and native compile still require an original zero-argument bool/i32/unit
@@ -1467,17 +1469,52 @@ fn main() -> i32 {
 }
 ```
 
-Pass, return or replace the complete struct, or consume it with a complete
-record pattern before matching an enum field. Each payload moves once; owned
-resources are released only for the active variant. Nested structs and enums
-share the existing 64-level depth limit and must have finite, acyclic layouts.
-Borrowing an enum directly, storing references and moving just one field out
-of a struct remain unsupported.
+To match an enum field, bind it with `let value = record.item;` or use a
+record pattern. Each payload moves once. Only the active variant releases
+resources. Nested structs and enums share the 64-level depth limit and
+must have finite, acyclic layouts. Borrowing an enum directly and storing
+references remain unsupported.
 
 The joint layout pass uses a separate 8 MiB temporary storage budget before
 allocating its metadata. Native builds validate each complete incoming value
 before transferring fields; generated helper code follows declarations rather
 than expanding every path through shared nested types.
+
+## Partial record moves
+
+A non-Copy field can move out of a named owned record, including an
+immutable binding or a by-value parameter. The field must be visible,
+initialized and free of overlapping loans. A disjoint field remains usable.
+
+```text
+struct Part { n: i32 }
+struct Pair { first: Part, second: Part }
+fn sum(pair: Pair) -> i32 { return pair.first.n + pair.second.n; }
+fn main() -> i32 {
+    let mut p = Pair { first: Part { n: 20 }, second: Part { n: 22 } };
+    let first = p.first;
+    p.first = p.second;
+    p.second = first;
+    return sum(p);
+}
+```
+
+After a move, access to the moved path, any descendant or any enclosing
+value fails with E0310. This includes borrowing the whole record. Assigning
+a complete value to the missing field or an enclosing mutable place restores
+the covered fields. A write inside a missing field cannot restore it. A
+whole-owner move still requires replacement of the entire owner.
+
+A use requires initialization on every path reaching it, including loop
+backedges and early exits. Generic bodies check the same path relationships
+before instantiation. An unconstrained type parameter is treated as move-only.
+A `Copy` bound permits repeated reads. Checking a concrete instantiation
+also enforces field visibility, exact type identity and loan permissions.
+
+The selected value transfers once. Moving a field does not change the
+lifetime of a disjoint loan. Cleanup of the old owner releases only the
+resources it still owns, including on early return and runtime failure.
+References and indexed elements never grant permission to move a field.
 
 ## Record patterns
 
@@ -1862,7 +1899,8 @@ defaults, shorthand fields, spread/update syntax or implicit conversions.
 | Form | Contract |
 | --- | --- |
 | `let b = a;`, `consume(a)`, `return a;`, discarded `a;` | Move the complete owned value; the source becomes unavailable |
-| `a.field` or reference parameter `p.field` | Copy a scalar or a checked Copy record without moving the owner |
+| `a.field` from an owner | Copy a scalar or checked Copy record, or move a non-Copy field |
+| `p.field` from a reference | Copy a scalar or a checked Copy record |
 | `a.field = rhs;` | Evaluate RHS first, then require an available mutable owner or exclusive reference permission |
 | `let mut a = expr; a = replacement;` | Evaluate replacement fully, then replace the complete value of the same nominal type |
 | Reinitialize a moved mutable owner | Allowed by whole replacement; field writes cannot restore a moved owner |
@@ -1904,8 +1942,8 @@ whereas `a.field = consume(a);` fails when the final target is unavailable.
 Earlier moves and writes are not rolled back if a later operation fails; an
 unpaid store performs no write.
 
-Partial moves, moving a non-Copy field out through a read, aggregate
-equality, stored or returned references, scalar or temporary borrows, general
+Moving out through a reference, aggregate equality, stored or returned
+references, scalar or temporary borrows, general
 dereference, reference coercions, mutable parameter bindings and user
 destructors remain unavailable.
 
@@ -2305,7 +2343,7 @@ as defined above, and r be the call's number of borrowed arguments:
 | Array/slice length | `1` before consumer validation and result |
 | Bounded stdin core, capacity C and A attempted reads | `4 + C + A`; result construction and commit prepaid |
 | Bounded stdout core, capacity C and A attempted writes | `4 + C + A`; validation/staging and infallible result commit prepaid |
-| Whole replacement, non-Copy field replacement (field width), or checked Copy record read/write | `1 + 2w` |
+| Whole replacement, non-Copy field move or replacement (field width), or checked Copy record read/write | `1 + 2w` |
 | Record pattern with K owned fields, including omitted fields | `1 + 2w + K`, after scalar field reads |
 | OpenCall | `1 + owned_argument_count` |
 | Invoke | `1 + argc + X(callee) + sum(owned_argument_widths) + r(r-1)/2` |
@@ -2478,8 +2516,8 @@ identities, resource gates and source-free native execution. The historical
 [raw-consumer report](../docs/architecture/owned-consumers-validation.md) remains
 evidence for its own raw fixtures and frozen snapshot. Its counts, fuel and
 artifact hashes are not source-integration results. Ownership foundations are
-one experimental capability; stored-reference lifetimes, partial moves,
-field-disjoint loans, heap/drop semantics, unsafe/FFI contracts and complete
+an experimental capability. Stored-reference lifetimes, user-defined
+destructors, unsafe/FFI contracts and complete
 static-core or v1.0 qualification remain open.
 
 ## Experimental source-scale lexical provider

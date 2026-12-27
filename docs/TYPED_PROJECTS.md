@@ -1483,8 +1483,8 @@ repeated occurrences of a type parameter must agree.
 
 Each declaration and ordered argument list defines a distinct type, even when
 its fields have the same layout. An owned enum payload transfers ownership to
-its match binding. Reading a generic scalar field requires `T: Copy`; record
-fields otherwise keep the existing move rules. Different record fields may be
+its match binding. Reading the same generic field twice by value requires
+`T: Copy`. Different record fields may be
 [borrowed together](../rfcs/0067-disjoint-field-borrows.md), including nested
 fields and fields that own buffers or vectors. A record can move once its field
 references have ended. Whole values can also have [local reference bindings](../rfcs/0068-local-reference-bindings.md)
@@ -1492,6 +1492,28 @@ such as `let current = &mut value;`. A local reference lasts until its declaring
 block ends; `return`, `break` and `continue` also end the scopes they leave.
 Forward it to a helper with `&*current` or `&mut *current`. References cannot
 yet be returned from functions or stored in records.
+
+### Moving one field
+
+Move one field out of a record and keep using the others. This example swaps
+two points without copying either one.
+
+```oxid
+struct Point { x: i32 }
+struct Pair { left: Point, right: Point }
+
+fn main() -> i32 {
+    let mut pair = Pair { left: Point { x: 20 }, right: Point { x: 22 } };
+    let saved = pair.left;
+    pair.left = pair.right;
+    pair.right = saved;
+    return pair.left.x + pair.right.x;
+}
+```
+
+After `let saved = pair.left;`, you can still read `pair.right`.
+Fill both fields before passing the whole pair to a function. A reference
+lets you inspect a record, but you need to own it to take a non-Copy field.
 
 ### Keeping selected fields
 

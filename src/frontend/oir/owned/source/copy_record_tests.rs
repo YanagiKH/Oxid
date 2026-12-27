@@ -177,19 +177,19 @@ fn checked_copy_fields_work_in_generic_bodies_and_concrete_substitutions() {
 }
 
 #[test]
-fn checked_copy_fields_reject_unmarked_or_unavailable_sources() {
+fn checked_copy_fields_reject_unavailable_and_borrowed_sources() {
     for main in [
         "fn main()->i32{return 0;}",
         "fn main()->i32{let p=hidden::<i32>(H{p:P{x:42}});return p.x;}",
     ] {
         let source = format!(
-            "struct P{{x:i32}}struct H{{p:P}}fn hidden<T:Copy>(h:H)->P{{return h.p;}}{main}"
+            "struct P{{x:i32}}struct H{{p:P}}fn hidden<T:Copy>(h:H)->P{{let old=h.p;return h.p;}}{main}"
         );
         let errors = source_error(&source);
         assert_eq!(errors[0].code, "E0300", "{source}: {errors:?}");
         assert_eq!(
             errors[0].message,
-            "cannot move an owned record field in a generic function"
+            "use of a moved value in generic function"
         );
     }
     for (source, code) in [
@@ -508,4 +508,112 @@ fn owned_field_replacement_checks_path_permissions_and_temporary_ownership() {
             );
         }
     });
+}
+
+#[test]
+fn partial_move_raw_proof_requires_exclusive_path_access_and_fresh_destination() {
+    let text = "struct P{x:i32}struct Q{x:i32}struct H{p:P,q:P,r:Q,n:i32}\
+        fn main()->i32{let h=H{p:P{x:20},q:P{x:22},r:Q{x:1},n:2};let v=h.p;return v.x+h.q.x;}";
+    with_typed(text, |typed, map| {
+        let witness = verified::verify_owned(lower::lower(typed).unwrap(), map).unwrap();
+        assert_eq!(
+            execute::run(&witness, typed.entry()).unwrap(),
+            Scalar::I32(42)
+        );
+        for mutation in 0..11 {
+            let mut raw = lower::lower(typed).unwrap();
+            let f = &mut raw.functions[0];
+            let statement = f
+                .blocks
+                .iter_mut()
+                .flat_map(|b| &mut b.statements)
+                .find(|s| matches!(s.kind, OwnedInstruction::MoveFieldInitialize { .. }))
+                .unwrap();
+            let OwnedInstruction::MoveFieldInitialize {
+                destination,
+                base,
+                path,
+            } = &mut statement.kind
+            else {
+                unreachable!()
+            };
+            let AccessBase::Owner(root) = *base else {
+                unreachable!()
+            };
+            match mutation {
+                0 => path.clear(),
+                1 => path[0].index = 1, // Would invalidate the subsequent h.q.x read.
+                2 => path[0].index = 2,
+                3 => path[0].index = 3,
+                4 => path[0].index = usize::MAX,
+                5 => *base = AccessBase::Owner(*destination),
+                6 => *destination = OwnerPlaceId(usize::MAX),
+                7 => *destination = root,
+                8 => f.owners[destination.0].kind = OwnerKind::Local { mutable: false },
+                9 => {
+                    statement.kind = OwnedInstruction::CopyFieldInitialize {
+                        destination: *destination,
+                        base: *base,
+                        path: path.clone(),
+                    }
+                }
+                10 => *base = AccessBase::Parameter(ReferenceParamId(0)),
+                _ => unreachable!(),
+            }
+            let error = verified::verify_owned(raw, map).expect_err("malformed field transfer");
+            if mutation == 1 {
+                assert_eq!(
+                    error.kind,
+                    OwnedFailureKind::Ownership(Violation::MissingField)
+                );
+                assert!(error.related.get().is_some());
+            }
+        }
+    });
+}
+
+#[test]
+fn partial_move_branch_joins_match_the_set_of_unrestored_fields() {
+    // A field may be used only if it is available on both incoming paths.
+    // Check the verifier against a two-bit model, including whole-root loans.
+    let take = ["", "let x=r.a;", "let y=r.b;", "let x=r.a;let y=r.b;"];
+    let put = [
+        "",
+        "r.a=P{x:20};",
+        "r.b=P{x:22};",
+        "r.b=P{x:22};r.a=P{x:20};",
+    ];
+    for (left, then_arm) in take.iter().enumerate() {
+        for (right, else_arm) in take.iter().enumerate() {
+            for (restored, writes) in put.iter().enumerate() {
+                for (needs, result) in [(1, "r.a.x+22"), (2, "20+r.b.x"), (3, "read(&r)")] {
+                    let text = format!(
+                        "struct P{{x:i32}}struct R{{a:P,b:P}}\
+                        fn read(r:&R)->i32{{return r.a.x+r.b.x;}}\
+                        fn main()->i32{{let mut r=R{{a:P{{x:20}},b:P{{x:22}}}};\
+                        if true{{{then_arm}}}else{{{else_arm}}}{writes}return {result};}}"
+                    );
+                    with_typed(&text, |typed, map| {
+                        let proof = verified::verify_owned(lower::lower(typed).unwrap(), map);
+                        if (left | right) & !restored & needs == 0 {
+                            let witness = proof.unwrap_or_else(|e| panic!("{text}: {e:?}"));
+                            assert_eq!(
+                                execute::run(&witness, typed.entry()).unwrap(),
+                                Scalar::I32(42),
+                                "{text}"
+                            );
+                        } else {
+                            let error = proof.expect_err(&text);
+                            assert_eq!(
+                                error.kind,
+                                OwnedFailureKind::Ownership(Violation::MissingField),
+                                "{text}"
+                            );
+                            assert!(error.related.get().is_some(), "{text}");
+                        }
+                    });
+                }
+            }
+        }
+    }
 }

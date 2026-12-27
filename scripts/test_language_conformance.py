@@ -12,9 +12,9 @@ import verify_language_conformance as checks
 class ConformanceTests(unittest.TestCase):
     def test_reviewed_examples_stay_present(self):
         cases = checks.load_cases()
-        self.assertEqual(len({row["section"] for row in cases}), 37)
+        self.assertEqual(len({row["section"] for row in cases}), 38)
         self.assertEqual({key: sum(key in row for row in cases) for key in checks.OUTCOMES},
-                         {"value": 92, "reject": 42, "runtime": 24, "process": 11})
+                         {"value": 103, "reject": 48, "runtime": 24, "process": 11})
         self.assertTrue(any("helper" in row and "value" in row for row in cases))
         self.assertTrue(any("helper" in row and "reject" in row for row in cases))
 

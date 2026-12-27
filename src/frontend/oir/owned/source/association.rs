@@ -494,6 +494,7 @@ fn function(
                 | OwnedInstruction::CopyFieldInitialize { .. }
                 | OwnedInstruction::CopyFieldWrite { .. }
                 | OwnedInstruction::ReplaceField { .. }
+                | OwnedInstruction::MoveFieldInitialize { .. }
                 | OwnedInstruction::CopyInitialize { .. }
                 | OwnedInstruction::MoveInitialize { .. }
                 | OwnedInstruction::Replace { .. }

@@ -1951,6 +1951,7 @@ fn diagnostic_occurrences<W: PlanWitness>(
                     statement.kind,
                     OwnedInstruction::DestructureRecord { .. }
                         | OwnedInstruction::ReplaceField { .. }
+                        | OwnedInstruction::MoveFieldInitialize { .. }
                 ) {
                     let span = plan::instruction_span(statement);
                     visit(FailureKind::ResourceDescriptor, span)?;
@@ -2979,6 +2980,7 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
                         )?;
                         None
                     }
+                    OwnedInstruction::MoveFieldInitialize { destination, .. } => Some(destination),
                     OwnedInstruction::MoveInitialize { source, .. }
                     | OwnedInstruction::Replace { source, .. }
                     | OwnedInstruction::ReplaceField { source, .. }
@@ -4448,6 +4450,7 @@ fn continuation<W: PlanWitness>(
         OwnedInstruction::CopyInitialize { .. }
         | OwnedInstruction::CopyFieldInitialize { .. }
         | OwnedInstruction::CopyFieldWrite { .. }
+        | OwnedInstruction::MoveFieldInitialize { .. }
         | OwnedInstruction::ReplaceField { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. } => Continuation::Aggregate,
@@ -5828,6 +5831,28 @@ fn emit_statement<W: PlanWitness>(
                 aggregate,
                 &input,
                 TransferIntent::Move(&output),
+                (diagnostics, plan::instruction_span(statement)),
+            );
+            writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();
+        }
+        OwnedInstruction::MoveFieldInitialize {
+            destination,
+            base,
+            path,
+        } => {
+            let aggregate = f.owners[destination.0].aggregate();
+            let (selected, offset) = projection(plan, f, *base, path);
+            assert_eq!(selected, ValueTy::Owned(aggregate));
+            let root = base_pointer(out, f, name, *base);
+            let field = field_pointer(out, &format!("{name}_source"), &root, offset);
+            // The normal owning transfer empties moved resource descriptors
+            // in place, so later cleanup of the enclosing owner is safe.
+            transfer_checked(
+                out,
+                plan,
+                name,
+                aggregate,
+                (&field, &format!("%o{}", destination.0)),
                 (diagnostics, plan::instruction_span(statement)),
             );
             writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();

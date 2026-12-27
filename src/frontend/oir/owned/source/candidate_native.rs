@@ -171,6 +171,7 @@ fn kind(statement: &OwnedInstruction) -> &'static str {
         OwnedInstruction::CopyFieldInitialize { .. } => "CopyFieldInitialize",
         OwnedInstruction::CopyFieldWrite { .. } => "CopyFieldWrite",
         OwnedInstruction::ReplaceField { .. } => "ReplaceField",
+        OwnedInstruction::MoveFieldInitialize { .. } => "MoveFieldInitialize",
         OwnedInstruction::CopyInitialize { .. } => "CopyInitialize",
         OwnedInstruction::MoveInitialize { .. } => "MoveInitialize",
         OwnedInstruction::Replace { .. } => "Replace",

@@ -606,6 +606,7 @@ impl<'a, 'b> Walk<'a, 'b> {
         if !matches!(kind, OwnedInstruction::Scalar(_)) {
             self.counts.ownership_active = true;
         }
+        self.counts.moves_fields |= matches!(kind, OwnedInstruction::MoveFieldInitialize { .. });
         if matches!(
             kind,
             OwnedInstruction::PrepareScalar { .. }
@@ -1655,7 +1656,8 @@ impl<'a, 'b> Walk<'a, 'b> {
                 }
                 source::ExprKind::FieldRead { base, .. }
                 | source::ExprKind::IndexRead { base, .. } => {
-                    if !self.view.is_copy(record) {
+                    let copy = self.view.is_copy(record);
+                    if !copy && !matches!(expression.kind, source::ExprKind::FieldRead { .. }) {
                         return Err(invariant(span));
                     }
                     let destination = self.owner(record, OwnerKind::Temporary, span)?;
@@ -1677,6 +1679,13 @@ impl<'a, 'b> Walk<'a, 'b> {
                                 base,
                                 path,
                                 index: self.operand(index)?,
+                            }
+                        }
+                        source::ExprKind::FieldRead { .. } if !copy => {
+                            OwnedInstruction::MoveFieldInitialize {
+                                destination,
+                                base,
+                                path,
                             }
                         }
                         _ => OwnedInstruction::CopyFieldInitialize {

@@ -1058,6 +1058,7 @@ impl fmt::Display for Instruction<'_> {
             I::CopyFieldInitialize { .. }
             | I::CopyFieldWrite { .. }
             | I::ReplaceField { .. }
+            | I::MoveFieldInitialize { .. }
             | I::CopyInitialize { .. }
             | I::CopyIndexInitialize { .. }
             | I::CopyIndexWrite { .. } => {

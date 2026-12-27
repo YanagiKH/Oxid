@@ -3482,10 +3482,10 @@ fn expression_type(
                 paid,
             )?;
             let ty = program.records()[projection.field.record.0].fields[projection.field.index].ty;
-            if !copy_field(program, ty) {
+            if !copy_field(program, ty) && !matches!(projection.base, AccessBase::Owner(_)) {
                 return Err(error(
                     "E0305",
-                    "field reads require a scalar or Copy record; move or borrow the whole root",
+                    "cannot move a field out of a borrowed record",
                     *field_span,
                 ));
             }

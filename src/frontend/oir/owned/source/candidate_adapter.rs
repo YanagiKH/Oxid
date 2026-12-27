@@ -343,6 +343,7 @@ fn instruction(value: &OwnedInstruction) -> String {
         OwnedInstruction::CopyFieldInitialize { .. }
         | OwnedInstruction::CopyFieldWrite { .. }
         | OwnedInstruction::ReplaceField { .. }
+        | OwnedInstruction::MoveFieldInitialize { .. }
         | OwnedInstruction::CopyInitialize { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. }

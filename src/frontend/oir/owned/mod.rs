@@ -384,6 +384,13 @@ enum OwnedInstruction {
         field: FieldId,
         value: Operand,
     },
+    /// Transfer one non-Copy field of an owner to a fresh temporary.
+    /// The field and its ancestors remain unavailable until restored.
+    MoveFieldInitialize {
+        destination: OwnerPlaceId,
+        base: AccessBase,
+        path: Vec<FieldId>,
+    },
     /// Read a nonempty path to a Copy record without moving its parent.
     CopyFieldInitialize {
         destination: OwnerPlaceId,
@@ -525,6 +532,7 @@ enum Malformed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Violation {
     Unavailable,
+    MissingField,
     Lifetime,
     Initialization,
     Permission,

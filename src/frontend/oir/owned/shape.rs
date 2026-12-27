@@ -1221,6 +1221,11 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                     base: authority,
                     path,
                 }
+                | OwnedInstruction::MoveFieldInitialize {
+                    destination: value,
+                    base: authority,
+                    path,
+                }
                 | OwnedInstruction::CopyFieldWrite {
                     source: value,
                     base: authority,
@@ -1242,7 +1247,22 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                     };
                     let replacing =
                         matches!(instruction.kind, OwnedInstruction::ReplaceField { .. });
-                    if path.is_empty() || d.core().is_copy(selected) == replacing {
+                    let moving = matches!(
+                        instruction.kind,
+                        OwnedInstruction::MoveFieldInitialize { .. }
+                    );
+                    if moving {
+                        let AccessBase::Owner(root) = *authority else {
+                            return Err(bad(Malformed::OwnerClass, s));
+                        };
+                        if !matches!(
+                            ordinary(f, root, s)?.kind,
+                            OwnerKind::Local { .. } | OwnerKind::Parameter { .. }
+                        ) {
+                            return Err(bad(Malformed::OwnerClass, s));
+                        }
+                    }
+                    if path.is_empty() || d.core().is_copy(selected) == (replacing || moving) {
                         return Err(bad(Malformed::Type, s));
                     }
                     let owner = ordinary(f, *value, s)?;
@@ -1258,10 +1278,12 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                         return Err(bad(Malformed::OwnerClass, s));
                     }
                     same_aggregate(d, owner.aggregate(), selected, Malformed::Type, s)?;
-                    if matches!(
-                        instruction.kind,
-                        OwnedInstruction::CopyFieldInitialize { .. }
-                    ) {
+                    if moving
+                        || matches!(
+                            instruction.kind,
+                            OwnedInstruction::CopyFieldInitialize { .. }
+                        )
+                    {
                         if !matches!(owner.kind, OwnerKind::Temporary) {
                             return Err(bad(Malformed::OwnerClass, s));
                         }
