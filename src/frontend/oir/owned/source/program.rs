@@ -106,14 +106,13 @@ pub(in crate::frontend::oir) fn check_enum_session(
     let facts = index::collect_originals(owner, IndexLimits::default(), &work, &mut allocator)
         .map_err(|error| vec![*error])?;
     let index = facts.finish(&work, &mut allocator)?;
+    if let Some(cache) = cache {
+        return typeck::check_index_session(&index, &work, &mut allocator, cache);
+    }
     let typed = if resolve::requires_paid_source(&index) {
         resolve::type_enum_source(&index, &work, &mut allocator)?
     } else {
-        let resolved = resolve::resolve_project(&index, &work)?;
-        if let Some(cache) = cache {
-            return typeck::check_session(resolved, cache);
-        }
-        typeck::check(resolved)?
+        typeck::check(resolve::resolve_project(&index, &work)?)?
     };
     let entry = typed.entry();
     Ok((check_typed(&typed)?, entry))

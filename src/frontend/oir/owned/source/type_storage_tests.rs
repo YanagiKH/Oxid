@@ -3424,3 +3424,49 @@ fn c3_t0_match_child_branch_roles_are_typed_and_charged() {
         count_carrier_bytes()
     );
 }
+
+#[test]
+fn transferred_function_quotas_are_exact_atomic_and_single_use() {
+    let fresh = || {
+        let counts = one();
+        let mut storage = PaidStorage::new(&counts);
+        storage.slots[Kind::Bodies as usize] = 0;
+        storage.requests[Kind::Bodies as usize] = 0;
+        FunctionQuota {
+            ordinal: 0,
+            counts,
+            storage,
+        }
+    };
+    let at = origin();
+    let width = size_of::<FieldId>();
+    let mut reused = ReusedStorage::default();
+    let mut quota = fresh();
+    for (paths, bytes) in [(1, 0), (1, width - 1), (1, 65 * width), (usize::MAX, 0)] {
+        assert!(quota.transfer(&mut reused, paths, bytes, at).is_err());
+        assert_eq!(reused, ReusedStorage::default());
+        assert_eq!(quota.storage, fresh().storage);
+    }
+    quota.transfer(&mut reused, 1, 2 * width, at).unwrap();
+    assert_eq!(reused.path_vectors, 1);
+    assert_eq!(reused.path_fields, 2);
+    assert_eq!(reused.slots, fresh().storage.slots);
+    assert_eq!(reused.requests, fresh().storage.requests);
+    quota.complete(&WorkMeter::default(), at).unwrap();
+    let once = reused.clone();
+    assert!(quota.transfer(&mut reused, 1, width, at).is_err());
+    assert_eq!(reused, once);
+    for k in 1..KINDS {
+        let mut partial = fresh();
+        partial.storage.requests[k] -= 1;
+        assert!(partial.transfer(&mut reused, 0, 0, at).is_err());
+        assert_eq!(reused, once);
+        let mut full = fresh();
+        let mut overflow = once.clone();
+        overflow.slots[k] = usize::MAX;
+        let before = overflow.clone();
+        assert!(full.transfer(&mut overflow, 0, 0, at).is_err());
+        assert_eq!(overflow, before);
+        assert_eq!(full.storage, fresh().storage);
+    }
+}

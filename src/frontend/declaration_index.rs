@@ -5,6 +5,7 @@
 pub(in crate::frontend) mod editor_completion;
 mod enum_views;
 mod generics;
+pub(super) use generics::SessionTypes;
 mod resource;
 mod sealed;
 mod source_owner;
