@@ -1493,6 +1493,25 @@ block ends; `return`, `break` and `continue` also end the scopes they leave.
 Forward it to a helper with `&*current` or `&mut *current`. References cannot
 yet be returned from functions or stored in records.
 
+### Keeping selected fields
+
+Use `..` at the end of a pattern to skip the fields you do not need.
+Here `first: number` names the first field `number`.
+
+```oxid
+struct Pair<A, B> { first: A, second: B }
+
+fn main() -> i32 {
+    let pair = Pair { first: 42, second: [1, 2] };
+    let Pair { first: number, .. } = pair;
+    return number;
+}
+```
+
+This consumes `pair`. Any skipped buffers and files are released before
+the next statement. To keep the original record, read its scalar fields or
+borrow the owned values you need.
+
 ### Replacing a field
 
 Assign a new value of the same type to a mutable field. This example

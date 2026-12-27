@@ -1144,13 +1144,13 @@ fn check_impl<const OWNED_VECTOR: bool>(
             }
         }
         for block in &declaration.blocks {
-            for statement in &block.statements {
+            for (position, statement) in block.statements.iter().enumerate() {
                 let OwnedInstruction::DestructureRecord { source, ref fields } = statement.kind
                 else {
                     continue;
                 };
                 let typed = typed.ok_or_else(bad)?;
-                let (record, pattern, initializer) =
+                let (record, pattern, rest, initializer) =
                     index.source_record_pattern(id, statement.span, typed.work())?;
                 let source_decl = declaration.owners.get(source.0).ok_or_else(bad)?;
                 if source_decl.aggregate() != AggregateTy::Record(record)
@@ -1240,6 +1240,61 @@ fn check_impl<const OWNED_VECTOR: bool>(
                             }
                         }
                         _ => return Err(bad()),
+                    }
+                }
+                if let Some(at) = rest {
+                    // Reconstruct the omitted set from the original syntax
+                    // and nominal declaration, including non-public fields.
+                    let first = owned;
+                    for (ordinal, member) in record_ast.fields.iter().enumerate() {
+                        typed.work().debit(
+                            pattern.len() as u64 + 1,
+                            at,
+                            "omitted record pattern field identity",
+                        )?;
+                        let name = index.sources().text(member.name)?;
+                        if pattern
+                            .iter()
+                            .any(|field| index.sources().text(field.field).ok() == Some(name))
+                        {
+                            continue;
+                        }
+                        let field = FieldId {
+                            record,
+                            index: ordinal,
+                        };
+                        let ty = index.instantiated_record_field(field, member.ty, typed.work())?;
+                        let ParameterTy::Value(value) = ty else {
+                            return Err(bad());
+                        };
+                        let ValueTy::Owned(aggregate) = value else {
+                            continue;
+                        };
+                        let (actual, destination) = fields.get(owned).ok_or_else(bad)?;
+                        let target = declaration.owners.get(destination.0).ok_or_else(bad)?;
+                        if *actual != field
+                            || target.aggregate() != aggregate
+                            || target.span != at
+                            || target.kind != (OwnerKind::Local { mutable: false })
+                        {
+                            return Err(bad());
+                        }
+                        owned += 1;
+                    }
+                    for (offset, (_, destination)) in fields[first..owned].iter().rev().enumerate()
+                    {
+                        typed
+                            .work()
+                            .debit(1, at, "omitted record pattern cleanup")?;
+                        let cleanup = block
+                            .statements
+                            .get(position + offset + 1)
+                            .ok_or_else(bad)?;
+                        if cleanup.span != statement.span
+                            || !matches!(cleanup.kind, OwnedInstruction::StorageEnd(actual) if actual == *destination)
+                        {
+                            return Err(bad());
+                        }
                     }
                 }
                 if owned != fields.len() {

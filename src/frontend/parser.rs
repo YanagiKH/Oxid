@@ -1744,8 +1744,32 @@ impl Parser<'_> {
                     return Err(self.error("record patterns declare immutable bindings"));
                 }
                 let mut fields = Vec::new();
+                let mut rest = None;
                 while self.peek().kind != Kind::RBrace {
                     self.node()?;
+                    if self.peek().kind == Kind::Dot {
+                        if !self.double_dot() {
+                            return Err(self.diagnostic(
+                                "E0100",
+                                "parse",
+                                "write `..` to omit the remaining fields",
+                                Some(self.peek().span),
+                            ));
+                        }
+                        let start = self.bump().span.start;
+                        let end = self.bump().span.end;
+                        rest = Some(self.source.span(start, end));
+                        self.take(Kind::Comma);
+                        if self.peek().kind != Kind::RBrace {
+                            return Err(self.diagnostic(
+                                "E0100",
+                                "parse",
+                                "record pattern `..` must appear last",
+                                Some(self.peek().span),
+                            ));
+                        }
+                        break;
+                    }
                     let field = self
                         .expect(Kind::Ident, "expected record pattern field")?
                         .span;
@@ -1770,6 +1794,7 @@ impl Parser<'_> {
                 StmtKind::DestructureRecord {
                     record: path,
                     fields,
+                    rest,
                     init: self.expression(0, LiteralContext::Allowed)?,
                 }
             } else {

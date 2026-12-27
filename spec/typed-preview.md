@@ -1481,28 +1481,30 @@ than expanding every path through shared nested types.
 
 ## Record patterns
 
-Use a complete record pattern to consume a struct and bind its fields:
+Use a record pattern to bind fields from a struct. A final `..` omits any
+remaining fields. Without it the pattern must name every field.
 
 ```text
-struct Cell<T> { value: T }
-fn take<T>(cell: Cell<T>) -> T {
-    let Cell { value } = cell;
+struct Pair<A, B> { first: A, second: B }
+fn take<A, B>(pair: Pair<A, B>) -> A {
+    let Pair { first: value, .. } = pair;
     return value;
 }
 ```
 
-Every field must appear exactly once. Fields can appear in any order and can
+Name each selected field once. Fields can appear in any order and can
 be renamed, as in `let Pair { second: right, first: left } = pair;`.
 Bindings are immutable and their types come from the initializer, including
-generic arguments. Qualified struct names and field visibility follow the
-same rules as construction.
+generic arguments. Qualified struct names and named fields require the same
+visibility as in a constructor. Private fields can be omitted.
 
-The initializer runs once. The pattern consumes the complete struct; the old
-binding is unavailable afterward. Owned fields transfer to separate bindings,
-and unused bindings release their resources at the end of their scope. Scalar
-fields retain their concrete scalar behavior. `let Empty {} = value;` consumes
-an empty struct. Reference initializers, partial patterns with `..`, nested
-patterns and `let mut` patterns are not supported.
+The initializer runs once. A non-Copy value moves into the pattern, so the
+previous binding becomes unavailable even with `..`. A Copy value remains
+usable. Selected owned fields transfer to separate bindings. Omitted owned
+fields are released in reverse declaration order before the next statement.
+No name or reference is introduced for them. `let Pair { .. } = pair;`
+selects nothing. `let Empty {} = value;` consumes an empty struct.
+Reference initializers, nested patterns and `let mut` patterns are unsupported.
 
 ## Grammar
 
@@ -1576,7 +1578,8 @@ array_base     := name | field_path
 decimal        := ASCII_DIGIT+
 byte_string    := "b" '"' byte_string_contents '"'
 field_inits    := name ":" expression ("," name ":" expression)* ","?
-record_bindings := record_binding ("," record_binding)* ","?
+record_bindings := ".." ","?
+                 | record_binding ("," record_binding)* ("," (".." ","?)?)?
 record_binding := name (":" name)?
 arguments      := argument ("," argument)*
 argument       := expression | borrow_argument
@@ -2303,11 +2306,14 @@ as defined above, and r be the call's number of borrowed arguments:
 | Bounded stdin core, capacity C and A attempted reads | `4 + C + A`; result construction and commit prepaid |
 | Bounded stdout core, capacity C and A attempted writes | `4 + C + A`; validation/staging and infallible result commit prepaid |
 | Whole replacement, non-Copy field replacement (field width), or checked Copy record read/write | `1 + 2w` |
-| Complete record pattern with K owned fields | `1 + 2w + K`, after scalar field reads |
+| Record pattern with K owned fields, including omitted fields | `1 + 2w + K`, after scalar field reads |
 | OpenCall | `1 + owned_argument_count` |
 | Invoke | `1 + argc + X(callee) + sum(owned_argument_widths) + r(r-1)/2` |
 | Scalar return | `1 + P + L + C + R` |
 | Owned return | `scalar_return_charge + w(returned_owner)` |
+
+Omitted owned fields incur the same storage and cleanup charges as named
+owned fields. Omitted scalars need no field read.
 
 Array literal operands retain their own left-to-right evaluation costs before
 construction. Indexed writes evaluate the complete RHS before the index;

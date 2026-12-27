@@ -2552,19 +2552,18 @@ impl<'a, 'b> Walk<'a, 'b> {
                 }
                 source::StmtKind::IndexAssign { .. } => return Err(invariant(s)),
                 source::StmtKind::DestructureRecord {
-                    ref fields, init, ..
+                    record,
+                    ref fields,
+                    rest,
+                    init,
                 } => {
                     let EvaluatedValue::Owned(source) = self.value(init)? else {
                         return Err(invariant(s));
                     };
-                    let owned = fields
+                    let declared = self.view.pattern_fields(record);
+                    let owned = declared
                         .iter()
-                        .filter(|field| {
-                            matches!(
-                                self.view.binding_ty(field.binding),
-                                ParameterTy::Value(ValueTy::Owned(_))
-                            )
-                        })
+                        .filter(|field| matches!(field.ty, ValueTy::Owned(_)))
                         .count();
                     self.counts.destructured_fields = u32::try_from(budget::add(
                         self.counts.destructured_fields as usize,
@@ -2625,6 +2624,31 @@ impl<'a, 'b> Walk<'a, 'b> {
                             _ => return Err(invariant(field.span)),
                         }
                     }
+                    // Keep the verified transfer exhaustive. Give each omitted
+                    // owned field a fresh slot with no source binding, then
+                    // end those slots before evaluating the next statement.
+                    let hidden_start = self.counts.owners;
+                    if let Some(at) = rest {
+                        for member in declared {
+                            let ValueTy::Owned(aggregate) = member.ty else {
+                                continue;
+                            };
+                            if fields.iter().any(|field| field.field == member.id) {
+                                continue;
+                            }
+                            let destination =
+                                self.owner(aggregate, OwnerKind::Local { mutable: false }, at)?;
+                            if self.output.is_some() {
+                                budget::append(
+                                    &mut destinations,
+                                    (member.id, destination),
+                                    owned,
+                                    at,
+                                )?;
+                            }
+                            self.statement(OwnedInstruction::StorageLive(destination), s, at, s)?;
+                        }
+                    }
                     self.statement(
                         OwnedInstruction::DestructureRecord {
                             source,
@@ -2634,6 +2658,11 @@ impl<'a, 'b> Walk<'a, 'b> {
                         s,
                         s,
                     )?;
+                    if let Some(at) = rest {
+                        for owner in (hidden_start..self.counts.owners).rev() {
+                            self.end_value(OwnerPlaceId(owner), s, at, s)?;
+                        }
+                    }
                     self.end_value(source, s, f.expressions[init.0].span, s)?;
                 }
                 source::StmtKind::BorrowElementLet {

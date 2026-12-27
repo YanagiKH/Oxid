@@ -198,6 +198,7 @@ pub(super) enum StmtKind {
     DestructureRecord {
         record: RecordId,
         fields: Vec<RecordPatternField>,
+        rest: Option<Span>,
         init: ExprId,
     },
     /// Dispatch on a named owner or on the result of evaluating one expression.

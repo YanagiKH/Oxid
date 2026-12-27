@@ -13,6 +13,7 @@ use crate::frontend::lexer::{Kind as TokenKind, Token};
 use crate::frontend::oir::owned_types::FixedArrayTy;
 use nominal::Nominals;
 
+type SourcePattern<'a> = (RecordId, &'a [ast::RecordPatternField], Option<Span>, Span);
 const MAX_INSTANCES: usize = 1024;
 const MAX_DEPTH: usize = 64;
 const MAX_STORAGE: usize = 8 * 1024 * 1024;
@@ -1505,7 +1506,7 @@ impl DeclarationIndex<'_> {
         caller: DefId,
         span: Span,
         work: &WorkMeter,
-    ) -> Result<(RecordId, &[ast::RecordPatternField], Span), Box<Diagnostic>> {
+    ) -> Result<SourcePattern<'_>, Box<Diagnostic>> {
         let (key, module) = self.function(caller)?;
         let program = self.sources().ast(module)?;
         for block in &program.functions[key.index].blocks {
@@ -1517,6 +1518,7 @@ impl DeclarationIndex<'_> {
                 let StmtKind::DestructureRecord {
                     record,
                     fields,
+                    rest,
                     init,
                 } = &statement.kind
                 else {
@@ -1545,6 +1547,7 @@ impl DeclarationIndex<'_> {
                 return Ok((
                     self.instantiated_record_pattern(caller, span, template, work)?,
                     fields,
+                    *rest,
                     initializer,
                 ));
             }
@@ -2214,6 +2217,7 @@ impl<'a, 's> Walker<'a, 's> {
                 StmtKind::DestructureRecord {
                     record,
                     fields,
+                    rest,
                     init,
                 } => {
                     reject_parameter_base(
@@ -2244,7 +2248,7 @@ impl<'a, 's> Walker<'a, 's> {
                     }
                     let (key, module) = self.index.template_record(template)?;
                     let declaration = &self.index.sources().ast(module)?.records[key.index];
-                    if fields.len() != declaration.fields.len() {
+                    if rest.is_none() && fields.len() != declaration.fields.len() {
                         return Err(error(
                             "record pattern must bind every field",
                             statement.span,

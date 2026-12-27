@@ -1106,6 +1106,57 @@
       "source": "struct P{x:i32} struct H{p:P}\nstruct Q{x:i32}\nfn main()->i32{let mut h=H{p:P{x:0}};h.p=Q{x:2};return 0;}\n",
       "reject": "E0300",
       "at": "Q{x:2}"
+    },
+    {
+      "name": "rest-pattern-named",
+      "section": "Record patterns",
+      "source": "struct Config { code: i32, data: [i32;2], name: char }\nfn main() -> i32 {\n    let config = Config { code: 99, data: [20,22], name: '雪' };\n    let Config { data: pair, .., } = config;\n    return pair[0] + pair[1];\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-option",
+      "section": "Record patterns",
+      "source": "enum Option<T> { Some(T), None }\nstruct Pair<T> { first: T, second: T }\nfn read<T>(x: Option<Pair<T>>) -> Option<T> {\n    let Pair { second, .. } = x?;\n    return Option::Some(second);\n}\nfn main() -> i32 {\n    match read(Option::Some(Pair { first: [0], second: [42] })) {\n        Option::Some(data) => { return data[0]; },\n        Option::None => { return 1; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-copy",
+      "section": "Record patterns",
+      "source": "#[derive(Copy)]\nstruct Point { x: i32, y: i32 }\nfn main() -> i32 {\n    let p = Point { x: 20, y: 22 };\n    let Point { x, .. } = p;\n    let Point { .. } = p;\n    return p.y + x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-vectors",
+      "section": "Record patterns",
+      "source": "use alloc::vec::Vec;\nuse alloc::vec::new;\nuse alloc::vec::try_reserve;\nuse alloc::vec::push_reserved;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::new as make;\nstruct Job { payload: ByteBuf }\nstruct Queue { items: Vec<Job>, total: i32 }\nfn generate() -> Queue {\n    let mut items = new::<Job>();\n    try_reserve(&mut items, 1);\n    push_reserved(&mut items, Job { payload: make() });\n    return Queue { items: items, total: 42 };\n}\nfn main() -> i32 {\n    let Queue { total, .. } = generate();\n    let Queue { .. } = generate();\n    return total;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-drop",
+      "section": "Record patterns",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::try_resize;\nenum Extra { Missing, Present(ByteBuf) }\nstruct Package<T> { left: ByteBuf, value: T, extra: Extra, code: i32 }\nfn data(n: i32) -> ByteBuf {\n    let mut bytes = new();\n    try_resize(&mut bytes, n, 3u8);\n    return bytes;\n}\nfn unpack<T>(item: Package<T>) -> T {\n    let Package { value: kept, .. } = item;\n    let scratch = data(3072);\n    if len(&scratch) != 3072 { let zero = 0; let fail = 1 / zero; }\n    return kept;\n}\nfn main() -> i32 {\n    let x = unpack(Package { left: data(1024), value: data(42), extra: Extra::Present(data(1024)), code: 5 });\n    return len(&x);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-moved",
+      "section": "Record patterns",
+      "source": "struct Point{x:i32,y:i32}\nfn main()->i32{let p=Point{x:20,y:22};let Point{x,..}=p;return p.y;}\n",
+      "reject": "E0310",
+      "at": "p.y"
+    },
+    {
+      "name": "rest-pattern-unknown",
+      "section": "Record patterns",
+      "source": "struct Point{x:i32,y:i32}\nfn main()->i32{let p=Point{x:20,y:22};let Point{z,..}=p;return 0;}\n",
+      "reject": "E0300",
+      "at": "z,.."
+    },
+    {
+      "name": "rest-pattern-misplaced",
+      "section": "Record patterns",
+      "source": "struct Point{x:i32,y:i32}\nfn main()->i32{let p=Point{x:20,y:22};let Point{..,x}=p;return x;}\n",
+      "reject": "E0100",
+      "at": "x}=p"
     }
   ]
 }
