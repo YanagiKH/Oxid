@@ -332,6 +332,11 @@ fn verify_callback_clients(
             "1000000",
             "shared",
         ),
+        ("two_rows", "crate::answer", "release", "8", "shared"),
+        ("one_short", "crate::answer", "dev", "7", "shared"),
+        ("before_division", "crate::ratio", "release", "18", "shared"),
+        ("before_return", "crate::ratio", "dev", "19", "shared"),
+        ("two_divisions", "crate::ratio", "release", "20", "shared"),
         ("limited", "crate::ratio", "dev", "12", "shared"),
         ("batch_archive", "crate::ratio", "dev", "1000000", "static"),
     ] {
@@ -591,6 +596,65 @@ fn verify_callback_clients(
             let mut out = [0;2];
             lib.batch(&[[6,2],[-6,2]], &mut out).unwrap();
             assert_eq!(out, [1,0]);
+        "#,
+        ),
+        (
+            "two_rows",
+            r#"
+            let mut out = [-1;3];
+            lib.batch(&[[],[]], &mut out[..2]).unwrap();
+            assert_eq!(out, [42,42,-1]);
+            out.fill(-1);
+            let err = lib.batch(&[[],[],[]], &mut out).unwrap_err();
+            assert_eq!((err.status,err.completed), (3,2));
+            assert_eq!(out, [42,42,-1]);
+        "#,
+        ),
+        (
+            "one_short",
+            r#"
+            let mut out = [-1;2];
+            lib.batch(&[[]], &mut out[..1]).unwrap();
+            out.fill(-1);
+            let err = lib.batch(&[[],[]], &mut out).unwrap_err();
+            assert_eq!((err.status,err.completed), (3,1));
+            assert_eq!(out, [42,-1]);
+        "#,
+        ),
+        // Each ratio costs ten units. The second division needs unit 19
+        // and publishing a successful result requires the return at 20.
+        (
+            "before_division",
+            r#"
+            let mut out = [-1;2];
+            let err = lib.batch(&[[18,3],[9,0]], &mut out).unwrap_err();
+            assert_eq!((err.status,err.completed), (3,1));
+            assert_eq!(out, [6,-1]);
+        "#,
+        ),
+        (
+            "before_return",
+            r#"
+            for (args,status) in [([9,0],2),([i32::MIN,-1],1),([9,3],3)] {
+                let mut out = [-1;2];
+                let err = lib.batch(&[[18,3],args], &mut out).unwrap_err();
+                assert_eq!((err.status,err.completed), (status,1));
+                assert_eq!(out, [6,-1]);
+            }
+        "#,
+        ),
+        (
+            "two_divisions",
+            r#"
+            let mut out = [-1;2];
+            lib.batch(&[[18,3],[9,3]], &mut out).unwrap();
+            assert_eq!(out, [6,3]);
+            for (args,status) in [([9,0],2),([i32::MIN,-1],1)] {
+                let mut out = [-1;2];
+                let err = lib.batch(&[[18,3],args], &mut out).unwrap_err();
+                assert_eq!((err.status,err.completed), (status,1));
+                assert_eq!(out, [6,-1]);
+            }
         "#,
         ),
         (
