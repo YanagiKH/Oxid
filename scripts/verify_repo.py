@@ -120,10 +120,6 @@ TYPED_SOURCE_FILES = ("fixtures/owned_source/batch.ox", "fixtures/typed-byte-sto
 # These are real manifest applications. Only the enumerated source members
 # enter their package graph; neighboring files retain ordinary source checks.
 TYPED_MANIFEST_PROJECTS = {
-    "apps/parcel-rates": (
-        "apps/parcel-rates/src/lib.ox",
-        "apps/parcel-rates/src/tariff_test.ox",
-    ),
     "apps/byte-count": (
         "apps/byte-count/src/main.ox",
         "apps/byte-count/tests/counts.ox",
@@ -256,6 +252,10 @@ TYPED_MANIFEST_PROJECTS = {
         "apps/file-worker/src/jobs.ox",
         "apps/file-worker/src/report.ox",
         "apps/file-worker/src/records_test.ox",
+    ),
+    "apps/parcel-rates": (
+        "apps/parcel-rates/src/lib.ox",
+        "apps/parcel-rates/src/tariff_test.ox",
     ),
     "packages/owned_vec": ("packages/owned_vec/src/lib.ox",),
     "packages/file_io": ("packages/file_io/src/lib.ox",),
