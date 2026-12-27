@@ -424,7 +424,7 @@ fn verify_impl(
     sources: &SourceMap,
     authenticated: bool,
 ) -> Result<VerifiedProgram, OirFailure> {
-    let mut budget = Budget::default();
+    let mut modules = ModuleBudgets::default();
     if program.functions.len() > MAX_BLOCKS {
         return Err(OirFailure::new(
             FailureKind::ResourceLimit("functions"),
@@ -434,6 +434,12 @@ fn verify_impl(
     }
     for function in &program.functions {
         let origin = Some(function.span);
+        let file = if authenticated {
+            function.span.file.0
+        } else {
+            0
+        };
+        let budget = modules.module(file, STAGE, function.span)?;
         Budget::add(
             &mut budget.locals,
             function.locals.len(),
@@ -486,6 +492,7 @@ fn verify_impl(
             }
         }
     }
+    modules.total(STAGE, program.functions.first().map(|f| f.span))?;
     // Finish the whole signature table before looking at any call, including
     // forward calls and recursion. Parameter types live in this single table.
     for (index, function) in program.functions.iter().enumerate() {

@@ -21,10 +21,11 @@ fn failure(kind: FailureKind, span: Span) -> OirFailure {
 /// Exact aggregate expansion, before allocating OIR storage/maps. One condition
 /// creates a then entry, an optional else entry and only a reachable join.
 fn preflight(typed: &typeck::TypedProgram) -> Result<Budget, OirFailure> {
-    let mut budget = Budget::default();
+    let mut modules = ModuleBudgets::default();
     for view in typed.functions() {
         let function = view.hir();
         let span = Some(view.signature().span);
+        let budget = modules.module(view.signature().span.file.0, STAGE, view.signature().span)?;
         for amount in [function.locals.len(), function.expressions.len()] {
             Budget::add(
                 &mut budget.locals,
@@ -132,7 +133,10 @@ fn preflight(typed: &typeck::TypedProgram) -> Result<Budget, OirFailure> {
             }
         }
     }
-    Ok(budget)
+    modules.total(
+        STAGE,
+        typed.functions().next().map(|view| view.signature().span),
+    )
 }
 
 struct BlockBuilder {

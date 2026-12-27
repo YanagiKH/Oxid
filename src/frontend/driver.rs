@@ -5,13 +5,20 @@ use super::{
     diagnostic::{json_string, Diagnostic},
     oir,
     options::{self, EntryPolicy, Operation, Route},
-    project::{budget::Allocator, ProjectLimits, ProjectSources, SyntaxFlavor},
+    project::{
+        budget::Allocator, incremental::ModuleCache, ProjectLimits, ProjectSources, SyntaxFlavor,
+    },
     source::SourceMap,
 };
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        OnceLock,
+    },
 };
 
 pub(crate) enum PackageCommand<'a> {
@@ -38,6 +45,7 @@ pub(crate) struct PackageInputFingerprint {
 pub(crate) struct PreparedPackageProject<'a> {
     sources: PreparedSources<'a>,
     dependencies: Vec<PackageInputFingerprint>,
+    session: Option<Box<SessionProgram>>,
 }
 
 // Keep the bounded package sidecar inline. No existing source/index carrier is
@@ -144,11 +152,11 @@ pub(crate) fn prepare_package_project<'a>(
     packages: &'a [PackageSpec],
     entry_override: Option<&Path>,
 ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
-    prepare_package_with_limits(packages, entry_override, ProjectLimits::default())
+    prepare_package_with_limits(packages, entry_override, ProjectLimits::package())
 }
 
 /// Source packaging shares its remaining retention budget with every session.
-/// Existing project entry points retain their original default limits.
+/// The archive budget can further restrict a manifest, never enlarge it.
 pub(crate) fn prepare_package_project_bounded<'a>(
     packages: &'a [PackageSpec],
     entry_override: Option<&Path>,
@@ -171,8 +179,8 @@ pub(crate) fn prepare_package_project_bounded<'a>(
         entry_override,
         ProjectLimits {
             modules: files.min(256),
-            source_bytes: bytes.min(ProjectLimits::default().source_bytes),
-            ..ProjectLimits::default()
+            source_bytes: bytes.min(ProjectLimits::package().source_bytes),
+            ..ProjectLimits::package()
         },
     )
 }
@@ -185,11 +193,148 @@ fn prepare_package_with_limits<'a>(
     prepare_package_with_editor(packages, entry_override, limits, None)
 }
 
+// Keep the admitted LLVM module, never borrowed compiler state, output
+// paths, toolchain handles or a prior decision about a lock or registry.
+const SESSION_IR_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug)]
+struct VerifiedModule {
+    graph: [u8; 32],
+    process: bool,
+    settings: NativeBuildSettings,
+    root: PathBuf,
+    ir: String,
+}
+
+impl VerifiedModule {
+    fn matches(&self, process: bool, settings: &NativeBuildSettings, root: &Path) -> bool {
+        self.process == process
+            && self.settings == *settings
+            && self.root.as_os_str() == root.as_os_str()
+    }
+}
+
+#[derive(Debug)]
+struct SessionProgram {
+    graph: [u8; 32],
+    limit: usize,
+    previous: Option<VerifiedModule>,
+    staged: OnceLock<VerifiedModule>,
+    reused: AtomicBool,
+}
+
+// Parsed module reuse already compares the exact bytes, path and preorder
+// ID of every file. Additionally bind the entire package namespace and the
+// actual module tree. Removing a trailing file must invalidate even if every
+// remaining source was reused.
+fn session_graph(packages: &[PackageSpec], project: &ProjectSources) -> [u8; 32] {
+    fn field(hash: &mut Sha256, data: &[u8]) {
+        hash.update(data.len().to_le_bytes());
+        hash.update(data);
+    }
+    let mut hash = Sha256::new();
+    hash.update(packages.len().to_le_bytes());
+    for package in packages {
+        field(&mut hash, package.root.as_os_str().as_encoded_bytes());
+        field(&mut hash, package.entry.as_os_str().as_encoded_bytes());
+        hash.update(package.dependencies.len().to_le_bytes());
+        for edge in &package.dependencies {
+            field(&mut hash, edge.alias.as_bytes());
+            hash.update(edge.package.to_le_bytes());
+        }
+    }
+    hash.update(project.modules().len().to_le_bytes());
+    for module in project.modules() {
+        hash.update(module.file.0.to_le_bytes());
+        hash.update(module.parent.map_or(usize::MAX, |id| id.0).to_le_bytes());
+        field(&mut hash, module.relative_path.as_bytes());
+        hash.update([u8::from(module.canonical_path.is_some())]);
+        if let Some(path) = &module.canonical_path {
+            field(&mut hash, path.as_os_str().as_encoded_bytes());
+        }
+    }
+    hash.finalize().into()
+}
+
+#[derive(Default)]
+pub(crate) struct BuildSession {
+    cache: ModuleCache,
+    module: Option<VerifiedModule>,
+    reused: bool,
+}
+impl BuildSession {
+    pub(crate) fn begin(&mut self) {
+        self.cache.begin();
+        self.reused = false;
+    }
+
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        self.cache.counts()
+    }
+
+    pub(crate) fn reused_graph(&self) -> bool {
+        self.reused
+    }
+
+    pub(crate) fn prepare<'a>(
+        &mut self,
+        packages: &'a [PackageSpec],
+        graphs: usize,
+    ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
+        let previous = self.module.take();
+        let mut prepared = prepare_package_with_cache(
+            packages,
+            None,
+            ProjectLimits::package(),
+            None,
+            Some(&mut self.cache),
+        )?;
+        let graph = session_graph(packages, prepared.project());
+        let limit = SESSION_IR_BYTES / graphs;
+        let unchanged = self.cache.counts() == (0, prepared.project().modules().len());
+        prepared.session = Some(Box::new(SessionProgram {
+            graph,
+            limit,
+            previous: previous
+                .filter(|old| unchanged && old.graph == graph && old.ir.capacity() <= limit),
+            staged: OnceLock::new(),
+            reused: AtomicBool::new(false),
+        }));
+        Ok(prepared)
+    }
+
+    pub(crate) fn retain(&mut self, prepared: PreparedPackageProject<'_>) {
+        if let Some(session) = prepared.session {
+            self.reused = session.reused.into_inner();
+            self.module = if self.reused {
+                session.previous
+            } else {
+                session.staged.into_inner()
+            };
+        }
+        let project = match prepared.sources {
+            PreparedSources::Single(project) => project,
+            PreparedSources::Packages(packages) => packages.project,
+        };
+        self.cache.retain(project);
+    }
+}
+
 fn prepare_package_with_editor<'a>(
     packages: &'a [PackageSpec],
     entry_override: Option<&Path>,
     limits: ProjectLimits,
     overlay: Option<&super::project::editor_sources::SourceOverlay<'_>>,
+) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
+    prepare_package_with_cache(packages, entry_override, limits, overlay, None)
+}
+
+fn prepare_package_with_cache<'a>(
+    packages: &'a [PackageSpec],
+    entry_override: Option<&Path>,
+    limits: ProjectLimits,
+    overlay: Option<&super::project::editor_sources::SourceOverlay<'_>>,
+    cache: Option<&mut ModuleCache>,
 ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
     packages::validate_graph(packages, entry_override).map_err(|error| {
         PackagePreparationError {
@@ -203,24 +348,30 @@ fn prepare_package_with_editor<'a>(
             .to_str()
             .expect("validated UTF-8 entry");
         #[cfg(not(windows))]
-        let project = if let Some(overlay) = overlay {
+        let project = if let Some(cache) = cache {
+            ProjectSources::load_typed_incremental(entry, limits, cache)?
+        } else if let Some(overlay) = overlay {
             ProjectSources::load_typed_editor(entry, limits, overlay)?
         } else {
             ProjectSources::load_typed(entry, limits)?
         };
         #[cfg(windows)]
-        let project = ProjectSources::load_local_package_entry(
+        let project = ProjectSources::load_local_package_cached(
             &packages[0],
             Path::new(entry),
             limits,
             overlay,
+            cache,
         )?;
         return Ok(PreparedPackageProject {
+            session: None,
             sources: PreparedSources::Single(project),
             dependencies: Vec::new(),
         });
     }
-    let sources = if overlay.is_some() {
+    let sources = if let Some(cache) = cache {
+        PackageSources::load_syntax_cached(packages, entry_override, limits, None, Some(cache))?
+    } else if overlay.is_some() {
         PackageSources::load_with_editor(packages, entry_override, limits, overlay)?
     } else {
         PackageSources::load(packages, entry_override, limits)?
@@ -235,6 +386,7 @@ fn prepare_package_with_editor<'a>(
         }
     };
     Ok(PreparedPackageProject {
+        session: None,
         sources: PreparedSources::Packages(sources),
         dependencies,
     })
@@ -251,7 +403,7 @@ pub(super) fn editor_check(
     match prepare_package_with_editor(
         packages,
         entry_override,
-        ProjectLimits::default(),
+        ProjectLimits::package(),
         Some(overlay),
     ) {
         Err(error) => super::editor::checked_sources(&error.sources, &error.diagnostics, false),
@@ -288,7 +440,7 @@ pub(super) fn editor_complete(
             .map_err(|errors| super::editor::diagnostics(session.project().sources(), &errors));
     }
     let prepared =
-        match prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        match prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
         {
             Ok(prepared) => prepared,
             Err(error)
@@ -324,7 +476,7 @@ pub(super) fn editor_navigation(
 ) -> Result<super::editor::EditorNavigation, Vec<super::editor::EditorDiagnostic>> {
     use super::editor::{navigation, NavigationRequest};
     let prepared =
-        prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
     let owner = prepared.source_owner();
     let sources = prepared.project().sources();
@@ -333,8 +485,14 @@ pub(super) fn editor_navigation(
         NavigationRequest::References {
             include_declaration,
         } => {
-            let references = navigation::references(owner, path, offset, include_declaration)
-                .map_err(diagnose)?;
+            let references = navigation::references(
+                owner,
+                prepared.project(),
+                path,
+                offset,
+                include_declaration,
+            )
+            .map_err(diagnose)?;
             let locations = references
                 .into_iter()
                 .filter_map(|span| super::editor::location(sources, span))
@@ -389,7 +547,7 @@ pub(super) fn editor_rename_local(
     use super::editor::{location, navigation, EditorLocalRename};
 
     let prepared =
-        prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
             .map_err(|error| editor_rename_error(&error.diagnostics))?;
     let Some(local) = navigation::local_at(prepared.source_owner(), path, offset)
         .map_err(|errors| editor_rename_error(&errors))?
@@ -457,7 +615,7 @@ pub(super) fn editor_rename_local(
     let candidate = prepare_package_with_editor(
         packages,
         entry,
-        ProjectLimits::default(),
+        ProjectLimits::package(),
         Some(&candidate_overlay),
     )
     .map_err(|error| editor_rename_error(&error.diagnostics))?;
@@ -495,7 +653,7 @@ pub(super) fn editor_symbols(
     query: &str,
 ) -> Result<super::editor::EditorSymbols, Vec<super::editor::EditorDiagnostic>> {
     let prepared =
-        prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
     let owner = prepared.source_owner();
     super::editor::navigation::symbols(owner, prepared.project().sources(), path, query)
@@ -714,7 +872,9 @@ impl PreparedPackageProject<'_> {
         logical_root: &Path,
     ) -> Result<String, Box<Diagnostic>> {
         super::windows_native::preflight_checked(self.project(), checked, process, Some(settings))?;
-        if process && (settings.reproducible() || settings.debug_info()) {
+        if process
+            && (settings.reproducible() || settings.debug_info() || settings.instrument_functions())
+        {
             checked.process_preflight()?;
         }
         let names = if settings.reproducible() {
@@ -722,7 +882,7 @@ impl PreparedPackageProject<'_> {
         } else {
             None
         };
-        if settings.debug_info() {
+        if settings.debug_info() || settings.instrument_functions() {
             let marked = if settings.optimized() {
                 checked.native_optimized_module_with_execution(
                     process,
@@ -737,6 +897,14 @@ impl PreparedPackageProject<'_> {
                     names.as_ref(),
                 )?
             };
+            let marked = if settings.instrument_functions() {
+                super::native_debug::instrument(&marked, self.project(), names.as_ref())?
+            } else {
+                marked
+            };
+            if !settings.debug_info() {
+                return Ok(marked);
+            }
             return super::native_debug::add(
                 &marked,
                 self.project(),
@@ -757,6 +925,51 @@ impl PreparedPackageProject<'_> {
         }
     }
 
+    /// Session preflight and compilation share the same checked module.
+    /// Only a successful complete lowering can populate the next build.
+    fn build_module(
+        &self,
+        process: bool,
+        settings: &NativeBuildSettings,
+        root: &Path,
+    ) -> Result<Cow<'_, str>, Vec<Diagnostic>> {
+        if let Some(session) = &self.session {
+            if let Some(module) = &session.previous {
+                if module.matches(process, settings, root) {
+                    session.reused.store(true, Ordering::Relaxed);
+                    return Ok(Cow::Borrowed(&module.ir));
+                }
+            }
+            if let Some(module) = session.staged.get() {
+                if module.matches(process, settings, root) {
+                    return Ok(Cow::Borrowed(&module.ir));
+                }
+            }
+        }
+        let checked = self.checked()?;
+        let ir = self
+            .native_module_with_settings(&checked, process, settings, root)
+            .map_err(|error| vec![*error])?;
+        if let Some(session) = &self.session {
+            if ir.capacity() <= session.limit {
+                let module = VerifiedModule {
+                    graph: session.graph,
+                    process,
+                    settings: *settings,
+                    root: root.to_owned(),
+                    ir,
+                };
+                if let Err(other) = session.staged.set(module) {
+                    return Ok(Cow::Owned(other.ir));
+                }
+                return Ok(Cow::Borrowed(
+                    &session.staged.get().expect("just staged").ir,
+                ));
+            }
+        }
+        Ok(Cow::Owned(ir))
+    }
+
     /// Native workspace preflight uses the same retained inputs, presentation,
     /// and IR admission as publication, before any member invokes native tools.
     pub(crate) fn workspace_preflight_with_native_settings(
@@ -766,14 +979,17 @@ impl PreparedPackageProject<'_> {
         settings: &NativeBuildSettings,
         logical_root: &Path,
     ) -> i32 {
-        if !settings.reproducible() && !settings.execution().hosted() && !settings.debug_info() {
+        if self.session.is_none()
+            && !settings.reproducible()
+            && !settings.execution().hosted()
+            && !settings.debug_info()
+            && !settings.instrument_functions()
+        {
             return self.workspace_preflight(json, process, true, false);
         }
-        let admitted = self.checked().and_then(|checked| {
-            self.native_module_with_settings(&checked, process, settings, logical_root)
-                .map(|_| ())
-                .map_err(|error| vec![*error])
-        });
+        let admitted = self
+            .build_module(process, settings, logical_root)
+            .map(|_| ());
         match admitted {
             Ok(()) => 0,
             Err(errors) => report(
@@ -1008,7 +1224,7 @@ impl PreparedPackageProject<'_> {
         let inputs = [(specs[0].entry.as_path(), entry.as_str())];
         let overlay = super::project::editor_sources::SourceOverlay::new(&inputs)?;
         let test =
-            prepare_package_with_editor(specs, None, ProjectLimits::default(), Some(&overlay))
+            prepare_package_with_editor(specs, None, ProjectLimits::package(), Some(&overlay))
                 .map_err(|error| diagnostic(&error.sources, &error.diagnostics))?;
         // A documentation example may only extend the admitted library entry.
         // Never execute a new module or a changed dependency under an old lock.
@@ -1224,24 +1440,56 @@ impl PreparedPackageProject<'_> {
         else {
             return self.execute_with_execution(command, json, process, settings.execution());
         };
+        let build = self.compile_native(
+            output,
+            managed,
+            incremental,
+            process,
+            settings,
+            logical_root,
+        );
+        self.report_build(build, json)
+    }
+
+    /// Workers return diagnostics with their owning project. Only the calling
+    /// thread writes cache events, diagnostics and summaries.
+    pub(crate) fn compile_native(
+        &self,
+        output: &str,
+        managed: bool,
+        incremental: bool,
+        process: bool,
+        settings: &NativeBuildSettings,
+        logical_root: &Path,
+    ) -> NativeBuildResult {
+        let mut cache = None;
         let result = (|| {
-            let checked = self.checked()?;
-            let module = self
-                .native_module_with_settings(&checked, process, settings, logical_root)
-                .map_err(|error| vec![*error])?;
+            let module = self.build_module(process, settings, logical_root)?;
             if managed && incremental {
                 super::native::compile_managed_incremental_with_settings(&module, output, settings)
-                    .map(|outcome| report_cache(outcome, json))
+                    .map(|outcome| cache = Some(outcome))
             } else if managed {
                 super::native::compile_managed_with_settings(&module, output, settings)
             } else {
                 super::native::compile_with_settings(&module, output, settings)
             }
             .map_err(|error| vec![*error])?;
-            Ok(Summary::Compile(Some(output.to_owned())))
+            Ok(output.to_owned())
         })();
-        match result {
-            Ok(summary) => report(self.project().sources(), Vec::new(), json, summary),
+        NativeBuildResult { cache, result }
+    }
+
+    pub(crate) fn report_build(&self, build: NativeBuildResult, json: bool) -> i32 {
+        if let Some(outcome) = build.cache {
+            report_cache(outcome, json);
+        }
+        match build.result {
+            Ok(output) => report(
+                self.project().sources(),
+                Vec::new(),
+                json,
+                Summary::Compile(Some(output)),
+            ),
             Err(errors) => report(
                 self.project().sources(),
                 errors,
@@ -1311,7 +1559,7 @@ pub(crate) fn process_package_project(
             PackageCommand::Compile { output, .. } => Some(output),
             _ => None,
         };
-        return process_file(
+        return process_file_with_lexical(
             entry,
             json,
             operation,
@@ -1321,9 +1569,11 @@ pub(crate) fn process_package_project(
             } else {
                 EntryPolicy::Result
             },
+            None,
+            ProjectLimits::package(),
         );
     }
-    let package = match PackageSources::load(packages, entry_override, ProjectLimits::default()) {
+    let package = match PackageSources::load(packages, entry_override, ProjectLimits::package()) {
         Ok(package) => package,
         Err(failure) => {
             return if process_run {
@@ -1415,6 +1665,7 @@ fn dispatch_route(route: Route, args: &mut Vec<String>) -> Option<i32> {
             request[0].output.as_deref(),
             request[0].entry_policy,
             Some(&request[0].bundle),
+            ProjectLimits::default(),
         )),
         Route::TypedImport { request } => Some(process_import(&request[0])),
         Route::TypedProducer { request } => Some(process_producer(&request[0])),
@@ -1726,6 +1977,11 @@ fn process_producer(request: &options::ProducerOptions) -> i32 {
     }
 }
 
+pub(crate) struct NativeBuildResult {
+    cache: Option<super::native_cache::Outcome>,
+    result: Result<String, Vec<Diagnostic>>,
+}
+
 enum Summary {
     Check(Option<usize>),
     Run(Option<oir::RuntimeValue>),
@@ -1841,7 +2097,15 @@ fn process_file(
     output: Option<&str>,
     entry_policy: EntryPolicy,
 ) -> i32 {
-    process_file_with_lexical(path, json, operation, output, entry_policy, None)
+    process_file_with_lexical(
+        path,
+        json,
+        operation,
+        output,
+        entry_policy,
+        None,
+        ProjectLimits::default(),
+    )
 }
 
 fn process_file_with_lexical(
@@ -1851,6 +2115,7 @@ fn process_file_with_lexical(
     output: Option<&str>,
     entry_policy: EntryPolicy,
     lexical_bundle: Option<&str>,
+    limits: ProjectLimits,
 ) -> i32 {
     let process_run = operation == Operation::Run && entry_policy == EntryPolicy::Process;
     // Pure argv classification already finished. Setup must precede even source
@@ -1894,8 +2159,7 @@ fn process_file_with_lexical(
                     };
                 }
             };
-        let result =
-            ProjectSources::load_typed_with_provider(path, ProjectLimits::default(), &mut provider);
+        let result = ProjectSources::load_typed_with_provider(path, limits, &mut provider);
         let sources = match &result {
             Ok(project) => project.sources(),
             Err(failure) => &failure.sources,
@@ -1908,7 +2172,7 @@ fn process_file_with_lexical(
         drop(provider);
         result
     } else {
-        ProjectSources::load_typed(path, ProjectLimits::default())
+        ProjectSources::load_typed(path, limits)
     };
     let project = match loaded {
         Ok(project) => project,
@@ -1944,6 +2208,29 @@ fn process_file_with_lexical(
     process_loaded(&project, json, operation, output, executable)
 }
 
+/// Validate a generated, self-contained scalar module before exposing it to the caller.
+pub(crate) fn check_generated_module(text: &str) -> Result<(), String> {
+    use super::project::editor_sources::SourceOverlay;
+    // The source comes entirely from the in-memory overlay. Disallow loading
+    // children even if a future emitter accidentally introduces a module.
+    let entry = if cfg!(windows) {
+        r"C:\generated.ox"
+    } else {
+        "/generated.ox"
+    };
+    let files = [(Path::new(entry), text)];
+    let overlay = SourceOverlay::new(&files)?;
+    let limits = ProjectLimits {
+        modules: 1,
+        ..Default::default()
+    };
+    let project = ProjectSources::load_typed_editor(entry, limits, &overlay)
+        .map_err(|error| preparation_message(&error.sources, &error.diagnostics))?;
+    check_loaded_project(&project)
+        .map(|_| ())
+        .map_err(|errors| preparation_message(project.sources(), &errors))
+}
+
 fn check_loaded_project(
     project: &ProjectSources,
 ) -> Result<oir::CheckedSourceProgram<'_>, Vec<Diagnostic>> {
@@ -1968,7 +2255,7 @@ fn check_loaded_project(
 /// Only the publication policy differs: a managed artifact can be replaced after
 /// successful compilation. No output directory is touched before verification.
 pub(crate) fn build_project(path: &str, output: &str, json: bool, process: bool) -> i32 {
-    let project = match ProjectSources::load_typed(path, ProjectLimits::default()) {
+    let project = match ProjectSources::load_typed(path, ProjectLimits::package()) {
         Ok(project) => project,
         Err(failure) => {
             return report(

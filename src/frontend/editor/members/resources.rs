@@ -12,10 +12,10 @@ use crate::frontend::{
     lexer::{Kind, Token},
     parser::{
         editor_query::{
-            members::{Fields, PathNames, Reader, TypePath},
+            members::{Fields, PathNames, Reader, RecordType, TypePath, TypeSite},
             EditorFile,
         },
-        MAX_BLOCK_NESTING,
+        MAX_BLOCK_NESTING, MAX_PATH_SEGMENTS,
     },
 };
 use std::{
@@ -61,9 +61,52 @@ struct CursorRoles<'a> {
     constructor_close: Option<Token>,
     bound: bool,
     same_name: bool,
-    path: Option<TypePath>,
-    annotation: Option<TypePath>,
-    declared: Option<TypePath>,
+    path: Option<RecordType>,
+    annotation: Option<RecordType>,
+    declared: Option<RecordType>,
+    site: TypeSite,
+    parameter_prefix: Reader<'a>,
+    parameter_start: usize,
+    parameter_name: Token,
+    earlier_name: Token,
+    parameter_index: usize,
+    argument_reader: Reader<'a>,
+    argument_left: Reader<'a>,
+    argument_right: Reader<'a>,
+    argument_start: usize,
+    argument_end: usize,
+    first_argument: usize,
+    arity: usize,
+    argument_index: usize,
+    argument: Token,
+    left: Token,
+    right: Token,
+    bound_name: Token,
+    applied: bool,
+    reference: bool,
+    after: usize,
+    suffix_reader: Reader<'a>,
+    followed_by_call: bool,
+    receiver_kind: Receiver,
+    literal_reader: Reader<'a>,
+    literal: Option<FloatTypeSyntax>,
+    literal_return: Answer<Option<FloatTypeSyntax>>,
+    literal_number: Span,
+    literal_first: Token,
+    literal_sign: Token,
+    literal_exponent: Token,
+    literal_text: &'a str,
+    decimal: Result<Option<(FloatTypeSyntax, usize)>, ()>,
+    decimal_kind: FloatTypeSyntax,
+    decimal_digits: &'a str,
+    decimal_bytes: &'a [u8],
+    decimal_offset: usize,
+    decimal_start: usize,
+    valid_integer: bool,
+    valid_exponent: bool,
+    record_return: Answer<Option<RecordType>>,
+    parameters_result: Answer<bool>,
+    arguments_result: Answer<bool>,
     constructor: Option<Span>,
     type_return: Answer<Option<TypePath>>,
     query_return: Answer<Option<MemberQuery>>,
@@ -205,12 +248,19 @@ struct CompletionRoles<'a> {
     entries: Vec<EditorCompletionItem>,
     field_count: usize,
     candidates: usize,
+    members: Members,
+    index: usize,
+    indices: std::ops::Range<usize>,
+    candidate: Candidate<'a>,
+    selected_candidate: Option<Candidate<'a>>,
+    float_method: (&'a str, &'a str, &'a str),
+    float_kind: FloatTypeSyntax,
     names: usize,
     output_bytes: usize,
     result_count: usize,
     requested_payload: Option<usize>,
     prefix: &'a str,
-    matched: Answer<bool>,
+    matched: Answer<Option<Candidate<'a>>>,
     copy_input: &'a str,
     copy_string: String,
     copy_return: Answer<String>,
@@ -247,6 +297,35 @@ struct PositionRoles<'a> {
     caller: Positions,
 }
 
+#[repr(C)]
+#[allow(dead_code)]
+struct ProjectionRoles<'a> {
+    projections: [Span; MAX_PATH_SEGMENTS],
+    first: usize,
+    position: usize,
+    slot: Option<usize>,
+    name: Token,
+    separator: Option<Token>,
+    receiver: (Token, usize),
+    remaining: Iter<'a, Span>,
+    next: Option<&'a Span>,
+    arity: usize,
+    start: usize,
+    end: Option<usize>,
+    declared_type: Answer<Option<RecordType>>,
+    field_type: Answer<Option<(TypePath, usize)>>,
+    selected: Option<(TypePath, usize)>,
+    child_path: TypePath,
+    child_arity: usize,
+    resolved: Answer<Option<Record<'a, 'a>>>,
+    target: Option<Record<'a, 'a>>,
+    child: Record<'a, 'a>,
+    permission: Answer<bool>,
+    parent: Option<Identity>,
+    current: Identity,
+    result: (Members, Identity),
+}
+
 pub(super) fn fixed_bytes() -> usize {
     size_of::<CursorRoles<'_>>()
         + size_of::<DelimiterRoles<'_>>()
@@ -254,6 +333,7 @@ pub(super) fn fixed_bytes() -> usize {
         + size_of::<SortRoles<'_>>()
         + size_of::<IdentityRoles<'_>>()
         + size_of::<PositionRoles<'_>>()
+        + size_of::<ProjectionRoles<'_>>()
         + size_of::<CompletionRoles<'_>>()
         + crate::frontend::declaration_index::editor_completion::members::lookup_control_bytes()
 }
@@ -290,6 +370,7 @@ pub(super) mod tests {
         {
             assert_eq!(size_of::<Reader<'_>>(), 3 * 8 + 2 * 8);
             assert_eq!(size_of::<TypePath>(), 8 + 8 + 24);
+            assert_eq!(size_of::<RecordType>(), 40 + 2 * 8);
             assert_eq!(size_of::<FieldName>(), 32); // Span24, bool1, padding7.
             assert_eq!(size_of::<Record<'_, '_>>(), 2 * 8);
             assert_eq!(size_of::<Identity>(), 32);
@@ -304,7 +385,13 @@ pub(super) mod tests {
             replacement: Span, receiver: Token, local_name: Token, query_token: Token,
             first_type: Token, last_type: Token, type_colon: Token, type_second_colon: Token, type_name: Token,
             type_count: usize, constructor_open: Token, constructor_close: Option<Token>,
-            bound: bool, same_name: bool, path: Option<TypePath>, annotation: Option<TypePath>, declared: Option<TypePath>,
+            bound: bool, same_name: bool, path: Option<RecordType>, annotation: Option<RecordType>, declared: Option<RecordType>,
+            site: TypeSite, parameter_prefix: Reader<'_>, parameter_start: usize,
+            parameter_name: Token, earlier_name: Token, parameter_index: usize,
+            argument_reader: Reader<'_>, argument_left: Reader<'_>, argument_right: Reader<'_>,
+            argument_start: usize, argument_end: usize, first_argument: usize, arity: usize,
+            argument_index: usize, argument: Token, left: Token, right: Token, bound_name: Token,
+            applied: bool, reference: bool, after: usize, suffix_reader: Reader<'_>, followed_by_call: bool, receiver_kind: Receiver, literal_reader: Reader<'_>, literal: Option<FloatTypeSyntax>, literal_return: Answer<Option<FloatTypeSyntax>>, literal_number: Span, literal_first: Token, literal_sign: Token, literal_exponent: Token, literal_text: &str, decimal: Result<Option<(FloatTypeSyntax, usize)>, ()>, decimal_kind: FloatTypeSyntax, decimal_digits: &str, decimal_bytes: &[u8], decimal_offset: usize, decimal_start: usize, valid_integer: bool, valid_exponent: bool, record_return: Answer<Option<RecordType>>, parameters_result: Answer<bool>, arguments_result: Answer<bool>,
             constructor: Option<Span>, type_return: Answer<Option<TypePath>>, query_return: Answer<Option<MemberQuery>>,
             query_selected: Option<MemberQuery>, query_caller: MemberQuery,
             peek_return: Answer<Option<Token>>, next_return: Answer<Option<Token>>, previous_return: Answer<Option<Token>>,
@@ -340,9 +427,9 @@ pub(super) mod tests {
             offset: usize, work: &WorkMeter, allocator: &mut Allocator, budget: Budget,
             fixed_charge: Answer<()>, namespace_charge: Answer<()>, fields_charge: Answer<()>, output_charge: Answer<()>,
             source_iterator: std::iter::Enumerate<Iter<'_, SourceFile>>, source_selected: Option<(usize, &SourceFile)>,
-            fields: Vec<FieldName>, entries: Vec<EditorCompletionItem>, field_count: usize, candidates: usize,
+            fields: Vec<FieldName>, entries: Vec<EditorCompletionItem>, field_count: usize, candidates: usize, members: Members, index: usize, indices: std::ops::Range<usize>, candidate: Candidate<'_>, selected_candidate: Option<Candidate<'_>>, float_method: (&str,&str,&str), float_kind: FloatTypeSyntax,
             names: usize, output_bytes: usize, result_count: usize, requested_payload: Option<usize>, prefix: &str,
-            matched: Answer<bool>, copy_input: &str, copy_string: String, copy_return: Answer<String>, selected_label: String,
+            matched: Answer<Option<Candidate<'_>>>, copy_input: &str, copy_string: String, copy_return: Answer<String>, selected_label: String,
             selected_item: EditorCompletionItem, selected_location: EditorLocation, identity: Identity,
             result: MemberCompletions, raw_return: Answer<MemberCompletions>, mapped_return: Result<MemberCompletions, Vec<EditorDiagnostic>>,
             caller_result: MemberCompletions, graph_merge: Merge, graph_return: Option<EditorCompletions>, graph_conflict: bool,
@@ -351,7 +438,16 @@ pub(super) mod tests {
             characters: std::str::CharIndices<'_>, next: Option<(usize, char)>, offset: usize, scalar: char,
             line: usize, column: usize, start: Option<(usize, usize)>, end: (usize, usize),
             selected_start: (usize, usize), returned: Answer<Positions>, caller: Positions);
+        let projections = layout!(ProjectionRoles<'_>;
+            projections: [Span; MAX_PATH_SEGMENTS], first: usize, position: usize, slot: Option<usize>,
+            name: Token, separator: Option<Token>, receiver: (Token, usize), remaining: Iter<'_, Span>,
+            next: Option<&Span>, arity: usize, start: usize, end: Option<usize>,
+            declared_type: Answer<Option<RecordType>>, field_type: Answer<Option<(TypePath, usize)>>,
+            selected: Option<(TypePath, usize)>, child_path: TypePath, child_arity: usize,
+            resolved: Answer<Option<Record<'_, '_>>>, target: Option<Record<'_, '_>>, child: Record<'_, '_>,
+            permission: Answer<bool>, parent: Option<Identity>, current: Identity, result: (Members, Identity));
         cursor
+            + projections
             + delimiters
             + lookup
             + sort

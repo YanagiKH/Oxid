@@ -206,12 +206,13 @@ pub enum ExprKind {
         name: Span,
         forwarded: bool,
     },
-    /// A lexical borrow of one initialized owned-record vector element.
+    /// A lexical borrow of an element or of a half-open slice of a binding.
     BorrowElement {
         mutable: bool,
         name: Span,
         forwarded: bool,
         index: ExprId,
+        range_end: Option<ExprId>,
     },
     BitNot {
         operand: ExprId,
@@ -317,6 +318,27 @@ pub enum ExprKind {
         right: ExprId,
         operator_span: Span,
     },
+}
+impl ExprKind {
+    /// Numeric literals need parentheses to separate their decimal point
+    /// from a method. A bare name uses the original binding read.
+    pub(crate) fn computed_float_receiver(&self) -> bool {
+        matches!(
+            self,
+            Self::Group(_)
+                | Self::Call { .. }
+                | Self::QualifiedValue { args: Some(_), .. }
+                | Self::FieldRead { .. }
+                | Self::IndexRead { .. }
+                | Self::ArrayLength { .. }
+                | Self::Conversion { .. }
+        )
+    }
+}
+impl ConversionOp {
+    pub(crate) fn float_method(self) -> bool {
+        matches!(self, Self::ToFloat(_) | Self::FloatToBits | Self::FloatSqrt)
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Expr {
@@ -602,7 +624,9 @@ pub enum StmtKind {
     },
     ForRange {
         name: Span,
-        start: ExprId,
+        /// An integer range starts at the explicit bound. For a collection,
+        /// start at zero, use its length as the end and bind the indexed value.
+        start: Option<ExprId>,
         end: ExprId,
         body: BodyBlockId,
     },
@@ -1609,8 +1633,24 @@ impl Program {
                         } => {
                             valid(*name)
                                 && annotation.is_none_or(|ty| {
-                                    !matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. })
-                                        && type_valid(ty, &mut valid)
+                                    if matches!(
+                                        ty.kind,
+                                        TypeSyntaxKind::GenericSliceReference { .. }
+                                    ) {
+                                        let Some(initializer) = self.expressions.get(init.0) else {
+                                            return false;
+                                        };
+                                        if !matches!(
+                                            initializer.kind,
+                                            ExprKind::Borrow { .. }
+                                                | ExprKind::BorrowElement { .. }
+                                        ) || ty.span.start < name.end
+                                            || ty.span.end > initializer.span.start
+                                        {
+                                            return false;
+                                        }
+                                    }
+                                    type_valid(ty, &mut valid)
                                 })
                                 && expr_valid(*init)
                         }
@@ -1660,8 +1700,14 @@ impl Program {
                             range_syntax = true;
                             enum_syntax.get_or_insert(statement.span);
                             valid(*name)
-                                && expr_valid(*start)
                                 && expr_valid(*end)
+                                && match start {
+                                    Some(first) => expr_valid(*first),
+                                    None => matches!(
+                                        self.expressions[end.0].kind,
+                                        ExprKind::ArrayLength { .. }
+                                    ),
+                                }
                                 && block_valid(*body)
                         }
                         StmtKind::If {
@@ -1715,6 +1761,7 @@ impl Program {
                 ExprKind::BorrowElement {
                     name,
                     index: ordinal,
+                    range_end,
                     ..
                 } => {
                     valid(*name)
@@ -1726,11 +1773,20 @@ impl Program {
                             index.span.file == expression.span.file
                                 && name.end < index.span.start
                                 && index.span.end < expression.span.end
+                                && range_end.is_none_or(|last| {
+                                    earlier(last)
+                                        && ordinal.0 < last.0
+                                        && self.expressions.get(last.0).is_some_and(|end| {
+                                            end.span.file == expression.span.file
+                                                && index.span.end < end.span.start
+                                                && end.span.end < expression.span.end
+                                        })
+                                })
                         })
                 }
                 // Structural ID/span admission shares the established unary
                 // traversal. The source-association witness independently checks
-                // the named receiver, operation and exact authenticated origins.
+                // the receiver, operation and exact authenticated origins.
                 ExprKind::Conversion {
                     operand,
                     name_span: operator_span,
@@ -1910,13 +1966,16 @@ impl Program {
             && ProjectSyntax::new(project_syntax, *std_syntax).with_ranges(range_syntax)
                 == self.project_syntax
     }
-    /// Float literals and annotations select the current typed checker.
+    /// Conversions can introduce floats even without a literal or type annotation.
     pub(super) fn uses_float_syntax(&self, source: &SourceFile) -> bool {
         let float_type = |ty: &TypeSyntax| {
             matches!(ty.kind,
             TypeSyntaxKind::Name(ItemPath::Unqualified(name)) if FloatTypeSyntax::from_spelling(source.text_at(name)).is_some())
         };
-        self.expressions.iter().any(|e| matches!(e.kind, ExprKind::FloatNumber { .. }))
+        self.expressions.iter().any(|e| matches!(e.kind,
+            ExprKind::FloatNumber { .. }
+            | ExprKind::Conversion { op: ConversionOp::ToFloat(_) | ConversionOp::FloatToBits
+                | ConversionOp::FloatSqrt | ConversionOp::FloatFromBits(_), .. }))
             || self.functions.iter().any(|f| float_type(&f.result)
                 || f.params.iter().any(|p| float_type(&p.ty))
                 || f.blocks.iter().any(|b| b.body.iter().any(|s| matches!(&s.kind, StmtKind::Let { annotation: Some(ty), .. } if float_type(ty)))))

@@ -28,6 +28,10 @@ use crate::model::termination_requested_binding;
 use crate::model::wait_for_termination_binding;
 use crate::model::wait_for_stdin_binding;
 use crate::model::is_termination_operation;
+use crate::model::read_stdin_binding;
+use crate::model::write_stdout_binding;
+use crate::model::stdin_status_binding;
+use crate::model::stdout_status_binding;
 use crate::model::read_some_binding;
 use crate::model::write_some_binding;
 use crate::model::write_stderr_binding;
@@ -45,6 +49,9 @@ use crate::model::file_open_read_binding;
 use crate::model::file_open_regular_read_binding;
 use crate::model::file_read_binding;
 use crate::model::file_close_binding;
+use crate::model::spawn_binding;
+use crate::model::try_wait_binding;
+use crate::model::terminate_binding;
 use crate::model::file_create_binding;
 use crate::model::file_create_new_binding;
 use crate::model::file_append_binding;
@@ -88,6 +95,10 @@ fn scalar_type(k: i32) -> i32 {
     if k == 48 { return 5; }
     if k == 58 { return 6; }
     if k == 60 { return 7; }
+    if k == 71 { return 8; }
+    if k == 73 { return 9; }
+    if k == 75 { return 10; }
+    if k == 77 { return 11; }
     return 0;
 }
 
@@ -215,7 +226,8 @@ fn discover_nominal(c: &mut Compiler, source_module: i32) -> () {
     } else { expect(&mut *c, 54); }
     let name = c.cursor;
     expect(&mut *c, 1); expect(&mut *c, 22);
-    if record(&*c, source_module, name) >= 0 || child_module(&*c, source_module, name, true) >= 0 {
+    if record(&*c, source_module, name) >= 0 || child_module(&*c, source_module, name, true) >= 0
+        || crate::model::dependency(&*c, source_module, name) > 0 {
         fail(&mut *c); return;
     }
     let body = c.cursor;
@@ -288,13 +300,13 @@ fn layout_nominal(c: &mut Compiler, index: i32, depth: i32) -> () {
         if is_record(field_type) {
             let child = record_index(field_type);
             let declared = c.records[child];
-            allowed = !declared.tagged && (!row.copy || declared.copy)
+            allowed = (row.tagged || !declared.tagged) && (!row.copy || declared.copy)
                 && (!row.public || !field_public || declared.public);
             if allowed {
                 let component = field_dependency(&mut *c, child, depth + 1);
                 if c.error != 0 { return; }
                 row.needs_drop = row.needs_drop || component.needs_drop;
-                if !row.tagged && component.depth >= row.depth { row.depth = component.depth + 1; }
+                if component.depth >= row.depth { row.depth = component.depth + 1; }
             }
         }
         if !allowed { fail(&mut *c); return; }
@@ -304,6 +316,7 @@ fn layout_nominal(c: &mut Compiler, index: i32, depth: i32) -> () {
         row.field_count = row.field_count + 1;
         // Rounding individual fields to eight-byte cells includes padding.
         row.cells = row.cells + value_cells(&*c, field_type);
+        if row.cells > 4096 { c.error = 68; return; }
         if kind(&*c) != 23 { expect(&mut *c, 26); }
     }
     expect(&mut *c, 23);
@@ -471,6 +484,12 @@ fn process_import(c: &mut Compiler, item: Token) -> i32 {
     let requested = b"termination_requested";
     let wait = b"wait_for_termination";
     let stdin = b"wait_for_stdin";
+    let spawn_name = b"spawn";
+    let try_wait_name = b"try_wait";
+    let terminate_name = b"terminate";
+    if word(&*c.source, item.start, item.end, &spawn_name) { return spawn_binding(); }
+    if word(&*c.source, item.start, item.end, &try_wait_name) { return try_wait_binding(); }
+    if word(&*c.source, item.start, item.end, &terminate_name) { return terminate_binding(); }
     if word(&*c.source, item.start, item.end, &enable) { return enable_termination_binding(); }
     if word(&*c.source, item.start, item.end, &requested) { return termination_requested_binding(); }
     if word(&*c.source, item.start, item.end, &wait) { return wait_for_termination_binding(); }
@@ -479,6 +498,14 @@ fn process_import(c: &mut Compiler, item: Token) -> i32 {
 }
 
 fn stream_import(c: &mut Compiler, item: Token) -> i32 {
+    let stdin = b"read_stdin";
+    let stdout = b"write_stdout";
+    let stdin_type = b"ReadStatus";
+    let stdout_type = b"WriteStatus";
+    if word(&*c.source, item.start, item.end, &stdin) { return read_stdin_binding(); }
+    if word(&*c.source, item.start, item.end, &stdout) { return write_stdout_binding(); }
+    if word(&*c.source, item.start, item.end, &stdin_type) { return stdin_status_binding(); }
+    if word(&*c.source, item.start, item.end, &stdout_type) { return stdout_status_binding(); }
     let read_name = b"read_some";
     let write_name = b"write_some";
     let stderr_name = b"write_stderr";
@@ -549,6 +576,9 @@ fn collect_import(c: &mut Compiler, source_module: i32, save: bool) -> () {
     }
     expect(&mut *c, 25);
     if c.error != 0 || !save { return; }
+    if crate::model::dependency(&*c, source_module, alias) > 0 {
+        c.cursor = alias; fail(&mut *c); return;
+    }
     let row = Import { scope: source_module, path_start: path_start, name: name,
         alias: alias, target: -1, record_target: -1 };
     if !grown(try_push(&mut *c.imports, row)) { c.error = 68; }
@@ -582,6 +612,14 @@ fn register_standard_status(c: &mut Compiler, binding: i32) -> i32 {
         count = 4;
         if !status_field(&mut *c, -5, 1) || !status_field(&mut *c, -6, 1)
             || !status_field(&mut *c, -7, 3) || !status_field(&mut *c, -8, 3) { return -1; }
+    } else if binding == stdin_status_binding() {
+        count = 3;
+        if !status_field(&mut *c, -14, 3) || !status_field(&mut *c, -2, 1)
+            || !status_field(&mut *c, -15, 3) { return -1; }
+    } else if binding == stdout_status_binding() {
+        count = 3;
+        if !status_field(&mut *c, -16, 3) || !status_field(&mut *c, -17, 3)
+            || !status_field(&mut *c, -15, 1) { return -1; }
     } else if binding == read_status_binding() {
         count = 3;
         if !status_field(&mut *c, -1, 1) || !status_field(&mut *c, -2, 3)
@@ -617,7 +655,7 @@ fn register_file_types(c: &mut Compiler) -> () {
         let binding = row.path_start;
         open = open || file_open_operation(binding) >= 0 || binding == file_open_result_binding();
         status = status || binding == file_close_binding() || binding == file_status_binding()
-            || binding == file_sync_binding() || binding == file_seek_binding();
+            || binding == file_sync_binding() || binding == file_seek_binding() || binding == terminate_binding();
         file = file || binding == file_owner_binding() || is_file_operation(binding);
     }
     if file || open { c.file_owner = register_resource(&mut *c, file_owner_binding(), 0); }
@@ -628,7 +666,7 @@ fn register_file_types(c: &mut Compiler) -> () {
 
 fn register_vector_types(c: &mut Compiler) -> () {
     let nominal_count = len(&*c.records);
-    for element in 0..8 {
+    for element in 0..12 {
         let mut index = -1;
         if is_value_scalar(element) { index = register_resource(&mut *c, vector_type_binding(), element); }
         if c.error != 0 { return; }
@@ -645,6 +683,8 @@ fn register_vector_types(c: &mut Compiler) -> () {
 }
 
 fn register_standard_types(c: &mut Compiler) -> () {
+    let mut input = false;
+    let mut output = false;
     let mut read = false;
     let mut write = false;
     let mut arguments = false;
@@ -654,8 +694,10 @@ fn register_standard_types(c: &mut Compiler) -> () {
     for index in 0..len(&*c.imports) {
         let row = c.imports[index];
         let binding = row.path_start;
+        input = input || binding == read_stdin_binding() || binding == stdin_status_binding();
+        output = output || binding == write_stdout_binding() || binding == stdout_status_binding();
         read = read || binding == read_some_binding() || binding == read_status_binding()
-            || binding == file_read_binding() || binding == environment_binding();
+            || binding == file_read_binding() || binding == try_wait_binding() || binding == environment_binding();
         write = write || binding == write_some_binding() || binding == write_stderr_binding()
             || binding == write_status_binding() || binding == file_write_binding();
         arguments = arguments || binding == argument_bytes_binding() || binding == argument_status_binding();
@@ -665,7 +707,9 @@ fn register_standard_types(c: &mut Compiler) -> () {
             || (binding >= vector_operation_binding(6) && binding <= vector_operation_binding(3));
         vectors = vectors || binding == vector_type_binding() || is_vector_operation(binding);
     }
-    if read { c.read_status = register_standard_status(&mut *c, read_status_binding()); }
+    if input { c.stdin_status = register_standard_status(&mut *c, stdin_status_binding()); }
+    if c.error == 0 && output { c.stdout_status = register_standard_status(&mut *c, stdout_status_binding()); }
+    if c.error == 0 && read { c.read_status = register_standard_status(&mut *c, read_status_binding()); }
     if c.error == 0 && write { c.write_status = register_standard_status(&mut *c, write_status_binding()); }
     if c.error == 0 && arguments { c.argument_status = register_standard_status(&mut *c, argument_status_binding()); }
     if c.error == 0 && buffers { c.byte_buffer = register_resource(&mut *c, byte_buffer_binding(), 0); }
@@ -695,7 +739,9 @@ fn resolve_record_imports(c: &mut Compiler) -> () {
             continue;
         }
         let mut target = -1;
-        if row.path_start == read_status_binding() { target = c.read_status; }
+        if row.path_start == stdin_status_binding() { target = c.stdin_status; }
+        else if row.path_start == stdout_status_binding() { target = c.stdout_status; }
+        else if row.path_start == read_status_binding() { target = c.read_status; }
         else if row.path_start == write_status_binding() { target = c.write_status; }
         else if row.path_start == argument_status_binding() { target = c.argument_status; }
         else if row.path_start == byte_buffer_binding() { target = c.byte_buffer; }
@@ -773,7 +819,7 @@ fn resolve_imports(c: &mut Compiler) -> () {
             c.uses_environment = true;
         }
         if is_binary_io_binding(target) {
-            if !c.process_entry { fail(&mut *c); return; }
+            if target != read_stdin_binding() && !c.process_entry { fail(&mut *c); return; }
             c.uses_binary_io = true;
         }
         index = index + 1;
@@ -787,7 +833,9 @@ fn collect_function(c: &mut Compiler, source_module: i32, public: bool) -> () {
     expect(&mut *c, 3);
     let name = c.cursor;
     expect(&mut *c, 1);
-    if function(&*c, source_module, name) >= 0 { fail(&mut *c); return; }
+    if function(&*c, source_module, name) >= 0 || crate::model::dependency(&*c, source_module, name) > 0 {
+        fail(&mut *c); return;
+    }
     expect(&mut *c, 20);
     let first = len(&*c.params);
     let mut count = 0;
@@ -867,7 +915,8 @@ fn discover_children(c: &mut Compiler, source_module: i32) -> () {
             if public { expect(&mut *c, 19); }
             let name = module_name(&mut *c);
             if c.error != 0 { return; }
-            if child_module(&*c, source_module, name, true) >= 0 {
+            if child_module(&*c, source_module, name, true) >= 0
+                || crate::model::dependency(&*c, source_module, name) > 0 {
                 c.cursor = name; fail(&mut *c); return;
             }
             if len(&*c.sources) >= 128 || input.depth >= 32 { c.error = 68; return; }
@@ -920,6 +969,7 @@ pub fn collect(c: &mut Compiler) -> () {
         c.error = 68;
         return;
     }
+    crate::delivery::load_packages(&mut *c);
     let mut source_module = 0;
     while source_module < len(&*c.sources) && c.error == 0 {
         c.error_module = source_module;

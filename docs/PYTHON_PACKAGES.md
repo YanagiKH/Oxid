@@ -152,6 +152,32 @@ private buffer and releases the input view before native execution. Avoid
 concurrent writes while the copy is in progress. Incompatible element types
 raise `TypeError`. A wrong shape or more than 65,536 rows raises `ValueError`.
 
+### Read results without copying them to a list
+
+To return a read-only `memoryview`, use a compiler with
+[`library --owned-batch`](NATIVE_LIBRARIES.md#keep-a-batch-after-the-call).
+Set both options under `[tool.oxid]` and rebuild the wheel.
+
+```toml
+batch = true
+result_view = true
+```
+
+```python
+from oxid_pricing import line_total_view
+
+with line_total_view([(1250, 3, 2), (450, 2, 1)]) as totals:
+    assert totals[0] == 1875
+    assert sum(totals) == 2775
+```
+
+The original function and its `_batch` variant remain available.
+The `_view` variant accepts the same inputs as `_batch` and stores each
+result as a signed 32-bit integer. Boolean results are `0` or `1`.
+Input rows are still copied before execution. The returned view and its
+slices share the native result array. It is freed when the last reference
+to the buffer is released. Use `totals.tolist()` for a separate list.
+
 ## Build artifacts
 
 A wheel includes the extension, a private digest-named copy of the original

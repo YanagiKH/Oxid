@@ -20,23 +20,30 @@ fn horizontal(point: &Point) -> i32 {
 
 The first supported receivers are simple identifiers bound as:
 
-- a parameter of a monomorphic record type, `&Record`, or `&mut Record`;
+- a parameter of a record type, `&Record`, or `&mut Record`;
 - a preceding local initialized with a complete direct record constructor;
 - that same local with an explicit annotation naming the identical record.
 
-Type names may refer to the current module or use an explicit `crate::...` path,
-including a direct dependency. Import aliases and generic record applications
-are outside this scope. A generic function is also outside receiver completion.
-Other generic declarations in the project do not prevent a query for an
-independent monomorphic record.
+Type names can refer to the current module, an import or alias, or an explicit
+`crate::...` path, including a direct dependency. Generic record declarations
+can use unbounded parameters or a `Copy` bound. Specify one named scalar
+argument per parameter, for example `Point<i32>` in a type or `Point::<i32>`
+in a constructor. Integer, floating-point, `bool` and `char` arguments are
+supported. An explicit local annotation must agree with the constructor on
+both record identity and the ordered scalar arguments. Whitespace and comments
+between tokens do not affect the comparison.
+
+Generic functions, nested type arguments and inferred record applications
+remain outside receiver completion. The editor reads the declaration and
+type arguments without compiling the program.
 
 The receiver must occur in the function's straight-line prefix. Complete `let`
 statements may precede the query; the query can be a bare expression, a return
 expression or the start of another local's initializer. A duplicate binding,
 preceding reference to the receiver, control-flow statement or unsupported
 expression context produces no field suggestions. This conservative rule does
-not infer liveness or borrow permissions. Calls, indexing, chained receivers,
-methods, enum variants and names inside comments or literals are not completed.
+not infer liveness or borrow permissions. The editor skips calls, indexing,
+enum variants and names inside comments or literals in this query.
 Recognizing a member query never falls back to unrelated lexical names.
 
 Record and module visibility use the loaded project's real module identities.
@@ -51,6 +58,27 @@ positions, source-policy failures and resource failures remain request errors.
 If a file belongs to multiple application or test entry graphs, all graphs that
 load it must agree on the receiver's nominal declaration and visible fields.
 Different records are never combined, even if their names or field lists match.
+
+## Floating-point methods
+
+For a by-value `f32` or `f64` parameter, a visible field of that type or a local
+initialized with a single floating-point literal, typing a dot offers these
+methods in name order.
+
+| Method | Result on `f32` | Result on `f64` |
+| --- | --- | --- |
+| `sqrt()` | `f32` | `f64` |
+| `to_bits()` | `u32` | `u64` |
+| `to_f32()` | `f32` | `f32` |
+| `to_f64()` | `f64` | `f64` |
+
+A local annotation must match the literal, including the default `f64` for
+unsuffixed decimals. The editor uses the decimal grammar of the parser.
+It skips references to scalars, inferred expression results and projections
+that would require substituting a type parameter. Each field in a path must
+be accessible. The result binds the receiver width and the identity of the
+enclosing records. Selecting a method inserts parentheses unless an opening
+parenthesis already follows the name, ignoring whitespace and comments.
 
 ## Source and resource contract
 

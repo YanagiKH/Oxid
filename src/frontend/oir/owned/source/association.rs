@@ -95,7 +95,7 @@ pub(super) fn lower_and_associate_owned_vector<'s>(
             imports = imports.admit(item);
         }
     }
-    let wrapper = RawOwnedVectorProgram::prepare(
+    let wrapper = RawOwnedVectorProgram::prepare_source(
         raw,
         imports,
         index.owned_vector_functions(),
@@ -329,7 +329,16 @@ fn function(
             visitor.span(statement.span)?;
             origins(statement.diagnostic_origins, visitor)?;
             match &statement.kind {
-                OwnedInstruction::PrepareBorrowRange { start, end, .. } => {
+                OwnedInstruction::PrepareBorrowRange { start, end, .. }
+                | OwnedInstruction::AcquireLocalRange { start, end, .. } => {
+                    if matches!(statement.kind, OwnedInstruction::AcquireLocalRange { .. })
+                        && matches!(
+                            source,
+                            FunctionSource::Synthetic | FunctionSource::OwnedVectorSynthetic
+                        )
+                    {
+                        return Err(bad());
+                    }
                     visitor.span(start.span)?;
                     visitor.span(end.span)?;
                 }
@@ -1302,6 +1311,7 @@ fn check_impl<const OWNED_VECTOR: bool>(
                                     place,
                                     index,
                                     borrow_span: origin,
+                                    range_end,
                                     ..
                                 } = row.kind
                                 {
@@ -1309,7 +1319,7 @@ fn check_impl<const OWNED_VECTOR: bool>(
                                         binding,
                                         kind,
                                         place,
-                                        Some(index),
+                                        Some((index, range_end)),
                                         None,
                                     ))
                                 } else if let super::hir::StmtKind::BorrowLet {
@@ -1352,8 +1362,79 @@ fn check_impl<const OWNED_VECTOR: bool>(
                         {
                             return Err(bad());
                         }
+                        if matches!(
+                            loan.referent(),
+                            BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_)
+                        ) {
+                            // Keep a whole-slice binding distinct from a range, even if their
+                            // element type and source permissions are identical.
+                            let visits = declaration
+                                .blocks
+                                .iter()
+                                .try_fold(0usize, |sum, block| {
+                                    sum.checked_add(block.statements.len())?.checked_add(1)
+                                })
+                                .ok_or_else(bad)?;
+                            typed.work().debit(
+                                u64::try_from(visits).map_err(|_| bad())?,
+                                borrow_span,
+                                "local slice acquisition correspondence",
+                            )?;
+                            let mut sites = declaration
+                                .blocks
+                                .iter()
+                                .flat_map(|block| &block.statements)
+                                .filter_map(|site| match site.kind {
+                                    OwnedInstruction::AcquireLocalRange {
+                                        loan: actual,
+                                        start,
+                                        end,
+                                    } if actual.0 == loan_id => Some((site.span, start, end)),
+                                    _ => None,
+                                });
+                            match (element_index, sites.next()) {
+                                (Some((first, Some(last))), Some((span, start, end)))
+                                    if span == borrow_span =>
+                                {
+                                    for (id, operand) in [(first, start), (last, end)] {
+                                        let expected = view.hir().expressions[id.0].span;
+                                        let local = declaration
+                                            .locals
+                                            .get(operand.local.0)
+                                            .ok_or_else(bad)?;
+                                        if operand.span != expected
+                                            || local.span != expected
+                                            || local.ty != hir::Ty::I32
+                                        {
+                                            return Err(bad());
+                                        }
+                                    }
+                                    if sites.next().is_some() {
+                                        return Err(bad());
+                                    }
+                                }
+                                (None, None) => (),
+                                _ => return Err(bad()),
+                            }
+                        }
                         match (element_index, &ast.expressions[init.0].kind) {
-                            (Some(index), crate::frontend::ast::ExprKind::BorrowElement { .. }) => {
+                            (
+                                Some((_, Some(_))),
+                                crate::frontend::ast::ExprKind::BorrowElement {
+                                    range_end: Some(_),
+                                    ..
+                                },
+                            ) if matches!(
+                                loan.referent(),
+                                BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_)
+                            ) => {}
+                            (
+                                Some((index, None)),
+                                crate::frontend::ast::ExprKind::BorrowElement {
+                                    range_end: None,
+                                    ..
+                                },
+                            ) => {
                                 if super::super::shape::local_record_element(
                                     declaration,
                                     LoanId(loan_id),
@@ -1633,6 +1714,135 @@ mod generic_source_tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn local_slice_acquisition_matches_both_source_bounds_and_the_borrow_form() {
+        let path =
+            std::env::temp_dir().join(format!("oxid-range-source-{}.ox", std::process::id()));
+        std::fs::write(&path, "fn main()->i32{let a=[1,4,8];let whole:&[i32]=&a;let view=&a[1..3];return view[0]+whole[1];}").unwrap();
+        let project =
+            ProjectSources::load_typed(path.to_str().unwrap(), ProjectLimits::default()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let work = WorkMeter::default();
+        let mut allocator = Allocator::default();
+        let index = collect_originals(
+            SourceOwner::project(&project),
+            IndexLimits::default(),
+            &work,
+            &mut allocator,
+        )
+        .unwrap()
+        .finish(&work, &mut allocator)
+        .unwrap();
+        let typed = super::super::typeck::check(
+            super::super::resolve::resolve_project(&index, &work).unwrap(),
+        )
+        .unwrap();
+        let entry = index.root_original_main().unwrap();
+        for mutation in 0..4 {
+            let mut raw = super::super::lower::lower(&typed).unwrap();
+            let main = &mut raw.functions[entry.0];
+            let (loan, start, end) = main
+                .blocks
+                .iter()
+                .flat_map(|b| &b.statements)
+                .find_map(|s| match s.kind {
+                    OwnedInstruction::AcquireLocalRange { loan, start, end } => {
+                        Some((loan, start, end))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for site in main.blocks.iter_mut().flat_map(|b| &mut b.statements) {
+                match (mutation, &site.kind) {
+                    (1, OwnedInstruction::AcquireLocalRange { .. }) => {
+                        site.kind = OwnedInstruction::AcquireLocalRange {
+                            loan,
+                            start: end,
+                            end: start,
+                        };
+                    }
+                    (2, OwnedInstruction::AcquireLocalRange { .. }) => {
+                        site.kind = OwnedInstruction::AcquireLocalBorrow(loan);
+                    }
+                    (3, OwnedInstruction::AcquireLocalBorrow(whole)) => {
+                        site.kind = OwnedInstruction::AcquireLocalRange {
+                            loan: *whole,
+                            start,
+                            end,
+                        };
+                    }
+                    _ => (),
+                }
+            }
+            assert_eq!(associate_lowered(raw, &typed).is_ok(), mutation == 0);
+        }
+    }
+
+    #[test]
+    fn bit_constructor_rejects_a_snapshot_from_another_integer_expression() {
+        reject_float_input_swap(
+            "enum Tag{One} fn main()->f32{let a=f32::from_bits(1u32);return f32::from_bits(2u32);}",
+            ["1u32", "2u32"],
+        );
+    }
+
+    #[test]
+    fn method_rejects_a_snapshot_from_another_computed_receiver() {
+        reject_float_input_swap(
+            "enum Tag{One} fn main()->f32{let a=(1).to_f32();return (2).to_f32();}",
+            ["(1)", "(2)"],
+        );
+    }
+
+    fn reject_float_input_swap(source: &str, [left, right]: [&str; 2]) {
+        let path = std::env::temp_dir().join(format!(
+            "oxid-float-origins-{}-{left}.ox",
+            std::process::id()
+        ));
+        std::fs::write(&path, source).unwrap();
+        let project =
+            ProjectSources::load_typed(path.to_str().unwrap(), ProjectLimits::default()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let work = WorkMeter::default();
+        let mut allocator = Allocator::default();
+        let index = collect_originals(
+            SourceOwner::project(&project),
+            IndexLimits::default(),
+            &work,
+            &mut allocator,
+        )
+        .unwrap()
+        .finish(&work, &mut allocator)
+        .unwrap();
+        let typed = super::super::resolve::type_enum_source(&index, &work, &mut allocator).unwrap();
+        let mut raw = super::super::lower::lower(&typed).unwrap();
+        let sources = project.sources();
+        check(&raw, &index, sources).unwrap();
+        let main = index.root_original_main().unwrap();
+        let statements = &mut raw.functions[main.0].blocks[0].statements;
+        let mut first = None;
+        let mut changed = false;
+        for instruction in statements {
+            if let OwnedInstruction::Scalar(Statement::Assign(Assign {
+                value: Rvalue::Copy(input),
+                ..
+            })) = &mut instruction.kind
+            {
+                match sources.get(input.span.file).text_at(input.span) {
+                    text if text == left => first = Some(input.local),
+                    text if text == right => {
+                        input.local = first.unwrap();
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(changed);
+        let error = check(&raw, &index, sources).unwrap_err();
+        assert_eq!((error.code, error.stage), ("E0500", "oir-project-bind"));
     }
 
     #[test]

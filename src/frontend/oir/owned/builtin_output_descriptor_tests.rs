@@ -12,59 +12,59 @@ fn probe(raw: &RawOwnedProgram, sources: &SourceMap) -> Result<OwnershipUsage, O
 
 #[test]
 fn builtin_output_all_nine_suffixes_require_complete_verification_and_planning() {
-    use BuiltinOrigins::*;
+    use BuiltinOrigins as Origins;
     // These expectations do not call catalog rank/member/signature helpers.
     for (inventory, enums, functions, visits) in [
         (
-            None,
+            Origins::None,
             [Option::None, Option::None],
             [Option::None, Option::None],
             0,
         ),
         (
-            ReadStatus,
+            Origins::ReadStatus,
             [Some(1), Option::None],
             [Option::None, Option::None],
             5,
         ),
         (
-            ReadStdin,
+            Origins::ReadStdin,
             [Some(1), Option::None],
             [Some(1), Option::None],
             12,
         ),
         (
-            WriteStatus,
+            Origins::WriteStatus,
             [Option::None, Some(1)],
             [Option::None, Option::None],
             5,
         ),
         (
-            WriteStdout,
+            Origins::WriteStdout,
             [Option::None, Some(1)],
             [Option::None, Some(1)],
             12,
         ),
         (
-            ReadStatusWriteStatus,
+            Origins::ReadStatusWriteStatus,
             [Some(1), Some(2)],
             [Option::None, Option::None],
             9,
         ),
         (
-            ReadStatusWriteStdout,
+            Origins::ReadStatusWriteStdout,
             [Some(1), Some(2)],
             [Option::None, Some(1)],
             16,
         ),
         (
-            ReadStdinWriteStatus,
+            Origins::ReadStdinWriteStatus,
             [Some(1), Some(2)],
             [Some(1), Option::None],
             16,
         ),
         (
-            ReadStdinWriteStdout,
+            Origins::ReadStdinWriteStdout,
             [Some(1), Some(2)],
             [Some(1), Some(2)],
             23,

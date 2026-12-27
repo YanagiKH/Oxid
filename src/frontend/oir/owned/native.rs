@@ -288,6 +288,7 @@ impl Limits {
         if policy.hosted() {
             Self {
                 functions: super::super::native::MAX_HOSTED_FUNCTIONS,
+                function_slots: super::super::native::MAX_HOSTED_FUNCTION_LOCALS,
                 scalar_slots: super::super::native::MAX_HOSTED_LOCALS,
                 blocks: super::super::native::MAX_HOSTED_BLOCKS,
                 inventory_items: MAX_HOSTED_NATIVE_INVENTORY_ITEMS,
@@ -768,7 +769,10 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
             Some(root.span),
         ));
     }
-    let plan = ExecutionPlan::build(witness).map_err(|e| reject(e.name, e.span))?;
+    let mut plan = ExecutionPlan::build(witness).map_err(|e| reject(e.name, e.span))?;
+    if policy.hosted() && !debug {
+        plan.share_resource_transfers();
+    }
     accounting.metrics.plan_bytes = plan.metadata_bytes();
     accounting.metrics.metadata_peak = accounting.metrics.metadata_peak.max(plan.metadata_bytes());
     let limits = limits.bounded_for(policy);
@@ -799,7 +803,7 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
         names,
     )?;
     let inherited_emitter_transient = add(
-        if plan.uses_enum_record_nesting() {
+        if composition::enabled(&plan) {
             composition::control_bytes()
         } else {
             0
@@ -1042,6 +1046,14 @@ fn admit_accounted<W: PlanWitness>(
 ) -> Result<Vec<Bound>, Box<Diagnostic>> {
     admit_policy_accounted(plan, limits, NativeEntryPolicy::Result, accounting)
 }
+#[derive(Default)]
+struct ModuleUsage {
+    slots: usize,
+    blocks: usize,
+    bytes: usize,
+    items: usize,
+}
+
 fn admit_policy_accounted<W: PlanWitness>(
     plan: &ExecutionPlan<'_, W>,
     limits: Limits,
@@ -1060,6 +1072,7 @@ fn admit_policy_accounted<W: PlanWitness>(
     )?;
     accounting.admission_peak(early_scratch)?;
     let (mut scalar_slots, mut blocks, mut bytes) = (0, 0, 0);
+    let mut modules = Vec::<ModuleUsage>::new();
     for f in functions {
         let u = plan.function(f.id).usage();
         limit(
@@ -1088,6 +1101,32 @@ fn admit_policy_accounted<W: PlanWitness>(
             "scalar and owner slots per function",
             f.span,
         )?;
+        if policy.hosted() {
+            let file = f.span.file.0;
+            if file >= crate::frontend::project::MAX_MODULES {
+                return Err(reject(
+                    "native owned module count limit exceeded",
+                    Some(f.span),
+                ));
+            }
+            if modules.len() <= file {
+                modules.resize_with(file + 1, ModuleUsage::default);
+            }
+            let module = &mut modules[file];
+            module.slots = add(module.slots, u.scalar_slots)?;
+            module.blocks = add(module.blocks, f.blocks.len())?;
+            module.bytes = add(module.bytes, u.native_bytes)?;
+            let items = plan::native_storage::NativeInventories::function_items(&u)
+                .map_err(|failure| reject(failure.name, failure.span))?;
+            module.items = add(module.items, items)?;
+            limit(
+                module.slots,
+                limits.scalar_slots,
+                "aggregate scalar slots",
+                f.span,
+            )?;
+            limit(module.blocks, limits.blocks, "aggregate blocks", f.span)?;
+        }
         scalar_slots = add(scalar_slots, u.scalar_slots)?;
         blocks = add(blocks, f.blocks.len())?;
         bytes = add(bytes, u.native_bytes)?;
@@ -1107,19 +1146,32 @@ fn admit_policy_accounted<W: PlanWitness>(
             }
         }
     }
-    limit(
-        scalar_slots,
-        limits.scalar_slots,
-        "aggregate scalar slots",
-        origin,
-    )?;
-    limit(blocks, limits.blocks, "aggregate blocks", origin)?;
+    // Module counters are live only through the initial inventory.
+    // Both the caller vectors and counter capacities grow monotonically.
+    accounting.admission_peak(add(
+        early_scratch,
+        mul(modules.capacity(), size_of::<ModuleUsage>())?,
+    )?)?;
+    let module_items = modules.iter().map(|m| m.items).max().unwrap_or(0);
+    let module_bytes = modules.iter().map(|m| m.bytes).max().unwrap_or(0);
+    drop(modules);
+    let (slot_limit, block_limit) = if policy.hosted() {
+        (
+            super::super::native::MAX_HOSTED_PROJECT_LOCALS,
+            super::super::native::MAX_HOSTED_PROJECT_BLOCKS,
+        )
+    } else {
+        (limits.scalar_slots, limits.blocks)
+    };
+    limit(scalar_slots, slot_limit, "aggregate scalar slots", origin)?;
+    limit(blocks, block_limit, "aggregate blocks", origin)?;
     // Independent compiler inventories replace reference-runtime X here.
     // Fixed count facts end before graph, diagnostic and emission phases.
     admit_inventory_policy_with_execution(
         plan,
         (limits.inventory_items, limits.owner_width),
         policy,
+        module_items,
     )?;
     let mut ready: Vec<_> = remaining
         .iter()
@@ -1260,8 +1312,19 @@ fn admit_policy_accounted<W: PlanWitness>(
         plan.uses_dynamic_resources() || policy.process() || bounds.iter().any(|b| b.cyclic),
         recursive_policy,
     )?;
+    // The sum of frame sizes in unrelated modules is a code generation
+    // budget. All potentially live call paths keep the original byte bound.
+    if policy.hosted() {
+        limit(
+            add(bytes, runtime_bytes)?,
+            6 * MAX_NATIVE_BYTES,
+            "project storage bytes",
+            origin,
+        )?;
+    }
+    let declared = if policy.hosted() { module_bytes } else { bytes };
     limit(
-        add(bytes, runtime_bytes)?,
+        add(declared, runtime_bytes)?,
         limits.bytes,
         "aggregate storage bytes",
         origin,
@@ -1296,6 +1359,10 @@ fn runtime_storage_bytes<W: PlanWitness>(
                 0
             } + if plan.has_environment_read() {
                 experimental::ENVIRONMENT_DELIVERY_BYTES
+            } else {
+                0
+            } + if plan.has_tcp() {
+                byte_buffer::tcp_control_bytes()
             } else {
                 0
             } + if plan.has_regular_file_open() {
@@ -1840,12 +1907,23 @@ fn diagnostic_occurrences<W: PlanWitness>(
             visit(kind, span)?;
         }
     }
+    let dynamic = plan.uses_dynamic_resources() || plan.uses_enum_record_nesting();
     for f in plan.witness().functions() {
+        // A scalar-only body has no resource, enum or call instructions.
+        // Hosted scalar guards emit only a branch. Resource helpers may
+        // still emit fuel refusal labels under either execution policy.
+        let active = (dynamic || (guarded && policy.hosted())) && budget::active(f);
+        let resource_diagnostics = dynamic && active;
+        let body_fuel = guarded && (!policy.hosted() || active);
         if plan.uses_owned_vectors() {
             visit(FailureKind::Fuel, f.span)?;
         }
-        if plan.uses_dynamic_resources() || plan.uses_enum_record_nesting() {
+        // The executable wrapper finalizes the entire program's resources,
+        // even when the entry function itself only computes a scalar.
+        if resource_diagnostics || (f.id == entry && plan.uses_dynamic_resources()) {
             visit(FailureKind::ResourceDescriptor, f.span)?;
+        }
+        if resource_diagnostics {
             visit(FailureKind::EnumTag, f.span)?;
             visit(FailureKind::EnumPayload, f.span)?;
         }
@@ -1858,7 +1936,7 @@ fn diagnostic_occurrences<W: PlanWitness>(
             }
         }
         for b in &f.blocks {
-            if guarded {
+            if body_fuel {
                 if let Some(m) = &b.merge {
                     visit(FailureKind::Fuel, m.span)?;
                 }
@@ -1870,7 +1948,7 @@ fn diagnostic_occurrences<W: PlanWitness>(
                     visit(FailureKind::EnumTag, span)?;
                     visit(FailureKind::EnumPayload, span)?;
                 }
-                if plan.uses_dynamic_resources() || plan.uses_enum_record_nesting() {
+                if resource_diagnostics {
                     let span = plan::instruction_span(statement);
                     visit(FailureKind::ResourceDescriptor, span)?;
                     visit(FailureKind::EnumTag, span)?;
@@ -1879,7 +1957,7 @@ fn diagnostic_occurrences<W: PlanWitness>(
                         visit(FailureKind::ResourceDescriptor, f.matches[match_id.0].span)?;
                     }
                 }
-                if guarded {
+                if body_fuel {
                     visit(FailureKind::Fuel, plan::instruction_span(statement))?;
                 }
                 match &statement.kind {
@@ -1967,7 +2045,7 @@ fn diagnostic_occurrences<W: PlanWitness>(
                     | OwnedInstruction::AcquireLocalElementBorrow { .. } => {
                         // The helper emits a fuel refusal label in hosted mode
                         // too; its fresh budget does not remove that IR block.
-                        if !guarded {
+                        if !body_fuel {
                             visit(FailureKind::Fuel, plan::instruction_span(statement))?;
                         }
                         visit(FailureKind::Bounds, plan::instruction_span(statement))?;
@@ -1983,7 +2061,8 @@ fn diagnostic_occurrences<W: PlanWitness>(
                             plan::instruction_span(statement),
                         )?;
                     }
-                    OwnedInstruction::PrepareBorrowRange { .. } => {
+                    OwnedInstruction::PrepareBorrowRange { .. }
+                    | OwnedInstruction::AcquireLocalRange { .. } => {
                         visit(FailureKind::Bounds, plan::instruction_span(statement))?
                     }
                     OwnedInstruction::PrepareBorrow { loan, .. }
@@ -2073,7 +2152,7 @@ fn diagnostic_occurrences<W: PlanWitness>(
                     _ => {}
                 }
             }
-            if guarded {
+            if body_fuel {
                 visit(
                     FailureKind::Fuel,
                     b.terminator.as_ref().expect("verified terminator").span,
@@ -2089,7 +2168,7 @@ fn diagnostic_occurrences<W: PlanWitness>(
                     visit(kind, term.span)?;
                 }
             }
-            if plan.uses_dynamic_resources() || plan.uses_enum_record_nesting() {
+            if resource_diagnostics {
                 visit(FailureKind::ResourceDescriptor, term.span)?;
                 visit(FailureKind::EnumTag, term.span)?;
                 visit(FailureKind::EnumPayload, term.span)?;
@@ -3932,13 +4011,14 @@ pub(super) fn admit_inventory_policy<W: PlanWitness>(
     execution: &ExecutionPlan<'_, W>,
     limits: (usize, usize),
 ) -> Result<plan::native_storage::NativeInventories, Box<Diagnostic>> {
-    admit_inventory_policy_with_execution(execution, limits, NativeEntryPolicy::Result)
+    admit_inventory_policy_with_execution(execution, limits, NativeEntryPolicy::Result, 0)
 }
 
 fn admit_inventory_policy_with_execution<W: PlanWitness>(
     execution: &ExecutionPlan<'_, W>,
     limits: (usize, usize),
     policy: NativeEntryPolicy,
+    module_items: usize,
 ) -> Result<plan::native_storage::NativeInventories, Box<Diagnostic>> {
     let maximum = Limits::for_policy(policy);
     let counts = plan::native_storage::NativeInventories::checked(execution)
@@ -3946,8 +4026,19 @@ fn admit_inventory_policy_with_execution<W: PlanWitness>(
     // An empty library has zero inventory but is not an executable entry.
     // Existing entry validation remains a separate, earlier native gate.
     if let Some(function) = execution.witness().functions().first() {
+        let items = if policy.hosted() {
+            limit(
+                counts.items(),
+                6 * MAX_HOSTED_NATIVE_INVENTORY_ITEMS,
+                "project compiler inventory items",
+                function.span,
+            )?;
+            module_items
+        } else {
+            counts.items()
+        };
         limit(
-            counts.items(),
+            items,
             limits.0.min(maximum.inventory_items),
             "aggregate compiler inventory items",
             function.span,
@@ -4328,7 +4419,8 @@ fn continuation<W: PlanWitness>(
             Continuation::Vector
         }
         OwnedInstruction::DestructureRecord { .. } => Continuation::Aggregate,
-        OwnedInstruction::PrepareBorrowRange { .. } => Continuation::Bounds,
+        OwnedInstruction::PrepareBorrowRange { .. }
+        | OwnedInstruction::AcquireLocalRange { .. } => Continuation::Bounds,
         OwnedInstruction::Experimental { .. } => Continuation::Unsplit,
         OwnedInstruction::ReadStdin { .. } => Continuation::Input,
         OwnedInstruction::WriteStdout { .. } => Continuation::Output,
@@ -4789,7 +4881,7 @@ fn emit_function<W: PlanWitness>(
                     plan::instruction_span(statement),
                 );
             }
-            emit_statement(&storage, &name, statement, diagnostics, out);
+            emit_statement(&storage, &name, (b, i), diagnostics, out);
         }
         if out.exceeded {
             return;
@@ -5058,7 +5150,7 @@ fn emit_write_stdout<W: PlanWitness>(
 fn emit_statement<W: PlanWitness>(
     storage: &NativeFunctionStorage<'_, '_, W>,
     name: &str,
-    statement: &OwnedStatement,
+    position: (usize, usize),
     diagnostics: &Diagnostics,
     out: &mut Emission,
 ) {
@@ -5069,6 +5161,7 @@ fn emit_statement<W: PlanWitness>(
     }
     out.ordinary_visits += 1;
     let f = &plan.witness().functions()[id.0];
+    let statement = &f.blocks[position.0].statements[position.1];
     match &statement.kind {
         OwnedInstruction::OwnedVector {
             operation,
@@ -5642,7 +5735,7 @@ fn emit_statement<W: PlanWitness>(
                 writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();
             }
         }
-        OwnedInstruction::Scalar(_) => emit_scalar(storage, name, statement, diagnostics, out),
+        OwnedInstruction::Scalar(_) => emit_scalar(storage, name, position, diagnostics, out),
         OwnedInstruction::Construct {
             destination,
             fields,
@@ -5827,7 +5920,8 @@ fn emit_statement<W: PlanWitness>(
         }
         OwnedInstruction::PrepareBorrowRange {
             loan, start, end, ..
-        } => experimental::borrow(
+        }
+        | OwnedInstruction::AcquireLocalRange { loan, start, end } => experimental::borrow(
             storage,
             name,
             *loan,
@@ -5934,7 +6028,7 @@ fn emit_statement<W: PlanWitness>(
 fn emit_scalar<W: PlanWitness>(
     storage: &NativeFunctionStorage<'_, '_, W>,
     name: &str,
-    owned_statement: &OwnedStatement,
+    position: (usize, usize),
     diagnostics: &Diagnostics,
     out: &mut Emission,
 ) {
@@ -5944,10 +6038,11 @@ fn emit_scalar<W: PlanWitness>(
         return;
     }
     out.ordinary_visits += 1;
+    let f = &plan.witness().functions()[id.0];
+    let owned_statement = &f.blocks[position.0].statements[position.1];
     let OwnedInstruction::Scalar(statement) = &owned_statement.kind else {
         unreachable!("scalar operation")
     };
-    let f = &plan.witness().functions()[id.0];
     let assign = match statement {
         Statement::Assign(a) => a,
         Statement::Initialize { place, value, .. } | Statement::Store { place, value, .. } => {
@@ -6034,8 +6129,8 @@ fn emit_scalar<W: PlanWitness>(
         Rvalue::FloatArithmetic {
             op, left, right, ..
         } => {
-            let a = load_operand(out, f, &format!("{name}_left"), left);
-            let b = load_operand(out, f, &format!("{name}_right"), right);
+            let a = floats::arithmetic_operand(out, f, position, &format!("{name}_left"), left);
+            let b = floats::arithmetic_operand(out, f, position, &format!("{name}_right"), right);
             floats::arithmetic(out, name, t, op, &a, &b)
         }
         Rvalue::FloatConvert { op, operand, .. } => {

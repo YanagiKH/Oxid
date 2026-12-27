@@ -262,7 +262,7 @@ pub(super) fn preflight(
     bytes = add(bytes, mul(enums.variants, size_of::<RawVariantDecl>())?)?;
     cap(bytes, ceiling, "source raw payload")?;
     let mut scratch = 0;
-    let mut counts = raw_budget::ProgramCounts::default();
+    let mut counts = raw_budget::ProgramCounts::for_source();
     raw_budget::account_enum_declarations(enums, raw_budget::Limits::DEFAULT, &mut counts)?;
     raw_budget::account_builtin_descriptors(
         typed.index().builtin_set(),
@@ -280,8 +280,13 @@ pub(super) fn preflight(
     for view in typed.functions() {
         let span = view.signature().span;
         let count = lower::count_preflight_function(&view).map_err(|error| at(error, span))?;
-        raw_budget::account_function(count, raw_budget::Limits::DEFAULT, &mut counts)
-            .map_err(|error| at(error, span))?;
+        raw_budget::account_module_function(
+            count,
+            raw_budget::Limits::DEFAULT,
+            &mut counts,
+            span.file.0,
+        )
+        .map_err(|error| at(error, span))?;
         bytes = cap(
             add(bytes, function_bytes(count)?)?,
             ceiling,
@@ -366,7 +371,7 @@ pub(super) fn preflight(
             super::vector_lower::extra_bytes(),
         )?);
     }
-    if !typed.index().builtin_set().experimental().is_empty() {
+    if typed.index().builtin_set().has_extensions() {
         scratch = scratch.max(add(
             super::builtin_lower::carrier_bytes(),
             super::experimental_lower::extra_bytes(),

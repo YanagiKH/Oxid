@@ -2021,7 +2021,7 @@
     },
     {
       "id": "typed-language-server",
-      "summary": "Live typed diagnostics, formatting, visible-name, module-path and record-field completion, definitions and source symbols",
+      "summary": "Live typed diagnostics, formatting, completion for names, module paths, record fields and floating-point methods, definitions and source symbols",
       "status": "experimental",
       "classification": "production-path",
       "edition": "typed-preview",
@@ -2065,7 +2065,7 @@
         "src/lsp_cli/uri.rs"
       ],
       "evidence": [],
-      "limitations": "Existing local .ox files only. Manifests and locks use saved disk input; dependencies resolve offline. Completion covers keywords, visible names, crate/module paths and visible monomorphic record fields with a 512-item response limit, including unsaved module and direct-dependency buffers. Field receivers require an explicit parameter type or a direct record constructor in a supported straight-line prefix; ambiguous, moved, shadowed and generic receivers provide no fields. Method and built-in catalog completion, rename and profiling remain unavailable. Definition lookup covers visible type and variant names, record constructor and pattern fields, and each field in a typed read or assignment. Namespace and syntax admission are required for navigation. Field reads and assignments require successful type checking. Per-document, session, graph, symbol and protocol limits apply."
+      "limitations": "Existing local .ox files only. Manifests and locks use saved disk input; dependencies resolve offline. Completion covers keywords, visible names, crate/module paths and visible record fields with a 512-item response limit, including unsaved module and direct-dependency buffers. Record receivers require an explicit parameter type or a direct constructor in a supported straight-line prefix. The final record may use explicit scalar arguments. Floating-point method suggestions cover by-value parameters, literal bindings and visible fields. General method and built-in catalog completion, rename and profiling remain unavailable. Definition lookup covers visible type and variant names, record constructor and pattern fields, and each field in a typed read or assignment. Namespace and syntax admission are required for navigation. Field reads and assignments require successful type checking. Per-document, session, graph, symbol and protocol limits apply."
     },
     {
       "id": "disjoint-record-field-borrows",

@@ -86,3 +86,18 @@ the utility is installed outside `/usr/bin/time`.
 python3 scripts/benchmark_utf8_application.py --oxid "$(command -v oxid)" \
   --llvm-bin "$OXID_LLVM_BIN" --output utf8-benchmark.json
 ```
+
+Add `--check-budget` to compare the streaming program against Rust on the
+same machine. Use an idle host. The command verifies the output and failure
+cases before measuring the three inputs. It takes at least 30 timing samples
+and 30 separate peak memory samples per implementation and input.
+
+| Oxid measurement divided by the Rust measurement | Maximum |
+| --- | ---: |
+| Geometric mean of the three median time ratios | 1.25 |
+| Median time for each input | 2.00 |
+| Peak resident memory for each input | 1.50 |
+
+The report includes raw samples, 95% confidence intervals for time ratios,
+and the limits and results for this machine. The command saves the report
+and exits with status 1 if a limit is exceeded.

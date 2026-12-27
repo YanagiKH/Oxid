@@ -1592,12 +1592,28 @@ impl Parser<'_> {
                 ));
             }
             let first = self.expression(0, LiteralContext::ConditionRoot)?;
-            if !self.double_dot() {
-                return Err(self.error("range loop requires an exclusive `start..end` range"));
-            }
-            self.bump();
-            self.bump();
-            let end = self.expression(0, LiteralContext::ConditionRoot)?;
+            let (first, end) = if self.double_dot() {
+                self.bump();
+                self.bump();
+                (
+                    Some(first),
+                    self.expression(0, LiteralContext::ConditionRoot)?,
+                )
+            } else {
+                if !self.arrays_enabled()
+                    || !matches!(
+                        self.expressions[first.0].kind,
+                        ExprKind::Name(_) | ExprKind::FieldRead { .. }
+                    )
+                {
+                    return Err(self.error("expected a named collection or a `start..end` range"));
+                }
+                // Keep the source path and span. Resolve the length once in
+                // the outer scope, without creating a user-visible index.
+                let path = &mut self.expressions[first.0];
+                path.kind = ExprKind::ArrayLength { base: path.span };
+                (None, first)
+            };
             if depth >= MAX_BLOCK_NESTING {
                 return Err(self.diagnostic(
                     "E0400",
@@ -1719,25 +1735,28 @@ impl Parser<'_> {
                     ));
                 };
                 let annotation = if self.take(Kind::Colon).is_some() {
-                    let ty = self.parameter_ty()?;
-                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) {
-                        return Err(self.diagnostic(
-                            "E0101",
-                            "parse",
-                            "named slice references are only supported as parameters",
-                            Some(ty.span),
-                        ));
-                    }
-                    Some(ty)
+                    Some(self.parameter_ty()?)
                 } else {
                     None
                 };
                 self.expect(Kind::Equal, "binding requires an initializer")?;
+                let borrowed = self.mode.owned() && self.peek().kind == Kind::Ampersand;
+                if let Some(ty) = annotation {
+                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) && !borrowed
+                    {
+                        return Err(self.diagnostic(
+                            "E0101",
+                            "parse",
+                            "a named slice needs a borrowed initializer",
+                            Some(ty.span),
+                        ));
+                    }
+                }
                 StmtKind::Let {
                     mutable,
                     name,
                     annotation,
-                    init: if self.mode.owned() && self.peek().kind == Kind::Ampersand {
+                    init: if borrowed {
                         self.local_reference_initializer()?
                     } else {
                         self.expression(0, LiteralContext::Allowed)?
@@ -1903,6 +1922,13 @@ impl Parser<'_> {
             }
             self.bump();
             let index = self.expression(0, LiteralContext::Allowed)?;
+            let range_end = if self.double_dot() {
+                self.bump();
+                self.bump();
+                Some(self.expression(0, LiteralContext::Allowed)?)
+            } else {
+                None
+            };
             let end = self.array_close("element reference requires `]`")?;
             if self.peek().kind != Kind::Semi {
                 return Err(self.error("element reference must be a complete local initializer"));
@@ -1913,6 +1939,7 @@ impl Parser<'_> {
                     name,
                     forwarded,
                     index,
+                    range_end,
                 },
                 self.source.span(start, end),
             );
@@ -2263,9 +2290,10 @@ impl Parser<'_> {
                 .map(|element| self.heights[element.0])
                 .max()
                 .unwrap_or(0),
-            ExprKind::IndexRead { index, .. } | ExprKind::BorrowElement { index, .. } => {
-                self.heights[index.0]
-            }
+            ExprKind::IndexRead { index, .. } => self.heights[index.0],
+            ExprKind::BorrowElement {
+                index, range_end, ..
+            } => self.heights[index.0].max(range_end.map_or(0, |end| self.heights[end.0])),
             ExprKind::Bitwise { left, right, .. }
             | ExprKind::Arithmetic { left, right, .. }
             | ExprKind::Comparison { left, right, .. }
@@ -2348,51 +2376,16 @@ impl Parser<'_> {
             *end = candidate.end;
         }
         let text = self.source.text_at(candidate);
-        let kind = if text.ends_with("f32") {
-            Some(FloatTypeSyntax::F32)
-        } else if text.ends_with("f64") {
-            Some(FloatTypeSyntax::F64)
-        } else {
-            None
-        };
-        if kind.is_none() && !text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+        let Some((kind, len)) = decimal_float(text).map_err(|_| self.diagnostic(
+            "E0101", "parse", "unsupported floating-point literal; expected decimal digits and an optional exponent", Some(candidate)
+        ))? else {
             return Ok(None);
-        }
-        let digits = self.source.span(
-            candidate.start,
-            candidate.end - if kind.is_some() { 3 } else { 0 },
-        );
-        let value = self.source.text_at(digits).as_bytes();
-        let mut cursor = 0;
-        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-            cursor += 1;
-        }
-        let valid_integer = cursor != 0;
-        if value.get(cursor) == Some(&b'.') {
-            cursor += 1;
-            while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-                cursor += 1;
-            }
-        }
-        let mut valid_exponent = true;
-        if value.get(cursor).is_some_and(|b| matches!(b, b'e' | b'E')) {
-            cursor += 1;
-            if value.get(cursor).is_some_and(|b| matches!(b, b'+' | b'-')) {
-                cursor += 1;
-            }
-            let start = cursor;
-            while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-                cursor += 1;
-            }
-            valid_exponent = cursor > start;
-        }
-        if !valid_integer || !valid_exponent || cursor != value.len() {
-            return Err(self.diagnostic("E0101", "parse", "unsupported floating-point literal; expected decimal digits and an optional exponent", Some(candidate)));
-        }
+        };
+        let digits = self.source.span(candidate.start, candidate.start + len);
         Ok(Some(ExprKind::FloatNumber {
             digits,
             negative,
-            kind: kind.unwrap_or(FloatTypeSyntax::F64),
+            kind,
         }))
     }
     fn primary(
@@ -2411,7 +2404,7 @@ impl Parser<'_> {
         self.node()?;
         let token = self.peek();
         let mut end = token.span.end;
-        let kind = match self.primary_start() {
+        let mut kind = match self.primary_start() {
             Some(PrimaryStart::Boolean) => {
                 self.bump();
                 ExprKind::Bool(token.kind == Kind::True)
@@ -2531,15 +2524,11 @@ impl Parser<'_> {
                     ));
                 }
                 self.expect(Kind::LParen, "from_bits requires `(`")?;
-                let name = self
-                    .expect(Kind::Ident, "from_bits requires a named integer value")?
-                    .span;
-                self.node()?;
-                let operand = self.push_expr(ExprKind::Name(name), name)?;
+                let operand = self.expression(depth + 1, LiteralContext::Allowed)?;
                 end = self
                     .expect(
                         Kind::RParen,
-                        "from_bits requires one named integer value and `)`",
+                        "from_bits requires one integer expression and `)`",
                     )?
                     .span
                     .end;
@@ -2724,7 +2713,10 @@ impl Parser<'_> {
                         if self.peek().kind != Kind::Dot || self.double_dot() {
                             break;
                         }
-                        if self.named_conversion_ahead(path).is_some() {
+                        if let Some(op) = self.named_conversion_ahead(path) {
+                            if op.float_method() {
+                                break;
+                            }
                             return Err(self.array_unsupported(self.peek().span));
                         }
                         if hops >= 65 {
@@ -2862,6 +2854,23 @@ impl Parser<'_> {
             }
             None => return Err(self.error("expected a bool, i32 or unit expression")),
         };
+        // Each method contributes a real expression and a level of tree
+        // height. Keep the receiver span before consuming the next dot.
+        if kind.computed_float_receiver() {
+            while let Some(op) = self.floating_method_ahead() {
+                self.node()?;
+                let operand = self.push_expr(kind, self.source.span(token.span.start, end))?;
+                self.bump();
+                let name_span = self.bump().span;
+                self.bump();
+                end = self.conversion_close()?;
+                kind = ExprKind::Conversion {
+                    op,
+                    operand,
+                    name_span,
+                };
+            }
+        }
         if (self.arrays_enabled()
             && (self.array_punctuation("[")
                 || (self.peek().kind == Kind::Dot && !self.double_dot())))
@@ -2875,6 +2884,49 @@ impl Parser<'_> {
 
 #[path = "parser/arrays.rs"]
 mod arrays;
+
+// Both executable syntax and the editor's literal bindings use the same
+// decimal grammar. The caller joins a contiguous signed exponent first.
+fn decimal_float(text: &str) -> Result<Option<(FloatTypeSyntax, usize)>, ()> {
+    let (kind, digits) = if let Some(value) = text.strip_suffix("f32") {
+        (FloatTypeSyntax::F32, value)
+    } else if let Some(value) = text.strip_suffix("f64") {
+        (FloatTypeSyntax::F64, value)
+    } else if text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+        (FloatTypeSyntax::F64, text)
+    } else {
+        return Ok(None);
+    };
+    let value = digits.as_bytes();
+    let mut cursor = 0;
+    while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+        cursor += 1;
+    }
+    let valid_integer = cursor != 0;
+    if value.get(cursor) == Some(&b'.') {
+        cursor += 1;
+        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+    }
+    let mut valid_exponent = true;
+    if value.get(cursor).is_some_and(|b| matches!(b, b'e' | b'E')) {
+        cursor += 1;
+        if value.get(cursor).is_some_and(|b| matches!(b, b'+' | b'-')) {
+            cursor += 1;
+        }
+        let start = cursor;
+        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+        valid_exponent = cursor > start;
+    }
+    if !valid_integer || !valid_exponent || cursor != value.len() {
+        return Err(());
+    }
+    Ok(Some((kind, digits.len())))
+}
+
 #[path = "parser/characters.rs"]
 mod characters;
 #[path = "parser/conversions.rs"]

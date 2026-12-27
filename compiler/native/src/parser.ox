@@ -1,3 +1,20 @@
+use crate::emit::widen;
+use crate::emit::vector_index;
+use crate::emit::store as emit_store;
+use crate::emit::slot as emit_slot;
+use crate::emit::new_label;
+use crate::emit::narrow_long;
+use crate::emit::load;
+use crate::emit::label as emit_label;
+use crate::emit::insert_field;
+use crate::emit::extract_field;
+use crate::emit::drop_owner;
+use crate::emit::constant;
+use crate::emit::conditional;
+use crate::emit::branch as emit_branch;
+use crate::emit::borrow_record;
+use crate::emit::binary;
+use crate::emit::append;
 use crate::model::Compiler;
 use crate::model::Value;
 use crate::model::Token;
@@ -37,6 +54,8 @@ use crate::model::is_vector_operation;
 use crate::model::vector_element;
 use crate::model::record_reference;
 use crate::model::is_binary_io_binding;
+use crate::model::read_stdin_binding;
+use crate::model::write_stdout_binding;
 use crate::model::read_some_binding;
 use crate::model::function_visible;
 use crate::model::path_module;
@@ -76,7 +95,8 @@ use alloc::vec::truncate;
 struct IndexedAssignment { index: Value, item: Value }
 
 fn invalid() -> Value { return Value { ty: 0, id: 0 }; }
-fn integer_type(ty: i32) -> bool { return ty == 1 || ty == 4 || ty == 5 || ty == 7; }
+fn signed_integer(ty: i32) -> bool { return ty == 1 || ty == 5 || ty == 9 || ty == 10; }
+fn integer_type(ty: i32) -> bool { return signed_integer(ty) || ty == 4 || ty == 7 || ty == 8 || ty == 11; }
 fn precedence(op: i32) -> i32 {
     if op == 42 { return 1; }
     if op == 41 { return 2; }
@@ -194,11 +214,11 @@ fn slice_owner_view(c: &mut Compiler, binding: Binding, path: FieldPath, expecte
     }
     if collection_slice_element(&*c, record_value_type(binding.ty)) != 0 {
         let ptr_type = record_reference(record_value_type(binding.ty), is_mutable_slice(expected));
-        let buffer = crate::emit::borrow_record(&mut *c, binding, ptr_type);
+        let buffer = borrow_record(&mut *c, binding, ptr_type);
         return collection_view(&mut *c, buffer, expected);
     }
     if is_slice(binding.ty) {
-        let loaded = crate::emit::load(&mut *c, binding.slot, binding.ty);
+        let loaded = load(&mut *c, binding.slot, binding.ty);
         return Value { ty: expected, id: loaded.id };
     }
     return crate::emit::borrow_array(&mut *c, binding, expected);
@@ -209,16 +229,41 @@ fn is_slice_field(c: &Compiler, ty: i32, expected: i32, exclusive: bool) -> bool
     return element > 0 && expected == slice_type(element, exclusive);
 }
 fn slice_argument(c: &mut Compiler, expected: i32, depth: i32) -> Value {
+    return borrow_slice(&mut *c, expected, depth, false);
+}
+fn local_slice_element(c: &mut Compiler, ty: i32) -> i32 {
+    if is_slice(ty) { return slice_element(ty); }
+    if kind(&*c) != 51 { fail(&mut *c); return 0; }
+    if is_array(ty) { return array_element(ty); }
+    let element = collection_slice_element(&*c, record_value_type(ty));
+    if element == 0 { fail(&mut *c); return 0; }
+    if is_record(element) {
+        let row = c.records[record_index(element)];
+        if !row.copy { fail(&mut *c); return 0; }
+        c.uses_record_slices = true;
+    }
+    return element;
+}
+fn borrow_slice(c: &mut Compiler, annotation: i32, depth: i32, local_binding: bool) -> Value {
     expect(&mut *c, 65);
     let exclusive = kind(&*c) == 5;
     if exclusive { expect(&mut *c, 5); }
-    if exclusive != is_mutable_slice(expected) { fail(&mut *c); return invalid(); }
+    if annotation != 0 && (!is_slice(annotation) || exclusive != is_mutable_slice(annotation)) {
+        fail(&mut *c); return invalid();
+    }
     let reborrow = kind(&*c) == 31;
     if reborrow { expect(&mut *c, 31); }
     let position = local(&*c, c.cursor);
     expect(&mut *c, 1);
     if position < 0 || c.error != 0 { fail(&mut *c); return invalid(); }
     let binding = c.vars[position];
+    let mut expected = annotation;
+    if expected == 0 {
+        if !local_binding { fail(&mut *c); return invalid(); }
+        let element = local_slice_element(&mut *c, binding.ty);
+        if element == 0 { return invalid(); }
+        expected = slice_type(element, exclusive);
+    }
     let mut path = FieldPath { code: 1i64, depth: 0, ty: binding.ty, pointer: -1 };
     if kind(&*c) == 43 {
         let target = record_value_type(binding.ty);
@@ -236,6 +281,7 @@ fn slice_argument(c: &mut Compiler, expected: i32, depth: i32) -> Value {
         fail(&mut *c); return invalid();
     }
     let projected = kind(&*c) == 51;
+    if local_binding && projected && path.depth != 0 { fail(&mut *c); return invalid(); }
     let mut start = invalid();
     let mut end = invalid();
     if projected {
@@ -288,7 +334,7 @@ fn record_argument_type(c: &mut Compiler, expected: i32, needs_exclusive: bool) 
     }
     let borrow_type = record_reference(path.ty, exclusive);
     if path.depth > 0 { return Value { ty: borrow_type, id: path.pointer }; }
-    return crate::emit::borrow_record(&mut *c, binding, borrow_type);
+    return borrow_record(&mut *c, binding, borrow_type);
 }
 fn record_argument(c: &mut Compiler, expected: i32) -> Value {
     return record_argument_type(&mut *c, referent_record(expected), is_mutable_record_reference(expected));
@@ -468,15 +514,19 @@ fn called(c: &mut Compiler, target: i32, depth: i32) -> Value {
         return crate::emit::environment_bytes(&mut *c, name, output);
     }
     if is_binary_io_binding(target) {
-        let reading = target == read_some_binding();
+        let reading = target == read_some_binding() || target == read_stdin_binding();
+        let mut element = 4;
+        if target == read_stdin_binding() || target == write_stdout_binding() { element = 1; }
         let outer_loans = len(&*c.loans);
         expect(&mut *c, 20);
-        let view = slice_argument(&mut *c, slice_type(4, reading), depth);
+        let view = slice_argument(&mut *c, slice_type(element, reading), depth);
         expect(&mut *c, 21);
         truncate(&mut *c.loans, outer_loans);
         if c.error != 0 { return invalid(); }
         let mut status = c.write_status;
         if reading { status = c.read_status; }
+        if target == read_stdin_binding() { status = c.stdin_status; }
+        if target == write_stdout_binding() { status = c.stdout_status; }
         return crate::emit::binary_io(&mut *c, target, view, status);
     }
     if target < 0 { fail(&mut *c); return invalid(); }
@@ -539,18 +589,31 @@ fn qualified_value(c: &mut Compiler, depth: i32) -> Value {
     return called(&mut *c, target, depth);
 }
 fn as_long(c: &mut Compiler, value: Value) -> Value {
-    if value.ty == 5 { return value; }
-    return crate::emit::widen(&mut *c, value, 5);
+    if value.ty == 5 || value.ty == 8 { return value; }
+    return widen(&mut *c, value, 5);
 }
 fn extended_conversion(c: &mut Compiler, value: Value, method: Token) -> Value {
     let to_char = b"to_char_checked";
     let code_point = b"to_u32";
     let to_unsigned = b"to_u32_checked";
     let to_long = b"to_i64_checked";
+    let to_ulong = b"to_u64_checked";
     if value.ty == 6 && word(&*c.source, method.start, method.end, &code_point) {
         return Value { ty: 7, id: value.id };
     }
     if integer_type(value.ty) {
+        let signed_byte = b"to_i8_checked";
+        let signed_short = b"to_i16_checked";
+        let unsigned_short = b"to_u16_checked";
+        let mut target = 0;
+        if word(&*c.source, method.start, method.end, &signed_byte) { target = 9; }
+        if word(&*c.source, method.start, method.end, &signed_short) { target = 10; }
+        if word(&*c.source, method.start, method.end, &unsigned_short) { target = 11; }
+        if target != 0 {
+            if target == value.ty { return value; }
+            let wide = as_long(&mut *c, value);
+            return crate::emit::narrow_small(&mut *c, wide, target);
+        }
         if word(&*c.source, method.start, method.end, &to_char) {
             let number = as_long(&mut *c, value);
             return crate::emit::checked_character(&mut *c, number);
@@ -561,7 +624,13 @@ fn extended_conversion(c: &mut Compiler, value: Value, method: Token) -> Value {
             return crate::emit::narrow_unsigned(&mut *c, number, false);
         }
         if word(&*c.source, method.start, method.end, &to_long) {
+            if value.ty == 8 { return crate::emit::check_long_sign(&mut *c, value, 5); }
             return as_long(&mut *c, value);
+        }
+        if word(&*c.source, method.start, method.end, &to_ulong) {
+            let wide = as_long(&mut *c, value);
+            if signed_integer(value.ty) { return crate::emit::check_long_sign(&mut *c, wide, 8); }
+            return Value { ty: 8, id: wide.id };
         }
     }
     fail(&mut *c); return invalid();
@@ -578,27 +647,27 @@ fn convert_binding(c: &mut Compiler, value: Value) -> Value {
     expect(&mut *c, 21);
     if c.error != 0 { return invalid(); }
     if value.ty == 4 && word(&*c.source, method.start, method.end, &byte_to_int) {
-        return crate::emit::widen(&mut *c, value, 1);
+        return widen(&mut *c, value, 1);
     }
     if word(&*c.source, method.start, method.end, &to_long) {
-        if value.ty == 1 || value.ty == 4 { return crate::emit::widen(&mut *c, value, 5); }
+        if value.ty == 1 || value.ty == 4 { return widen(&mut *c, value, 5); }
     }
     if word(&*c.source, method.start, method.end, &to_int) {
         if value.ty == 1 { return value; }
-        if value.ty == 4 { return crate::emit::widen(&mut *c, value, 1); }
-        if value.ty == 5 { return crate::emit::narrow_long(&mut *c, value, 1); }
+        if value.ty == 4 || value.ty >= 9 && value.ty <= 11 { return widen(&mut *c, value, 1); }
+        if value.ty == 5 || value.ty == 8 { return narrow_long(&mut *c, value, 1); }
         if value.ty == 7 {
             let number = as_long(&mut *c, value);
-            return crate::emit::narrow_long(&mut *c, number, 1);
+            return narrow_long(&mut *c, number, 1);
         }
     }
     if word(&*c.source, method.start, method.end, &narrow_byte) {
         if value.ty == 4 { return value; }
         if value.ty == 1 { return crate::emit::narrow_byte(&mut *c, value, false); }
-        if value.ty == 5 { return crate::emit::narrow_long(&mut *c, value, 4); }
-        if value.ty == 7 {
+        if value.ty == 5 || value.ty == 8 { return narrow_long(&mut *c, value, 4); }
+        if value.ty == 7 || value.ty >= 9 && value.ty <= 11 {
             let number = as_long(&mut *c, value);
-            return crate::emit::narrow_long(&mut *c, number, 4);
+            return narrow_long(&mut *c, number, 4);
         }
     }
     return extended_conversion(&mut *c, value, method);
@@ -615,11 +684,11 @@ fn region_length(c: &mut Compiler, binding: Binding) -> Value {
     expect_length_call(&mut *c);
     if c.error != 0 { return invalid(); }
     if is_slice(binding.ty) {
-        let view = crate::emit::load(&mut *c, binding.slot, binding.ty);
-        return crate::emit::extract_field(&mut *c, view, 1, 1);
+        let view = load(&mut *c, binding.slot, binding.ty);
+        return extract_field(&mut *c, view, 1, 1);
     }
     let length = array_count(binding.ty);
-    return crate::emit::constant(&mut *c, 1, length.to_i64());
+    return constant(&mut *c, 1, length.to_i64());
 }
 fn enum_literal(c: &mut Compiler, index: i32, depth: i32) -> Value {
     if index < 0 { fail(&mut *c); return invalid(); }
@@ -635,8 +704,8 @@ fn enum_value(c: &mut Compiler, index: i32, name: i32, depth: i32) -> Value {
     let variant = record_field(&*c, row, name);
     if variant < 0 { fail(&mut *c); return invalid(); }
     let field = c.fields[row.first_field + variant];
-    let tag = crate::emit::constant(&mut *c, 1, variant.to_i64());
-    let tagged = crate::emit::insert_field(
+    let tag = constant(&mut *c, 1, variant.to_i64());
+    let tagged = insert_field(
         &mut *c, Value { ty: record_type(index), id: -1 }, tag, 0
     );
     if field.ty == 3 { return tagged; }
@@ -644,7 +713,7 @@ fn enum_value(c: &mut Compiler, index: i32, name: i32, depth: i32) -> Value {
     let payload = expression(&mut *c, 1, depth + 1);
     expect(&mut *c, 21);
     if payload.ty != field.ty { fail(&mut *c); return invalid(); }
-    return crate::emit::insert_field(&mut *c, tagged, payload, variant + 1);
+    return insert_field(&mut *c, tagged, payload, variant + 1);
 }
 fn record_literal(c: &mut Compiler, index: i32, depth: i32) -> Value {
     let row = c.records[index];
@@ -667,7 +736,7 @@ fn record_literal(c: &mut Compiler, index: i32, depth: i32) -> Value {
         let value = expression(&mut *c, 1, depth + 1);
         if value.ty != descriptor.ty { fail(&mut *c); return invalid(); }
         seen[field] = true;
-        aggregate = crate::emit::insert_field(&mut *c, aggregate, value, field);
+        aggregate = insert_field(&mut *c, aggregate, value, field);
         count = count + 1;
         if kind(&*c) != 23 { expect(&mut *c, 26); }
     }
@@ -680,6 +749,7 @@ fn field_path(c: &mut Compiler, binding: Binding) -> FieldPath {
     let owner = c.functions[c.current];
     let mut path = FieldPath { code: 1i64, depth: 0, ty: record_value_type(binding.ty), pointer: -1 };
     while kind(&*c) == 43 && c.error == 0 {
+        if is_array(path.ty) { return path; }
         if !is_record(path.ty) { fail(&mut *c); return path; }
         let row = c.records[record_index(path.ty)];
         if row.vector_element != 0 { return path; }
@@ -707,14 +777,18 @@ fn field_path(c: &mut Compiler, binding: Binding) -> FieldPath {
 fn vector_field_reference(c: &mut Compiler, binding: Binding, path: FieldPath) -> Value {
     let pointer_type = record_reference(path.ty, false);
     if path.depth > 0 { return Value { ty: pointer_type, id: path.pointer }; }
-    return crate::emit::borrow_record(&mut *c, binding, pointer_type);
+    return borrow_record(&mut *c, binding, pointer_type);
 }
 
-fn vector_field_value(c: &mut Compiler, binding: Binding, position: i32,
+fn indexed_field_value(c: &mut Compiler, binding: Binding, position: i32,
     path: FieldPath, element: i32, depth: i32) -> Value {
     if kind(&*c) == 43 {
         expect_length_call(&mut *c);
         if c.error != 0 { return invalid(); }
+        if is_array(path.ty) {
+            let count = array_count(path.ty);
+            return constant(&mut *c, 1, count.to_i64());
+        }
         let buffer = vector_field_reference(&mut *c, binding, path);
         return crate::emit::vector_operation(&mut *c, 1, buffer, invalid(), invalid(), invalid());
     }
@@ -726,8 +800,12 @@ fn vector_field_value(c: &mut Compiler, binding: Binding, position: i32,
         || !access_allowed(&*c, position, path.code, path.depth, false) {
         fail(&mut *c); return invalid();
     }
+    if is_array(path.ty) {
+        let address = crate::emit::array_address(&mut *c, path.ty, path.pointer, false, index);
+        return crate::emit::load_element(&mut *c, address, element);
+    }
     let buffer = vector_field_reference(&mut *c, binding, path);
-    let pointer = crate::emit::vector_index(&mut *c, buffer, index, element);
+    let pointer = vector_index(&mut *c, buffer, index, element);
     return crate::emit::vector_load(&mut *c, pointer, element);
 }
 
@@ -736,8 +814,9 @@ fn field_value(c: &mut Compiler, binding: Binding, position: i32, depth: i32) ->
     if c.error != 0 || !access_allowed(&*c, position, path.code, path.depth, false) {
         fail(&mut *c); return invalid();
     }
-    let element = vector_element(&*c, path.ty);
-    if element != 0 { return vector_field_value(&mut *c, binding, position, path, element, depth); }
+    let mut element = vector_element(&*c, path.ty);
+    if is_array(path.ty) { element = array_element(path.ty); }
+    if element != 0 { return indexed_field_value(&mut *c, binding, position, path, element, depth); }
     if !is_value_scalar(path.ty) { fail(&mut *c); return invalid(); }
     return crate::emit::load_element(&mut *c, path.pointer, path.ty);
 }
@@ -752,8 +831,8 @@ fn moves_on_read(c: &Compiler, ty: i32) -> bool {
 }
 fn vector_binding_index(c: &mut Compiler, binding: Binding, index: Value, element: i32) -> i32 {
     let pointer_type = record_reference(record_value_type(binding.ty), false);
-    let buffer = crate::emit::borrow_record(&mut *c, binding, pointer_type);
-    return crate::emit::vector_index(&mut *c, buffer, index, element);
+    let buffer = borrow_record(&mut *c, binding, pointer_type);
+    return vector_index(&mut *c, buffer, index, element);
 }
 fn named_value(c: &mut Compiler, depth: i32) -> Value {
     let name = c.cursor;
@@ -813,9 +892,9 @@ fn named_value(c: &mut Compiler, depth: i32) -> Value {
         }
         set_available(&mut *c, position, false);
     }
-    let value = crate::emit::load(&mut *c, binding.slot, binding.ty);
+    let value = load(&mut *c, binding.slot, binding.ty);
     if needs_drop(&*c, binding.ty) {
-        crate::emit::store(&mut *c, binding.slot, Value { ty: binding.ty, id: -1 });
+        emit_store(&mut *c, binding.slot, Value { ty: binding.ty, id: -1 });
     }
     if kind(&*c) == 43 { return convert_binding(&mut *c, value); }
     return value;
@@ -838,7 +917,7 @@ fn array_literal(c: &mut Compiler, depth: i32) -> Value {
     let mut array = Value { ty: array_type(element, count), id: -1 };
     let mut index = 0;
     while index < count && c.error == 0 {
-        array = crate::emit::insert_field(&mut *c, array, values[index], index);
+        array = insert_field(&mut *c, array, values[index], index);
         index = index + 1;
     }
     return array;
@@ -850,16 +929,18 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
     if t.kind == 30 {
         c.cursor = c.cursor + 1;
         let next = token(&*c, c.cursor);
-        if next.kind == 2 || next.kind == 49 {
+        if next.kind == 2 || next.kind == 49 || next.kind == 74 || next.kind == 76 {
             c.cursor = c.cursor + 1;
             let mut ty = 1;
             if next.kind == 49 { ty = 5; }
-            return crate::emit::constant(&mut *c, ty, next.value);
+            if next.kind == 74 { ty = 9; }
+            if next.kind == 76 { ty = 10; }
+            return constant(&mut *c, ty, next.value);
         }
         let negative_operand = prefix(&mut *c, depth + 1);
-        if negative_operand.ty != 1 && negative_operand.ty != 5 { fail(&mut *c); return invalid(); }
-        let zero = crate::emit::constant(&mut *c, negative_operand.ty, 0i64);
-        return crate::emit::binary(&mut *c, 30, zero, negative_operand);
+        if !signed_integer(negative_operand.ty) { fail(&mut *c); return invalid(); }
+        let zero = constant(&mut *c, negative_operand.ty, 0i64);
+        return binary(&mut *c, 30, zero, negative_operand);
     }
     if t.kind == 34 {
         c.cursor = c.cursor + 1;
@@ -871,8 +952,16 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
         c.cursor = c.cursor + 1;
         let inverted = prefix(&mut *c, depth + 1);
         if !integer_type(inverted.ty) { fail(&mut *c); return invalid(); }
-        let all_bits = crate::emit::constant(&mut *c, inverted.ty, -1i64);
-        return crate::emit::binary(&mut *c, 67, inverted, all_bits);
+        let all_bits = constant(&mut *c, inverted.ty, -1i64);
+        return binary(&mut *c, 67, inverted, all_bits);
+    }
+    if t.kind == 74 || t.kind == 76 || t.kind == 78 {
+        if (t.kind == 74 && t.value == -128i64) || (t.kind == 76 && t.value == -32768i64) {
+            fail(&mut *c); return invalid();
+        }
+        c.cursor = c.cursor + 1;
+        let small_type = 9 + (t.kind - 74) / 2;
+        return constant(&mut *c, small_type, 0i64 - t.value);
     }
     if t.kind == 2 || t.kind == 49 {
         let mut ty = 1;
@@ -881,19 +970,23 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
             fail(&mut *c); return invalid();
         }
         c.cursor = c.cursor + 1;
-        return crate::emit::constant(&mut *c, ty, 0i64 - t.value);
+        return constant(&mut *c, ty, 0i64 - t.value);
     }
     if t.kind == 17 {
         c.cursor = c.cursor + 1;
-        return crate::emit::constant(&mut *c, 4, t.value);
+        return constant(&mut *c, 4, t.value);
     }
     if t.kind == 59 {
         c.cursor = c.cursor + 1;
-        return crate::emit::constant(&mut *c, 6, t.value);
+        return constant(&mut *c, 6, t.value);
+    }
+    if t.kind == 72 {
+        c.cursor = c.cursor + 1;
+        return constant(&mut *c, 8, t.value);
     }
     if t.kind == 61 {
         c.cursor = c.cursor + 1;
-        return crate::emit::constant(&mut *c, 7, t.value);
+        return constant(&mut *c, 7, t.value);
     }
     if t.kind == 50 {
         let index = c.cursor;
@@ -904,7 +997,7 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
         c.cursor = c.cursor + 1;
         let mut boolean_literal = 0i64;
         if t.kind == 12 { boolean_literal = 1i64; }
-        return crate::emit::constant(&mut *c, 2, boolean_literal);
+        return constant(&mut *c, 2, boolean_literal);
     }
     if t.kind == 20 {
         c.cursor = c.cursor + 1;
@@ -923,25 +1016,25 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
 }
 fn short_circuit(c: &mut Compiler, op: i32, left: Value, rank: i32, depth: i32) -> Value {
     if left.ty != 2 { fail(&mut *c); return invalid(); }
-    let slot = crate::emit::slot(&mut *c, 2);
-    let rhs = crate::emit::new_label(&mut *c);
-    let shortcut = crate::emit::new_label(&mut *c);
-    let merge = crate::emit::new_label(&mut *c);
-    if op == 41 { crate::emit::conditional(&mut *c, left, rhs, shortcut); }
-    else { crate::emit::conditional(&mut *c, left, shortcut, rhs); }
-    crate::emit::label(&mut *c, shortcut);
+    let slot = emit_slot(&mut *c, 2);
+    let rhs = new_label(&mut *c);
+    let shortcut = new_label(&mut *c);
+    let merge = new_label(&mut *c);
+    if op == 41 { conditional(&mut *c, left, rhs, shortcut); }
+    else { conditional(&mut *c, left, shortcut, rhs); }
+    emit_label(&mut *c, shortcut);
     let mut bit = 0i64;
     if op == 42 { bit = 1i64; }
-    let value = crate::emit::constant(&mut *c, 2, bit);
-    crate::emit::store(&mut *c, slot, value);
-    crate::emit::branch(&mut *c, merge);
-    crate::emit::label(&mut *c, rhs);
+    let value = constant(&mut *c, 2, bit);
+    emit_store(&mut *c, slot, value);
+    emit_branch(&mut *c, merge);
+    emit_label(&mut *c, rhs);
     let right = expression(&mut *c, rank + 1, depth + 1);
     if right.ty != 2 { fail(&mut *c); return invalid(); }
-    crate::emit::store(&mut *c, slot, right);
-    crate::emit::branch(&mut *c, merge);
-    crate::emit::label(&mut *c, merge);
-    return crate::emit::load(&mut *c, slot, 2);
+    emit_store(&mut *c, slot, right);
+    emit_branch(&mut *c, merge);
+    emit_label(&mut *c, merge);
+    return load(&mut *c, slot, 2);
 }
 pub fn expression(c: &mut Compiler, minimum: i32, depth: i32) -> Value {
     if depth > 64 { c.error = 68; return invalid(); }
@@ -971,7 +1064,7 @@ pub fn expression(c: &mut Compiler, minimum: i32, depth: i32) -> Value {
         if op != 35 && op != 36 && !integer_type(left.ty) && left.ty != 6 {
             fail(&mut *c); return invalid();
         }
-        left = crate::emit::binary(&mut *c, op, left, right);
+        left = binary(&mut *c, op, left, right);
     }
     return invalid();
 }
@@ -1010,10 +1103,10 @@ fn destructure(c: &mut Compiler) -> () {
     if c.error != 0 || aggregate.ty != record_type(index) { fail(&mut *c); return; }
     for field in 0..row.field_count {
         let descriptor = c.fields[row.first_field + field];
-        let value = crate::emit::extract_field(&mut *c, aggregate, field, descriptor.ty);
-        let slot = crate::emit::slot(&mut *c, value.ty);
+        let value = extract_field(&mut *c, aggregate, field, descriptor.ty);
+        let slot = emit_slot(&mut *c, value.ty);
         bind(&mut *c, destinations[field], value.ty, false, slot);
-        crate::emit::store(&mut *c, slot, value);
+        emit_store(&mut *c, slot, value);
     }
     return;
 }
@@ -1033,15 +1126,26 @@ fn declared(c: &mut Compiler) -> () {
     }
     expect(&mut *c, 28);
     let initializer = c.cursor;
-    let value = expression(&mut *c, 1, 0);
+    let mut value = invalid();
+    let after = token(&*c, initializer + 1);
+    if is_array(expected) && array_count(expected) == 0 && kind(&*c) == 51 && after.kind == 52 {
+        c.cursor = c.cursor + 2;
+        value = Value { ty: expected, id: -1 };
+    } else if kind(&*c) == 65 {
+        if writable { fail(&mut *c); return; }
+        value = borrow_slice(&mut *c, expected, 0, true);
+        if c.error != 0 { return; }
+    } else {
+        value = expression(&mut *c, 1, 0);
+    }
     if expected != 0 && value.ty != expected {
         if c.error == 0 { c.cursor = initializer; }
         fail(&mut *c); return;
     }
     expect(&mut *c, 25);
-    let slot = crate::emit::slot(&mut *c, value.ty);
+    let slot = emit_slot(&mut *c, value.ty);
     bind(&mut *c, name, value.ty, writable, slot);
-    crate::emit::store(&mut *c, slot, value);
+    emit_store(&mut *c, slot, value);
     return;
 }
 fn assigned(c: &mut Compiler) -> () {
@@ -1049,7 +1153,7 @@ fn assigned(c: &mut Compiler) -> () {
     let position = local(&*c, name);
     if position < 0 { fail(&mut *c); return; }
     let binding = c.vars[position];
-    if !binding.writable { fail(&mut *c); return; }
+    if !binding.writable || !access_allowed(&*c, position, 1i64, 0, true) { fail(&mut *c); return; }
     c.cursor = c.cursor + 2;
     let initializer = c.cursor;
     let value = expression(&mut *c, 1, 0);
@@ -1058,9 +1162,9 @@ fn assigned(c: &mut Compiler) -> () {
         fail(&mut *c); return;
     }
     expect(&mut *c, 25);
-    crate::emit::drop_owner(&mut *c, binding.ty, binding.slot);
+    drop_owner(&mut *c, binding.ty, binding.slot);
     set_available(&mut *c, position, true);
-    crate::emit::store(&mut *c, binding.slot, value);
+    emit_store(&mut *c, binding.slot, value);
     return;
 }
 fn assign_field(c: &mut Compiler) -> () {
@@ -1157,7 +1261,7 @@ fn index_assignment(c: &mut Compiler, end: i32) -> () {
     else { crate::emit::array_store(&mut *c, binding, index, item); }
     return;
 }
-fn vector_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
+fn indexed_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
     let position = local(&*c, c.cursor);
     if position < 0 { fail(&mut *c); return; }
     let binding = c.vars[position];
@@ -1165,7 +1269,8 @@ fn vector_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
     if !borrowed && (!binding.writable || !is_record(binding.ty)) { fail(&mut *c); return; }
     c.cursor = c.cursor + 1;
     let path = field_path(&mut *c, binding);
-    let element = vector_element(&*c, path.ty);
+    let mut element = vector_element(&*c, path.ty);
+    if is_array(path.ty) { element = array_element(path.ty); }
     if c.error != 0 || element == 0 || c.cursor != open { fail(&mut *c); return; }
     let pair = parse_indexed_assignment(&mut *c, open, end, element);
     let target = c.vars[position];
@@ -1173,8 +1278,13 @@ fn vector_field_assignment(c: &mut Compiler, open: i32, end: i32) -> () {
         fail(&mut *c); return;
     }
     let IndexedAssignment { index: index, item: item } = pair;
+    if is_array(path.ty) {
+        let address = crate::emit::array_address(&mut *c, path.ty, path.pointer, false, index);
+        crate::emit::store_element(&mut *c, address, item);
+        return;
+    }
     let buffer = vector_field_reference(&mut *c, binding, path);
-    let pointer = crate::emit::vector_index(&mut *c, buffer, index, element);
+    let pointer = vector_index(&mut *c, buffer, index, element);
     crate::emit::vector_store(&mut *c, pointer, item);
     return;
 }
@@ -1185,17 +1295,17 @@ fn if_statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -
     let condition = expression(&mut *c, 1, 0);
     if condition.ty != 2 { fail(&mut *c); return; }
     let initial = availability(&mut *c);
-    let yes = crate::emit::new_label(&mut *c);
-    let no = crate::emit::new_label(&mut *c);
-    let merge = crate::emit::new_label(&mut *c);
-    crate::emit::conditional(&mut *c, condition, yes, no);
-    crate::emit::label(&mut *c, yes); c.live = before;
+    let yes = new_label(&mut *c);
+    let no = new_label(&mut *c);
+    let merge = new_label(&mut *c);
+    conditional(&mut *c, condition, yes, no);
+    emit_label(&mut *c, yes); c.live = before;
     block(&mut *c, break_to, continue_to, depth + 1);
     let left_falls = c.live;
     let left = availability(&mut *c);
     restore_availability(&mut *c, &initial);
-    crate::emit::branch(&mut *c, merge);
-    crate::emit::label(&mut *c, no); c.live = before;
+    emit_branch(&mut *c, merge);
+    emit_label(&mut *c, no); c.live = before;
     if kind(&*c) == 8 {
         c.cursor = c.cursor + 1;
         if kind(&*c) == 7 { if_statement(&mut *c, break_to, continue_to, depth + 1); }
@@ -1206,8 +1316,8 @@ fn if_statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -
         if right_falls { intersect_availability(&mut *c, &left); }
         else { restore_availability(&mut *c, &left); }
     }
-    crate::emit::branch(&mut *c, merge);
-    crate::emit::label(&mut *c, merge);
+    emit_branch(&mut *c, merge);
+    emit_label(&mut *c, merge);
     c.live = left_falls || right_falls;
     return;
 }
@@ -1239,10 +1349,10 @@ fn match_payload(c: &mut Compiler, aggregate: Value, variant: i32, ty: i32) -> (
     let name = token(&*c, binding);
     let discard = b"_";
     if word(&*c.source, name.start, name.end, &discard) { fail(&mut *c); return; }
-    let payload = crate::emit::extract_field(&mut *c, aggregate, variant + 1, ty);
-    let slot = crate::emit::slot(&mut *c, ty);
+    let payload = extract_field(&mut *c, aggregate, variant + 1, ty);
+    let slot = emit_slot(&mut *c, ty);
     bind(&mut *c, binding, ty, false, slot);
-    crate::emit::store(&mut *c, slot, payload);
+    emit_store(&mut *c, slot, payload);
     return;
 }
 fn match_statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> () {
@@ -1261,14 +1371,14 @@ fn match_statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32
     let mut labels = new::<i32>();
     let mut seen = new::<bool>();
     for variant in 0..row.field_count {
-        let label = crate::emit::new_label(&mut *c);
+        let label = new_label(&mut *c);
         if !grown(try_push(&mut labels, label)) || !grown(try_push(&mut seen, false)) {
             c.error = 68; return;
         }
     }
-    let tag = crate::emit::extract_field(&mut *c, aggregate, 0, 1);
-    let bad_tag = crate::emit::new_label(&mut *c);
-    let merge = crate::emit::new_label(&mut *c);
+    let tag = extract_field(&mut *c, aggregate, 0, 1);
+    let bad_tag = new_label(&mut *c);
+    let merge = new_label(&mut *c);
     crate::emit::enum_switch(&mut *c, tag, &labels, bad_tag);
 
     let incoming = availability(&mut *c);
@@ -1282,7 +1392,7 @@ fn match_statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32
         seen[variant] = true;
         count = count + 1;
         restore_availability(&mut *c, &incoming);
-        crate::emit::label(&mut *c, labels[variant]);
+        emit_label(&mut *c, labels[variant]);
         c.live = was_live;
         let payload = c.fields[row.first_field + variant];
         match_payload(&mut *c, aggregate, variant, payload.ty);
@@ -1295,14 +1405,14 @@ fn match_statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32
             outgoing = availability(&mut *c);
             falls_through = true;
         }
-        crate::emit::branch(&mut *c, merge);
+        emit_branch(&mut *c, merge);
         if kind(&*c) != 23 { expect(&mut *c, 26); }
     }
     expect(&mut *c, 23);
     if count != row.field_count { fail(&mut *c); return; }
-    crate::emit::label(&mut *c, bad_tag);
-    crate::emit::append(&mut *c, 2, &unreachable);
-    crate::emit::label(&mut *c, merge);
+    emit_label(&mut *c, bad_tag);
+    append(&mut *c, 2, &unreachable);
+    emit_label(&mut *c, merge);
     if falls_through { restore_availability(&mut *c, &outgoing); }
     c.live = falls_through;
     return;
@@ -1313,18 +1423,18 @@ fn while_statement(c: &mut Compiler, depth: i32) -> () {
     let initial = availability(&mut *c);
     let previous_floor = c.loop_move_floor;
     c.loop_move_floor = len(&*c.vars);
-    let condition_label = crate::emit::new_label(&mut *c);
-    let body_label = crate::emit::new_label(&mut *c);
-    let end = crate::emit::new_label(&mut *c);
-    crate::emit::branch(&mut *c, condition_label);
-    crate::emit::label(&mut *c, condition_label);
+    let condition_label = new_label(&mut *c);
+    let body_label = new_label(&mut *c);
+    let end = new_label(&mut *c);
+    emit_branch(&mut *c, condition_label);
+    emit_label(&mut *c, condition_label);
     let condition = expression(&mut *c, 1, 0);
     if condition.ty != 2 { fail(&mut *c); return; }
-    crate::emit::conditional(&mut *c, condition, body_label, end);
-    crate::emit::label(&mut *c, body_label); c.live = before;
+    conditional(&mut *c, condition, body_label, end);
+    emit_label(&mut *c, body_label); c.live = before;
     block(&mut *c, end, condition_label, depth + 1);
-    crate::emit::branch(&mut *c, condition_label);
-    crate::emit::label(&mut *c, end); c.live = before;
+    emit_branch(&mut *c, condition_label);
+    emit_label(&mut *c, end); c.live = before;
     restore_availability(&mut *c, &initial);
     c.loop_move_floor = previous_floor;
     return;
@@ -1340,19 +1450,19 @@ fn for_statement(c: &mut Compiler, depth: i32) -> () {
     if ty != limit.ty || !integer_type(ty) { fail(&mut *c); return; }
 
     let before = c.live;
-    let slot = crate::emit::slot(&mut *c, ty);
-    crate::emit::store(&mut *c, slot, first);
-    let test = crate::emit::new_label(&mut *c);
-    let body = crate::emit::new_label(&mut *c);
-    let advance = crate::emit::new_label(&mut *c);
-    let end = crate::emit::new_label(&mut *c);
-    crate::emit::branch(&mut *c, test);
-    crate::emit::label(&mut *c, test);
-    let index = crate::emit::load(&mut *c, slot, ty);
-    let has_next = crate::emit::binary(&mut *c, 37, index, limit);
-    crate::emit::conditional(&mut *c, has_next, body, end);
+    let slot = emit_slot(&mut *c, ty);
+    emit_store(&mut *c, slot, first);
+    let test = new_label(&mut *c);
+    let body = new_label(&mut *c);
+    let advance = new_label(&mut *c);
+    let end = new_label(&mut *c);
+    emit_branch(&mut *c, test);
+    emit_label(&mut *c, test);
+    let index = load(&mut *c, slot, ty);
+    let has_next = binary(&mut *c, 37, index, limit);
+    conditional(&mut *c, has_next, body, end);
 
-    crate::emit::label(&mut *c, body); c.live = before;
+    emit_label(&mut *c, body); c.live = before;
     let initial = availability(&mut *c);
     let saved = len(&*c.vars);
     let previous_floor = c.loop_move_floor;
@@ -1360,14 +1470,14 @@ fn for_statement(c: &mut Compiler, depth: i32) -> () {
     bind(&mut *c, name, ty, false, slot);
     block(&mut *c, end, advance, depth + 1);
     truncate(&mut *c.vars, saved);
-    crate::emit::branch(&mut *c, advance);
+    emit_branch(&mut *c, advance);
 
-    crate::emit::label(&mut *c, advance);
-    let one = crate::emit::constant(&mut *c, ty, 1i64);
-    let next = crate::emit::binary(&mut *c, 29, index, one);
-    crate::emit::store(&mut *c, slot, next);
-    crate::emit::branch(&mut *c, test);
-    crate::emit::label(&mut *c, end); c.live = before;
+    emit_label(&mut *c, advance);
+    let one = constant(&mut *c, ty, 1i64);
+    let next = binary(&mut *c, 29, index, one);
+    emit_store(&mut *c, slot, next);
+    emit_branch(&mut *c, test);
+    emit_label(&mut *c, end); c.live = before;
     restore_availability(&mut *c, &initial);
     c.loop_move_floor = previous_floor;
     return;
@@ -1380,7 +1490,7 @@ fn drop_locals(c: &mut Compiler, floor: i32) -> () {
         let binding = c.vars[index];
         // A moved slot holds zeroed fields even at a branch join where
         // the same slot can still own an allocation on the other path.
-        crate::emit::drop_owner(&mut *c, binding.ty, binding.slot);
+        drop_owner(&mut *c, binding.ty, binding.slot);
     }
     return;
 }
@@ -1399,8 +1509,8 @@ fn statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> (
         c.cursor = c.cursor + 1; expect(&mut *c, 25);
         let floor = c.loop_move_floor;
         drop_locals(&mut *c, floor);
-        if k == 10 { crate::emit::branch(&mut *c, break_to); }
-        else { crate::emit::branch(&mut *c, continue_to); }
+        if k == 10 { emit_branch(&mut *c, break_to); }
+        else { emit_branch(&mut *c, continue_to); }
         c.live = false; return;
     }
     if k == 6 {
@@ -1429,7 +1539,7 @@ fn statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> (
             let mark = token(&*c, terminal);
             if mark.kind == 28 { assign_field(&mut *c); return; }
             let end = index_assignment_end(&*c, terminal);
-            if end >= 0 { vector_field_assignment(&mut *c, terminal, end); return; }
+            if end >= 0 { indexed_field_assignment(&mut *c, terminal, end); return; }
         }
     }
     if k == 1 && next.kind == 51 {
@@ -1439,9 +1549,9 @@ fn statement(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> (
     let value = expression(&mut *c, 1, 0);
     expect(&mut *c, 25);
     if needs_drop(&*c, value.ty) {
-        let temporary = crate::emit::slot(&mut *c, value.ty);
-        crate::emit::store(&mut *c, temporary, value);
-        crate::emit::drop_owner(&mut *c, value.ty, temporary);
+        let temporary = emit_slot(&mut *c, value.ty);
+        emit_store(&mut *c, temporary, value);
+        drop_owner(&mut *c, value.ty, temporary);
     }
     return;
 }
@@ -1449,11 +1559,13 @@ pub fn block(c: &mut Compiler, break_to: i32, continue_to: i32, depth: i32) -> (
     if depth > 64 { c.error = 68; return; }
     expect(&mut *c, 22);
     let saved = len(&*c.vars);
+    let saved_loans = len(&*c.loans);
     while kind(&*c) != 23 && c.error == 0 {
         if kind(&*c) == 0 { fail(&mut *c); return; }
         statement(&mut *c, break_to, continue_to, depth);
     }
     expect(&mut *c, 23);
+    truncate(&mut *c.loans, saved_loans);
     drop_locals(&mut *c, saved);
     truncate(&mut *c.vars, saved);
     return;
@@ -1475,13 +1587,13 @@ pub fn bodies(c: &mut Compiler) -> () {
         let mut p = 0;
         while p < f.count && c.error == 0 {
             let parameter = c.params[f.params + p];
-            let slot = crate::emit::slot(&mut *c, parameter.ty);
+            let slot = emit_slot(&mut *c, parameter.ty);
             bind(&mut *c, parameter.name, parameter.ty, false, slot);
             if parameter.ty != 3 {
-                crate::emit::append(&mut *c, 2, &literal_bytes_0); crate::emit::write_type(&mut *c, 2, parameter.ty, false);
-                crate::emit::append(&mut *c, 2, &literal_bytes_1); crate::emit::number(&mut *c, 2, p);
-                crate::emit::append(&mut *c, 2, &literal_bytes_2); crate::emit::number(&mut *c, 2, slot);
-                crate::emit::append(&mut *c, 2, &literal_bytes_3);
+                append(&mut *c, 2, &literal_bytes_0); crate::emit::write_type(&mut *c, 2, parameter.ty, false);
+                append(&mut *c, 2, &literal_bytes_1); crate::emit::number(&mut *c, 2, p);
+                append(&mut *c, 2, &literal_bytes_2); crate::emit::number(&mut *c, 2, slot);
+                append(&mut *c, 2, &literal_bytes_3);
             }
             p = p + 1;
         }
@@ -1492,7 +1604,7 @@ pub fn bodies(c: &mut Compiler) -> () {
             drop_locals(&mut *c, 0);
             crate::emit::returned(&mut *c, Value { ty: 3, id: -1 });
         } else {
-            if !c.terminated { crate::emit::append(&mut *c, 2, &literal_bytes_4); c.terminated = true; }
+            if !c.terminated { append(&mut *c, 2, &literal_bytes_4); c.terminated = true; }
         }
         crate::emit::finish_function(&mut *c, i);
         i = i + 1;

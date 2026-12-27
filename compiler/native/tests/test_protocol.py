@@ -30,7 +30,7 @@ class OfflineKit(unittest.TestCase):
         self.work = self.root.parent / "stage"
         self.manifest = self.root / kit.PROJECT / "manifest.json"
         self.files = {}
-        for name in ("bin/oxid-scalar-compiler", "build.py", "rebuild.py", "runtime.c", "src/main.ox"):
+        for name in ("bin/oxid-scalar-compiler", "build.py", "rebuild.py", "runtime.c", "oxid.toml", "src/main.ox"):
             path = self.root / kit.PROJECT / name
             path.parent.mkdir(parents=True, exist_ok=True)
             data = (Path(__file__).resolve().parents[1] / name).read_bytes() if name == "build.py" else b"input"
@@ -67,6 +67,17 @@ class OfflineKit(unittest.TestCase):
         del self.files[kit.SEED.as_posix()]
         self.write_manifest()
         with self.assertRaisesRegex(ValueError, "missing compiler kit inputs"):
+            kit.stage_kit(self.root, self.work)
+
+    def test_reject_missing_project_manifest(self):
+        del self.files[(kit.PROJECT / "oxid.toml").as_posix()]
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "missing compiler kit inputs"):
+            kit.stage_kit(self.root, self.work)
+
+    def test_reject_changed_project_manifest(self):
+        (self.manifest.parent / "oxid.toml").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             kit.stage_kit(self.root, self.work)
 
     def test_reject_changed_seed(self):

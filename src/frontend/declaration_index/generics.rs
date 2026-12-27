@@ -20,6 +20,9 @@ const MAX_STORAGE: usize = 8 * 1024 * 1024;
 fn error(message: &'static str, at: Span) -> Box<Diagnostic> {
     diagnostic("E0300", "generics", message, at)
 }
+fn private_field(message: &'static str, at: Span) -> Box<Diagnostic> {
+    diagnostic("E0207", "resolve", message, at)
+}
 fn exhausted(at: Span) -> Box<Diagnostic> {
     diagnostic(
         "E0400",
@@ -1985,6 +1988,14 @@ impl<'a, 's> Walker<'a, 's> {
                 return Ok(id);
             }
         }
+        if self.index.owned_vector_builder().is_some() {
+            return Err(owned_diagnostic::diagnostic(
+                "E0200",
+                "resolve",
+                format_args!("unknown local `{}`", owned_diagnostic::name(spelling)),
+                Some(name),
+            ));
+        }
         Err(error("unknown local variable", name))
     }
     fn expect(&self, actual: Type, expected: Type, at: Span) -> Result<(), Box<Diagnostic>> {
@@ -2161,7 +2172,10 @@ impl<'a, 's> Walker<'a, 's> {
                             )?,
                             Access::Allowed
                         ) {
-                            return Err(error("record pattern uses a private field", field.field));
+                            return Err(private_field(
+                                "record pattern uses a private field",
+                                field.field,
+                            ));
                         }
                         let ty = Type::Value(self.nominals.records[application].fields[position]);
                         self.bind(field.binding, ty, false)?;
@@ -2211,10 +2225,24 @@ impl<'a, 's> Walker<'a, 's> {
                     } else if *mutable {
                         return Err(error("reference bindings cannot be reassigned", *name));
                     }
-                    if let Some(annotation) = annotation {
+                    let ty = if let Some(annotation) = annotation {
                         let expected = self.ty(*annotation)?;
                         self.expect(ty, expected, annotation.span)?;
-                    }
+                        if let Type::Slice { kind, .. } = expected {
+                            if !matches!(ty, Type::Reference { kind: actual, .. } | Type::Slice { kind: actual, .. } if actual == kind)
+                            {
+                                return Err(error(
+                                    "slice binding and initializer require the same borrow mode",
+                                    annotation.span,
+                                ));
+                            }
+                            expected
+                        } else {
+                            ty
+                        }
+                    } else {
+                        ty
+                    };
                     self.bind(*name, ty, *mutable)?;
                     Flow::FALL
                 }
@@ -2297,18 +2325,28 @@ impl<'a, 's> Walker<'a, 's> {
                     end,
                     body,
                 } => {
-                    let first = self.expression(*start)?;
-                    if !matches!(first, Type::Value(Value::Concrete(ValueTy::Scalar(ty))) if ty.integer_bits().is_some())
-                    {
-                        return Err(error(
-                            "range bounds require known integer types",
-                            self.program.expressions[start.0].span,
-                        ));
-                    }
-                    let last = self.expression(*end)?;
-                    self.expect(last, first, self.program.expressions[end.0].span)?;
+                    let item = if let Some(start) = start {
+                        let first = self.expression(*start)?;
+                        if !matches!(first, Type::Value(Value::Concrete(ValueTy::Scalar(ty))) if ty.integer_bits().is_some())
+                        {
+                            return Err(error(
+                                "range bounds require known integer types",
+                                self.program.expressions[start.0].span,
+                            ));
+                        }
+                        let last = self.expression(*end)?;
+                        self.expect(last, first, self.program.expressions[end.0].span)?;
+                        first
+                    } else {
+                        let ExprKind::ArrayLength { base } = self.program.expressions[end.0].kind
+                        else {
+                            return Err(bad(statement.span));
+                        };
+                        self.work.debit(1, base, "collection element")?;
+                        Type::Value(self.element(base)?.value())
+                    };
                     let outer = self.bindings.len();
-                    self.bind(*name, first, false)?;
+                    self.bind(*name, item, false)?;
                     let flow = self.check_loop(None, *body, loops, statement.span)?;
                     self.bindings.truncate(outer);
                     flow
@@ -2505,11 +2543,26 @@ impl<'a, 's> Walker<'a, 's> {
                 name,
                 forwarded,
                 index,
+                range_end,
             } => {
                 let (mutable, name, forwarded, index, span) =
                     (*mutable, *name, *forwarded, *index, expression.span);
                 self.storage.enter_element_borrow(span)?;
                 let result = (|| {
+                    if let Some(end) = range_end {
+                        let kind = if mutable {
+                            BorrowKind::Exclusive
+                        } else {
+                            BorrowKind::Shared
+                        };
+                        return self.borrow_argument(
+                            name,
+                            forwarded,
+                            Some((index, *end)),
+                            kind,
+                            &span,
+                        );
+                    }
                     let (_, target) = self.place(name)?;
                     let element = match target {
                         Type::Value(Value::Vector(element))
@@ -2579,10 +2632,10 @@ impl<'a, 's> Walker<'a, 's> {
                             ValueTy::Scalar(_) | ValueTy::Owned(AggregateTy::Enum(_))
                         ),
                         ..
-                    } | Type::Slice { .. }
+                    }
                 ) {
                     return Err(error(
-                        "local references require a complete owned value",
+                        "local references require an aggregate or a slice",
                         expression.span,
                     ));
                 }
@@ -2763,7 +2816,7 @@ impl<'a, 's> Walker<'a, 's> {
                     )?,
                     Access::Allowed
                 ) {
-                    return Err(error(
+                    return Err(private_field(
                         "record construction uses a private field",
                         expression.span,
                     ));
@@ -3122,7 +3175,7 @@ impl<'a, 's> Walker<'a, 's> {
                 )?,
                 Access::Allowed
             ) {
-                return Err(error("field access uses a private field", fields));
+                return Err(private_field("field access uses a private field", fields));
             }
             ty = match application {
                 Some(id) => Type::Value(self.nominals.records[id].fields[position]),
@@ -3223,6 +3276,17 @@ impl<'a, 's> Walker<'a, 's> {
                 star,
             } => (*name, star.is_some(), Some((*start, *end))),
         };
+        self.borrow_argument(name, forwarded, range, kind, span)
+    }
+
+    fn borrow_argument(
+        &mut self,
+        name: Span,
+        forwarded: bool,
+        range: Option<(ExprId, ExprId)>,
+        kind: BorrowKind,
+        span: &Span,
+    ) -> Result<Type, Box<Diagnostic>> {
         let (position, ty) = self.place(name)?;
         let binding = self.bindings[position];
         if kind == BorrowKind::Exclusive

@@ -45,7 +45,10 @@ const MAX_NATIVE_LOCALS: usize = 8_192;
 const MAX_NATIVE_BLOCKS: usize = 4_096;
 pub(super) const MAX_HOSTED_FUNCTIONS: usize = 1_024;
 pub(super) const MAX_HOSTED_LOCALS: usize = 32_768;
+pub(super) const MAX_HOSTED_FUNCTION_LOCALS: usize = 2_048;
 pub(super) const MAX_HOSTED_BLOCKS: usize = 16_384;
+pub(super) const MAX_HOSTED_PROJECT_LOCALS: usize = 6 * MAX_HOSTED_LOCALS;
+pub(super) const MAX_HOSTED_PROJECT_BLOCKS: usize = 6 * MAX_HOSTED_BLOCKS;
 const MAX_DEPTH: usize = 32;
 const MAX_COST: usize = 100_000;
 
@@ -603,13 +606,18 @@ impl VerifiedProgram {
         } else {
             MAX_FUNCTIONS
         };
+        let per_function = if hosted {
+            MAX_HOSTED_FUNCTION_LOCALS
+        } else {
+            MAX_FUNCTION_LOCALS
+        };
         let local_limit = if hosted {
-            MAX_HOSTED_LOCALS
+            MAX_HOSTED_PROJECT_LOCALS
         } else {
             MAX_NATIVE_LOCALS
         };
         let block_limit = if hosted {
-            MAX_HOSTED_BLOCKS
+            MAX_HOSTED_PROJECT_BLOCKS
         } else {
             MAX_NATIVE_BLOCKS
         };
@@ -617,16 +625,22 @@ impl VerifiedProgram {
         let mut callers = vec![Vec::new(); functions.len()];
         let mut remaining = vec![0usize; functions.len()];
         let (mut locals, mut blocks) = (0, 0);
+        let mut modules = ModuleBudgets::default();
         for f in functions {
             limit(f.param_count, MAX_PARAMS, "parameter count", f.span)?;
-            limit(
-                f.slot_count(),
-                MAX_FUNCTION_LOCALS,
-                "locals per function",
-                f.span,
-            )?;
+            limit(f.slot_count(), per_function, "locals per function", f.span)?;
+            // The verified whole-program OIR limits already bound these sums.
             locals += f.slot_count();
             blocks += f.blocks.len();
+            if hosted {
+                let module = modules
+                    .module(f.span.file.0, "native-admission", f.span)
+                    .map_err(|_| reject("native module count limit exceeded", Some(f.span)))?;
+                module.locals += f.slot_count();
+                module.blocks += f.blocks.len();
+                limit(module.locals, MAX_HOSTED_LOCALS, "aggregate locals", origin)?;
+                limit(module.blocks, MAX_HOSTED_BLOCKS, "aggregate blocks", origin)?;
+            }
             for b in &f.blocks {
                 // The only entry operation is the independently verified,
                 // fixed two-input bool merge; no generic phi types are admitted.

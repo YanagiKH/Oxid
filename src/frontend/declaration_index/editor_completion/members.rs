@@ -222,9 +222,24 @@ impl<'a, 's> Namespace<'a, 's> {
     pub(in crate::frontend) fn member_fields<'n>(
         &'n self,
         record: Record<'_, '_>,
+        arity: usize,
     ) -> Result<Option<Fields<'n>>, Box<Diagnostic>> {
         let (file, source) = self.member_file(record)?;
-        file.member_fields(source, record.name(), self.work)
+        file.member_fields(source, record.name(), arity, self.work)
+    }
+    pub(in crate::frontend) fn projected_record<'n>(
+        &'n self,
+        parent: Record<'_, '_>,
+        path: TypePath,
+        requester: ModuleId,
+    ) -> Result<Option<Record<'n, 's>>, Box<Diagnostic>> {
+        self.member_file(parent)?;
+        // Resolve aliases where the field was declared. The resulting type
+        // must also be visible at the editing location.
+        let Some(child) = self.member_record(parent.module(), path)? else {
+            return Ok(None);
+        };
+        Ok(self.visible(child.row, requester)?.then_some(child))
     }
     pub(in crate::frontend) fn member_private_visible(
         &self,

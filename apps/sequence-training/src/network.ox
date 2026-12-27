@@ -151,8 +151,13 @@ fn objective(graph: &mut Graph, parameters: &Variable) -> TensorResult<Variable>
     }
 }
 
+fn step_graph(update: bool) -> Graph {
+    if update { return crate::tensor::graph::create(); }
+    return crate::tensor::graph::no_grad();
+}
+
 fn step(weights: &mut Tensor, update: bool) -> TensorResult<f64> {
-    let mut graph = crate::tensor::graph::create();
+    let mut graph = step_graph(update);
     let made = input(&mut graph, &*weights);
     match made {
         TensorResult::Err(error) => { return TensorResult::<f64>::Err(error); },
@@ -184,7 +189,7 @@ pub fn train(weights: &mut Tensor, steps: i32) -> TensorResult<f64> {
 
 pub fn estimate(weights: &Tensor, series: &[f64]) -> TensorResult<Tensor> {
     if series.len() != 4 { return TensorResult::<Tensor>::Err(Error::ShapeMismatch); }
-    let mut graph = crate::tensor::graph::create();
+    let mut graph = crate::tensor::graph::no_grad();
     let loaded = input(&mut graph, &*weights);
     match loaded {
         TensorResult::Err(error) => { return TensorResult::<Tensor>::Err(error); },

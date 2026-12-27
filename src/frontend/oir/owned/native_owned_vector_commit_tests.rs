@@ -189,7 +189,7 @@ fn emitted(destructure: bool, nesting: usize) -> String {
     emit_statement(
         &storage.function(hir::DefId(0)),
         "commit",
-        &witness.functions()[0].blocks[0].statements[index],
+        (0, index),
         &diagnostics,
         &mut output,
     );
