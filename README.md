@@ -98,7 +98,7 @@ Run scripts with `oxid run file.ox`. A packaged `.oxb` file needs a compatible O
 
 Check the operating system and CPU before distributing a program. See the guides for [Linux and macOS](docs/TYPED_PROJECTS.md) and [Windows x64](docs/windows-native.md).
 
-Use `&T` to read a borrowed value and `&mut T` to change it. After moving a value that cannot be copied, use its new owner. Learn about [ownership and borrowing](spec/typed-preview.md) and [using `match` on a function result](docs/TYPED_PROJECTS.md#generic-structs-and-enums).
+Use `&T` to read a borrowed value and `&mut T` to change it. After moving a value that cannot be copied, use its new owner. Learn about [ownership and borrowing](spec/typed-preview.md) and [using `match` on a function result](docs/TYPED_PROJECTS.md#generic-structs-and-enums). With [Result](packages/core_types/README.md), `let value = read()?;` gives you the value or returns the error to the caller.
 
 Set the entry file, dependencies and tests in `oxid.toml`. [Split larger programs into modules](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules) and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
 
@@ -116,7 +116,7 @@ Run only trusted programs and review dependencies. Generated C/C++ process adapt
 
 For a [native project](docs/TYPED_PROJECTS.md), run `oxid new hello --edition typed-preview` and enter the `hello` directory.
 Use `oxid check`, `oxid run` and `oxid test` to check, run and test the project.
-Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs. With `oxid build --session`, press Enter after each edit to rebuild. Oxid reuses checked code for programs whose source files and dependencies are unchanged.
+Use `oxid lock` to record dependencies and `oxid build --frozen --profile release` to build from the locked inputs. With `oxid build --session`, press Enter after each edit to rebuild. Oxid reuses checked code for programs whose source files and dependencies are unchanged. In programs that use only scalar values, Oxid can also reuse type checks for unchanged functions.
 Run `oxid profile .oxid/bin/hello` to see elapsed time and peak memory. On Linux, run `oxid build --profile release --instrument-functions` followed by `oxid profile --functions .oxid/bin/hello` to [see time per function](docs/TYPED_PROJECTS.md#find-where-time-is-spent).
 Native builds require LLVM 19.1.7 and system development tools.
 See the [offline guide](docs/OFFLINE.md) for installation and rollback.

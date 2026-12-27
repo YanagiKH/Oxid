@@ -98,7 +98,7 @@ oxid test
 
 散布程式前，先確認使用者的系統與處理器。各平台需要的工具和支援功能請看 [Linux 與 macOS](docs/TYPED_PROJECTS.md) 和 [Windows x64](docs/windows-native.md) 指南。
 
-用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。不可複製的值移動後，請透過新的擁有者存取。詳見[所有權與借用](spec/typed-preview.md)和[用 `match` 處理函式回傳值的範例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)。
+用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。不可複製的值移動後，請透過新的擁有者存取。詳見[所有權與借用](spec/typed-preview.md)和[用 `match` 處理函式回傳值的範例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)。使用 [Result](packages/core_types/README.md) 時，`let value = read()?;` 會取出成功值，遇到錯誤就直接回傳給呼叫端。
 
 在 `oxid.toml` 設定程式入口、相依套件與測試名稱。程式變大時可[拆成模組](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)，只公開呼叫端需要的函式。詳見[專案設定](docs/TYPED_PROJECTS.md)。
 
@@ -116,7 +116,7 @@ oxid test
 
 建立[原生專案](docs/TYPED_PROJECTS.md)時，執行 `oxid new hello --edition typed-preview`，再進入 `hello` 目錄。
 依序執行 `oxid check`、`oxid run`、`oxid test` 來檢查、執行與測試專案。
-用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。使用 `oxid build --session`，修改程式後按 Enter 就能重新建置。原始碼和相依套件都沒變的程式會沿用已檢查的程式碼。
+用 `oxid lock` 鎖定相依套件，再以 `oxid build --frozen --profile release` 建置最佳化版本。使用 `oxid build --session`，修改程式後按 Enter 就能重新建置。原始碼和相依套件都沒變的程式會沿用已檢查的程式碼。如果程式只用數字、布林等純量，未改動的函式也能沿用型別檢查結果。
 執行 `oxid profile .oxid/bin/hello` 可查看執行時間和記憶體用量峰值。在 Linux 上，先執行 `oxid build --profile release --instrument-functions`，再用 `oxid profile --functions .oxid/bin/hello` [查看各函式的耗時](docs/TYPED_PROJECTS.md#find-where-time-is-spent)。建置原生程式需要 LLVM 19.1.7 和系統開發工具。
 離線安裝與回退方式請看[離線指南](docs/OFFLINE.md)。
 

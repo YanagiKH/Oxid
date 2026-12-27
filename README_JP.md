@@ -98,7 +98,7 @@ oxid test
 
 配布する前に対象の OS と CPU を確認してください。必要なツールや対応機能は [Linux と macOS](docs/TYPED_PROJECTS.md)、[Windows x64](docs/windows-native.md) のガイドにまとめています。
 
-値を借用して読むには `&T`、変更するには `&mut T` を使います。コピーできない値を移動した後は、新しい所有者からアクセスします。[所有権と借用](spec/typed-preview.md)と[関数の戻り値を `match` で取り出す例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)をご覧ください。
+値を借用して読むには `&T`、変更するには `&mut T` を使います。コピーできない値を移動した後は、新しい所有者からアクセスします。[所有権と借用](spec/typed-preview.md)と[関数の戻り値を `match` で取り出す例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)をご覧ください。[Result](packages/core_types/README.md) では、`let value = read()?;` で成功時の値を取り出し、失敗時は呼び出し元にエラーを返せます。
 
 エントリーファイル、依存関係、テストは `oxid.toml` に設定します。規模が大きくなったら[モジュールに分け](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)、必要な関数だけを公開します。[プロジェクト設定](docs/TYPED_PROJECTS.md)を参照してください。
 
@@ -116,7 +116,7 @@ oxid test
 
 [ネイティブプロジェクト](docs/TYPED_PROJECTS.md)は `oxid new hello --edition typed-preview` で作成し、`hello` ディレクトリに移動します。
 `oxid check`、`oxid run`、`oxid test` でプロジェクトをチェック、実行、テストできます。
-`oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。`oxid build --session` なら、編集後に Enter キーを押すだけで再ビルドできます。ソースと依存関係が変わっていないプログラムには、検査済みのコードを再利用します。
+`oxid lock` で依存関係を固定し、`oxid build --frozen --profile release` で最適化した実行ファイルを作ります。`oxid build --session` なら、編集後に Enter キーを押すだけで再ビルドできます。ソースと依存関係が変わっていないプログラムには、検査済みのコードを再利用します。数値や真偽値などのスカラー値だけを扱うプログラムでは、変更のない関数の型検査結果も再利用できます。
 `oxid profile .oxid/bin/hello` で実行時間と最大メモリ使用量を確認できます。Linux では `oxid build --profile release --instrument-functions` でビルドし、`oxid profile --functions .oxid/bin/hello` で[関数ごとの実行時間](docs/TYPED_PROJECTS.md#find-where-time-is-spent)を確認できます。ネイティブビルドには LLVM 19.1.7 とシステムの開発ツールが必要です。
 インストールや以前のバージョンに戻す手順は[オフラインガイド](docs/OFFLINE.md)をご覧ください。
 
