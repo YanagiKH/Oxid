@@ -67,6 +67,7 @@ pub(in super::super) fn runtime_result(
 
 pub(super) struct BorrowCall {
     pub(super) target: DefId,
+    pub(super) argument: Span,
     pub(super) place: BorrowPlace,
     pub(super) kind: BorrowKind,
 }
@@ -114,7 +115,7 @@ impl Resolver<'_, '_> {
         let invalid = || {
             error(
                 "E0300",
-                format_args!("a reference result requires one whole borrowed argument"),
+                format_args!("a reference result requires a single borrowed owner or field"),
                 expr.span,
             )
         };
@@ -133,11 +134,9 @@ impl Resolver<'_, '_> {
         else {
             return Err(invalid());
         };
-        if self.text(name_span).contains('.') {
-            return Err(invalid());
-        }
         Ok(Some(BorrowCall {
             target,
+            argument: name_span,
             kind,
             place,
         }))

@@ -2879,7 +2879,7 @@ impl<'a> Resolver<'_, 'a> {
                         ))
                     } else {
                         self.returned_borrow(*init, has_selectors)?
-                            .map(|call| (Some(call.target), call.kind, call.place))
+                            .map(|call| (Some((call.target, call.argument)), call.kind, call.place))
                     } {
                         if *mutable {
                             return Err(error(

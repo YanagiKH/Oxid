@@ -1147,7 +1147,72 @@ fn main() -> i32 {
     return len(&p.bytes) + p.code;
 }
 "#;
+    const THROUGH_ARGUMENT: &str = r#"
+struct Point { x: i32 }
+struct Pair { left: Point, right: Point }
+struct Row { pair: Pair, offset: Point }
+struct Table { active: Row }
+fn first(pair: &mut Pair) -> &mut Point { return &mut pair.left; }
+fn same(p: &Point) -> &Point { return &*p; }
+fn increment(row: &mut Row) -> () {
+    let p = first(&mut *row.pair);
+    let q = same(&*row.pair.right);
+    p.x = p.x + q.x;
+    return;
+}
+fn main() -> i32 {
+    let mut t = Table { active: Row {
+        pair: Pair { left: Point { x: 17 }, right: Point { x: 3 } },
+        offset: Point { x: 22 }
+    } };
+    increment(&mut t.active);
+    let p = first(&mut t.active.pair);
+    let q = same(&t.active.offset);
+    p.x = p.x + q.x;
+    return p.x;
+}
+"#;
+
+    const FIELD_BUFFER: &str = r#"
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new;
+use alloc::bytes::try_resize;
+use alloc::bytes::len;
+struct Packet { bytes: ByteBuf, code: i32 }
+struct Frame { head: Packet, tail: Packet }
+fn data(p: &mut Packet) -> &mut ByteBuf { return &mut p.bytes; }
+fn main() -> i32 {
+    let mut f = Frame {
+        head: Packet { bytes: new(), code: 2 },
+        tail: Packet { bytes: new(), code: 3 }
+    };
+    let tail = f.tail;
+    for i in 0..41 {
+        let b = data(&mut f.head);
+        if i == 0 { continue; }
+        try_resize(&mut *b, i, 7u8);
+    }
+    return len(&f.head.bytes) + f.head.code + tail.code - 3;
+}
+"#;
+    const GENERIC_ARGUMENT: &str = r#"
+struct P { n:i32 }
+struct Boxed<T>{ item:T }
+struct Frame{ box1:Boxed<P>, box2:Boxed<P> }
+fn get<T>(v:&Boxed<T>) -> &T { return &v.item; }
+fn change<T>(v:&mut Boxed<T>) -> &mut T { return &mut v.item; }
+fn main()->i32{
+    let mut frame=Frame{box1:Boxed {item:P{n:20}},box2:Boxed {item:P{n:22}}};
+    let left=change(&mut frame.box1);
+    let right=get::<P>(&frame.box2);
+    left.n=left.n+right.n;
+    return left.n;
+}
+"#;
     const CASES: &[(&str, &str)] = &[
+        ("field argument", THROUGH_ARGUMENT),
+        ("generic argument", GENERIC_ARGUMENT),
+        ("field buffer", FIELD_BUFFER),
         ("selectors", SELECTORS),
         ("nested", NESTED),
         ("buffer", BUFFER),
@@ -1220,6 +1285,98 @@ fn main() -> i32 {
             Project::new(&format!("{head}{body}}}")).reject(code, "ownership");
         }
         Project::new(&format!("{head}get(&r);return 0;}}")).reject("E0312", "type");
+    }
+
+    #[test]
+    fn returned_fields_check_the_argument_and_result_in_their_own_modules() {
+        let public = "pub struct P{pub x:i32}pub struct H{item:P}pub struct Row{pub h:H}\
+            pub fn make()->Row{return Row{h:H{item:P{x:42}}};}\
+            pub fn select(h:&H)->&P{return &h.item;}";
+        let p=Project::new("mod state;fn main()->i32{let row=crate::state::make();let p=crate::state::select(&row.h);return p.x;}");
+        fs::write(p.0.join("state.ox"), public).unwrap();
+        p.run("42\n");
+        fs::write(p.0.join("state.ox"), public.replace("pub h:H", "h:H")).unwrap();
+        p.reject("E0206", "type");
+    }
+
+    #[test]
+    fn returned_field_arguments_cannot_hide_conflicting_loans_or_moves() {
+        let head = "struct P{x:i32}struct R{a:P,b:P}struct T{r:R,p:P}\
+            fn get(r:&R)->&P{return &r.a;}fn edit(r:&mut R)->&mut P{return &mut r.a;}\
+            fn main()->i32{let mut t=T{r:R{a:P{x:1},b:P{x:2}},p:P{x:3}};";
+        for (body, code, stage) in [
+            (
+                "let p=get(&t.r);t.r.a.x=1;return p.x;",
+                "E0311",
+                "ownership",
+            ),
+            (
+                "let p=edit(&mut t.r);let q=get(&t.r);return q.x;",
+                "E0311",
+                "ownership",
+            ),
+            (
+                "let p=&t.r.a;let q=edit(&mut t.r);return q.x;",
+                "E0311",
+                "ownership",
+            ),
+            (
+                "let p=get(&t.r);let q=t.r;return p.x;",
+                "E0311",
+                "ownership",
+            ),
+            (
+                "let p=t.r;let q=get(&t.r);return q.x;",
+                "E0310",
+                "ownership",
+            ),
+            ("let p=get(&t.r);p.x=1;return p.x;", "E0313", "ownership"),
+            ("let p=edit(&t.r);return p.x;", "E0300", "type"),
+            ("let p=get(&t.p);return p.x;", "E0300", "type"),
+            ("let p=get(&t.r.a.x);return p.x;", "E0300", "type"),
+            ("let p=get(&t.missing);return p.x;", "E0305", "type"),
+        ] {
+            Project::new(&format!("{head}{body}}}")).reject(code, stage);
+        }
+    }
+
+    #[test]
+    fn inferred_field_arguments_preserve_permissions_and_partial_moves() {
+        for (before, after, code, stage) in [
+            (
+                "let left=change(&mut frame.box1);",
+                "let r=&frame;let left=change(&mut *r.box1);",
+                "E0300",
+                "generics",
+            ),
+            (
+                "left.n=left.n+right.n;",
+                "frame.box1=Boxed {item:P{n:0}};",
+                "E0311",
+                "ownership",
+            ),
+            ("left=change(", "left=change::<bool>(", "E0300", "generics"),
+            (
+                "let right=",
+                "let prior=frame.box2.item;let right=",
+                "E0310",
+                "ownership",
+            ),
+        ] {
+            assert_eq!(GENERIC_ARGUMENT.matches(before).count(), 1);
+            Project::new(&GENERIC_ARGUMENT.replace(before, after)).reject(code, stage);
+        }
+    }
+
+    #[test]
+    fn borrowed_field_arguments_keep_comments_and_generic_types_when_formatted() {
+        let p = Project::new(&GENERIC_ARGUMENT.replace("frame.box1", "frame /* keep */ . box1"));
+        let formatted = p.command("fmt").output().unwrap();
+        assert!(formatted.status.success(), "{formatted:?}");
+        assert!(String::from_utf8_lossy(&formatted.stdout).contains("/* keep */"));
+        fs::write(p.0.join("main.ox"), &formatted.stdout).unwrap();
+        p.run("42\n");
+        assert_eq!(p.command("fmt").output().unwrap().stdout, formatted.stdout);
     }
 
     #[test]
