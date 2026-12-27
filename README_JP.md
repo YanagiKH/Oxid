@@ -102,7 +102,7 @@ oxid test
 
 エントリーファイル、依存関係、テストは `oxid.toml` に設定します。規模が大きくなったら[モジュールに分け](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)、必要な関数だけを公開します。[プロジェクト設定](docs/TYPED_PROJECTS.md)を参照してください。
 
-要素数が決まっている場合は固定長配列を使います。要素が増える場合は[ベクターの例](examples/typed-vectors/)をご覧ください。1 つの値をヒープに置き、別の関数に所有権を渡すには [Box](packages/boxed/README.md) を使います。
+要素数が決まっている場合は固定長配列を使います。要素が増える場合は[ベクターの例](examples/typed-vectors/)をご覧ください。1 つの値をヒープに置き、別の関数に所有権を渡すには [Box](packages/boxed/README.md) を使います。ノードをつなぐ方法は[木とグラフの例](docs/TYPED_PROJECTS.md#link-nodes-in-a-tree-or-graph)をご覧ください。
 
 `&values[1..4]` で、配列をコピーせずに添字 1、2、3 の要素を読めます。同じ範囲を何度も使うときは[スライスに名前を付けます](docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements)。[`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) で各要素を順番に読み取れます。
 

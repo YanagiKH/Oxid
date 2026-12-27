@@ -102,7 +102,7 @@ Use `&T` to read a borrowed value and `&mut T` to change it. After moving a valu
 
 Set the entry file, dependencies and tests in `oxid.toml`. [Split larger programs into modules](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules) and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
 
-Use a fixed array for a known number of values. If the collection grows, see the [vector examples](examples/typed-vectors/). Use a [box](packages/boxed/README.md) to keep one value on the heap and pass ownership to another function.
+Use a fixed array for a known number of values. If the collection grows, see the [vector examples](examples/typed-vectors/). Use a [box](packages/boxed/README.md) to keep one value on the heap and pass ownership to another function. For linked nodes, see the [tree and graph example](docs/TYPED_PROJECTS.md#link-nodes-in-a-tree-or-graph).
 
 Use `&values[1..4]` to read elements 1, 2 and 3 without copying the array. [Name a slice](docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements) to use it again, or use [`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) to visit each element.
 

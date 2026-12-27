@@ -102,7 +102,7 @@ oxid test
 
 在 `oxid.toml` 設定程式入口、相依套件與測試名稱。程式變大時可[拆成模組](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)，只公開呼叫端需要的函式。詳見[專案設定](docs/TYPED_PROJECTS.md)。
 
-已知元素個數時使用固定長度陣列。需要動態增加元素時，請看[向量範例](examples/typed-vectors/)。用 [Box](packages/boxed/README.md) 把單一值存放在堆積上，並將所有權移交給其他函式。
+已知元素個數時使用固定長度陣列。需要動態增加元素時，請看[向量範例](examples/typed-vectors/)。用 [Box](packages/boxed/README.md) 把單一值存放在堆積上，並將所有權移交給其他函式。如何將節點串連成樹或圖，請看[樹與圖範例](docs/TYPED_PROJECTS.md#link-nodes-in-a-tree-or-graph)。
 
 用 `&values[1..4]` 讀取索引 1、2、3 的元素，不必複製陣列。要重複使用同一段資料，可以[替切片命名](docs/TYPED_PROJECTS.md#borrow-a-slice-across-statements)。用 [`for value in values`](docs/TYPED_PROJECTS.md#collection-loops) 依序讀取每個元素。
 
