@@ -4,8 +4,8 @@ use super::*;
 use crate::frontend::{
     declaration_index::{IndexLimits, WorkMeter},
     native_library::{
-        Delivery, Invocation, ScalarResult, BATCH_SYMBOL, CALLBACK_SYMBOL, OWNED_BATCH_SYMBOL,
-        RELEASE_SYMBOL,
+        Delivery, Invocation, ScalarResult, BATCH_SYMBOL, CALLBACK_SYMBOL, HOST_SYMBOL,
+        OWNED_BATCH_SYMBOL, RELEASE_SYMBOL,
     },
     project::budget::Allocator,
 };
@@ -23,6 +23,7 @@ struct LibraryBound {
     depth: usize,
     slots: usize,
     cyclic: bool,
+    calls_host: bool,
 }
 struct Graph {
     incoming: [usize; MAX_NATIVE_BLOCKS],
@@ -48,6 +49,8 @@ struct FormatBank {
 #[allow(dead_code)]
 struct CompilerBank {
     graph: Graph,
+    host_functions: [Option<hir::DefId>; 8],
+    host_arguments: [&'static str; 4],
     bounds: [LibraryBound; MAX_FUNCTIONS],
     status: [i32; 5],
     format: FormatBank,
@@ -151,7 +154,13 @@ fn cyclic(f: &Function, graph: &mut Graph, work: &WorkMeter) -> Result<bool, Box
     Ok(next != f.blocks.len())
 }
 
-fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Box<Diagnostic>> {
+fn admission(
+    program: &Program,
+    work: &WorkMeter,
+    origin: Span,
+    entry: hir::DefId,
+    host: Option<hir::DefId>,
+) -> Result<(), Box<Diagnostic>> {
     limit(
         program.functions.len(),
         MAX_FUNCTIONS,
@@ -256,6 +265,7 @@ fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Bo
                 depth: 1,
                 slots: f.slot_count(),
                 cyclic: cyclic(f, &mut graph, work)?,
+                calls_host: host == Some(f.id),
             };
             for block in &f.blocks {
                 visit(work, block.span)?;
@@ -267,6 +277,7 @@ fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Bo
                 {
                     let child = bounds[target.0];
                     bound.cyclic |= child.cyclic;
+                    bound.calls_host |= child.calls_host;
                     bound.cost = bound
                         .cost
                         .saturating_add(args.len())
@@ -291,6 +302,11 @@ fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Bo
         if previous == complete {
             return Err(error("scalar libraries do not support recursive call graphs, including unused functions and unchosen branches"));
         }
+    }
+    if host.is_some() && !bounds[entry.0].calls_host {
+        return Err(error(
+            "the export must call the host function directly or through a helper",
+        ));
     }
     Ok(())
 }
@@ -359,7 +375,7 @@ fn module(
 ) -> Result<String, Box<Diagnostic>> {
     module_with_limits(
         witness,
-        entry,
+        (entry, None),
         sources,
         Invocation {
             fuel,
@@ -373,7 +389,7 @@ fn module(
 
 pub(in crate::frontend::oir) fn module_with_limits(
     witness: &VerifiedProgram,
-    entry: hir::DefId,
+    targets: (hir::DefId, Option<hir::DefId>),
     sources: &SourceMap,
     invocation: Invocation,
     limits: IndexLimits,
@@ -383,6 +399,32 @@ pub(in crate::frontend::oir) fn module_with_limits(
     crate::frontend::native_library::require_host()?;
     if invocation.fuel > execute::MAX_FUEL {
         return Err(error("library fuel exceeds the existing bounded maximum"));
+    }
+    let (entry, host) = targets;
+    if (invocation.delivery == Delivery::Host) != host.is_some() {
+        return Err(error(
+            "host function binding does not match the selected library ABI",
+        ));
+    }
+    if let Some(id) = host {
+        let target = witness
+            .program
+            .functions
+            .get(id.0)
+            .filter(|f| f.id == id && id != entry)
+            .ok_or_else(|| error("invalid sealed host function"))?;
+        if target.param_count != 1
+            || target
+                .locals
+                .first()
+                .is_none_or(|arg| arg.ty != hir::Ty::I32)
+            || target.result != hir::Ty::I32
+            || !sources.is_valid_span(target.span)
+        {
+            return Err(error(
+                "host function requires one i32 parameter and an i32 result",
+            ));
+        }
     }
     let root = witness
         .program
@@ -413,7 +455,7 @@ pub(in crate::frontend::oir) fn module_with_limits(
             .checked_sub(CONTROL_BYTES)
             .ok_or_else(|| error("library native carrier budget exceeded"))?,
     );
-    admission(&witness.program, work, root.span)?;
+    admission(&witness.program, work, root.span, entry, host)?;
     let mut count = Sink {
         text: None,
         length: 0,
@@ -422,7 +464,14 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let emitted = emit_library(&witness.program, entry, result, invocation, &mut count);
+    let emitted = emit_library(
+        &witness.program,
+        entry,
+        host,
+        result,
+        invocation,
+        &mut count,
+    );
     if let Some(e) = count.failure {
         return Err(e);
     }
@@ -448,7 +497,14 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let emitted = emit_library(&witness.program, entry, result, invocation, &mut render);
+    let emitted = emit_library(
+        &witness.program,
+        entry,
+        host,
+        result,
+        invocation,
+        &mut render,
+    );
     if let Some(e) = render.failure {
         return Err(e);
     }
@@ -561,7 +617,12 @@ fn arithmetic_result(out: &mut Sink<'_>, f: &Function, n: usize) -> std::fmt::Re
     )
 }
 
-fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Result {
+fn function(
+    out: &mut Sink<'_>,
+    program: &Program,
+    f: &Function,
+    host: Option<hir::DefId>,
+) -> std::fmt::Result {
     out.node(f.span)?;
     let t = ty(f.result);
     write!(
@@ -569,11 +630,19 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
         "define internal {{ i32, {t} }} @__oxid_library_fn_{}(ptr %fuel",
         f.id.0
     )?;
+    if host.is_some() {
+        out.write_str(", ptr %host, ptr %context")?;
+    }
     for (i, p) in f.locals.iter().take(f.param_count).enumerate() {
         out.node(p.span)?;
         write!(out, ", {} %v{i}", ty(p.ty))?;
     }
     writeln!(out, ") noinline {{\nentry:")?;
+    if host == Some(f.id) {
+        // The result cell belongs to this invocation. Even a host that
+        // returns success without writing it cannot expose uninitialized IR.
+        return out.write_str(HOST_BODY);
+    }
     for (i, place) in f.places.iter().enumerate() {
         out.node(place.span)?;
         writeln!(out, "  %p{i} = alloca {}", ty(place.ty))?;
@@ -634,6 +703,9 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
                 "  %call{i} = call {{ i32, {ct} }} @__oxid_library_fn_{}(ptr %fuel",
                 target.0
             )?;
+            if host.is_some() {
+                out.write_str(", ptr %host, ptr %context")?;
+            }
             for arg in args {
                 out.node(arg.span)?;
                 write!(out, ", {} %v{}", ty(f.locals[arg.local.0].ty), arg.local.0)?;
@@ -868,9 +940,24 @@ complete:
 }}")
 }
 
+const HOST_BODY: &str = "  %result = alloca i32, align 4
+  store i32 0, ptr %result, align 4
+  %status = call i32 %host(ptr %context, i32 %v0, ptr %result)
+  %succeeded = icmp eq i32 %status, 0
+  br i1 %succeeded, label %done, label %failed
+failed:
+  ret { i32, i32 } { i32 5, i32 0 }
+done:
+  %value = load i32, ptr %result, align 4
+  %answer = insertvalue { i32, i32 } zeroinitializer, i32 %value, 1
+  ret { i32, i32 } %answer
+}
+";
+
 fn emit_library(
     program: &Program,
     entry: hir::DefId,
+    host: Option<hir::DefId>,
     result: ScalarResult,
     invocation: Invocation,
     out: &mut Sink<'_>,
@@ -878,7 +965,7 @@ fn emit_library(
     writeln!(out, "; Oxid scalar library ABI 1\nsource_filename = \"oxid-library\"\ntarget triple = \"{}\"\ndeclare {{ i32, i1 }} @llvm.sadd.with.overflow.i32(i32, i32)\ndeclare {{ i32, i1 }} @llvm.ssub.with.overflow.i32(i32, i32)\ndeclare {{ i32, i1 }} @llvm.smul.with.overflow.i32(i32, i32)", crate::frontend::build_config::NativeBuildSettings::new(false).target_triple())?;
     out.write_str(DEBIT)?;
     for f in &program.functions {
-        function(out, program, f)?;
+        function(out, program, f, host)?;
     }
     let root = &program.functions[entry.0];
     let Invocation { fuel, delivery } = invocation;
@@ -886,6 +973,7 @@ fn emit_library(
     let symbol = match delivery {
         Delivery::OwnedBatch => return emit_owned_batch(out, root, result, fuel),
         Delivery::Batch => return emit_batch(out, root, result, fuel, ""),
+        Delivery::Host => HOST_SYMBOL,
         Delivery::Callback => CALLBACK_SYMBOL,
         Delivery::Output => result.symbol(),
     };
@@ -895,7 +983,10 @@ fn emit_library(
     for i in 0..root.param_count {
         write!(out, "i32 %arg{i}, ")?;
     }
-    let invalid = if callback {
+    let invalid = if delivery == Delivery::Host {
+        out.write_str("ptr %host, ptr %context, ptr %out) {\nentry:\n  %no_host = icmp eq ptr %host, null\n  %no_out = icmp eq ptr %out, null\n  %null = or i1 %no_host, %no_out\n  %address = ptrtoint ptr %out to i64\n  %low_bits = and i64 %address, 3\n  %misaligned = icmp ne i64 %low_bits, 0\n  %invalid = or i1 %null, %misaligned\n")?;
+        "%invalid"
+    } else if callback {
         out.write_str("ptr %visit, ptr %context) {\nentry:\n  %null = icmp eq ptr %visit, null\n")?;
         "%null"
     } else {
@@ -910,11 +1001,14 @@ fn emit_library(
     };
     writeln!(out, "  br i1 {invalid}, label %invalid_output, label %begin\ninvalid_output:\n  ret i32 4\nbegin:")?;
     writeln!(out, "  %fuel = alloca i64, align 8\n  store i64 {fuel}, ptr %fuel, align 8\n  %root_ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {})\n  br i1 %root_ready, label %invoke, label %exhausted\nexhausted:\n  ret i32 {FUEL}\ninvoke:\n  %answer = call {{ i32, {result_type} }} @__oxid_library_fn_{}(ptr %fuel", 1 + root.slot_count(), entry.0)?;
+    if delivery == Delivery::Host {
+        out.write_str(", ptr %host, ptr %context")?;
+    }
     for i in 0..root.param_count {
         write!(out, ", i32 %arg{i}")?;
     }
     writeln!(out, ")\n  %status = extractvalue {{ i32, {result_type} }} %answer, 0\n  %ok = icmp eq i32 %status, 0\n  br i1 %ok, label %publish, label %failed\nfailed:\n  ret i32 %status\npublish:\n  %value = extractvalue {{ i32, {result_type} }} %answer, 1")?;
-    if callback {
+    if callback || delivery == Delivery::Host {
         let value = match result {
             ScalarResult::I32 => "%value",
             ScalarResult::Bool => {
@@ -922,7 +1016,11 @@ fn emit_library(
                 "%flag"
             }
         };
-        writeln!(out, "  call void %visit(ptr %context, i32 {value})")?;
+        if callback {
+            writeln!(out, "  call void %visit(ptr %context, i32 {value})")?;
+        } else {
+            writeln!(out, "  store i32 {value}, ptr %out, align 4")?;
+        }
     } else {
         match result {
             ScalarResult::I32 => out.write_str("  store i32 %value, ptr %out, align 4\n")?,
@@ -1106,7 +1204,7 @@ mod tests {
         let work = WorkMeter::new(limits.work);
         let actual = module_with_limits(
             &program,
-            hir::DefId(0),
+            (hir::DefId(0), None),
             &sources,
             Invocation {
                 fuel: 4,
@@ -1137,7 +1235,7 @@ mod tests {
             let mut allocator = Allocator::default();
             assert!(module_with_limits(
                 &program,
-                hir::DefId(0),
+                (hir::DefId(0), None),
                 &sources,
                 Invocation {
                     fuel: 4,

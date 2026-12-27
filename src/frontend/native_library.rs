@@ -14,6 +14,7 @@ pub struct Options {
     pub path: String,
     pub output: String,
     pub export: String,
+    pub host_function: Option<String>,
     pub release: bool,
     pub linkage: Linkage,
     pub rust: bool,
@@ -49,6 +50,7 @@ pub(super) struct Invocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Delivery {
     Output,
+    Host,
     Callback,
     Batch,
     OwnedBatch,
@@ -57,6 +59,7 @@ pub(super) enum Delivery {
 pub(super) const OWNED_BATCH_SYMBOL: &str = "oxid_library_owned_batch_v1";
 pub(super) const RELEASE_SYMBOL: &str = "oxid_library_release_v1";
 pub(super) const BATCH_SYMBOL: &str = "oxid_library_batch_v1";
+pub(super) const HOST_SYMBOL: &str = "oxid_library_host_v1";
 pub(super) const CALLBACK_SYMBOL: &str = "oxid_library_visit_v1";
 
 impl ScalarResult {
@@ -140,6 +143,7 @@ pub(super) fn limits(
         .and_then(|n| n.checked_add(options.output.capacity()))
         .and_then(|n| n.checked_add(options.output.capacity())) // returned compile summary
         .and_then(|n| n.checked_add(options.export.capacity()))
+        .and_then(|n| n.checked_add(options.host_function.as_ref().map_or(0, String::capacity)))
         .and_then(|n| n.checked_add(size_of::<HeaderBank>()))
         .and_then(|n| n.checked_add(maximum_header_bytes()?))
         .and_then(|n| n.checked_add(super::native::library::carrier_bytes()))
@@ -223,7 +227,13 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
         }
         if matches!(
             key.as_str(),
-            "--output" | "--export" | "--backend" | "--profile" | "--fuel" | "--kind"
+            "--output"
+                | "--export"
+                | "--host-function"
+                | "--backend"
+                | "--profile"
+                | "--fuel"
+                | "--kind"
         ) && raw
             .next()
             .is_none_or(|value| value.is_empty() || value.starts_with('-'))
@@ -252,6 +262,7 @@ fn parse(arguments: Vec<String>, json: bool, project: Option<&str>) -> Route {
     let mut path = None;
     let mut output = None;
     let mut export = None;
+    let mut host_function = None;
     let mut backend = None;
     let mut profile = None;
     let mut linkage = None;
@@ -291,6 +302,7 @@ fn parse(arguments: Vec<String>, json: bool, project: Option<&str>) -> Route {
             let slot = match key {
                 "--output" => &mut output,
                 "--export" => &mut export,
+                "--host-function" => &mut host_function,
                 "--backend" => &mut backend,
                 "--profile" => &mut profile,
                 "--kind" => &mut linkage,
@@ -351,6 +363,24 @@ fn parse(arguments: Vec<String>, json: bool, project: Option<&str>) -> Route {
             json,
         );
     };
+    if let Some(host) = &host_function {
+        if delivery != Delivery::Output {
+            return invalid(
+                "--host-function cannot be combined with --callback, --batch or --owned-batch",
+                json,
+            );
+        }
+        if export_path(host).is_none() {
+            return invalid(
+                "--host-function requires a crate:: path of ASCII identifiers",
+                json,
+            );
+        }
+        if host == &export {
+            return invalid("--host-function must be different from the export", json);
+        }
+        delivery = Delivery::Host;
+    }
     let path_limit = super::project::ProjectLimits::default().relative_bytes;
     if path.len() > path_limit || output.len() > path_limit {
         return invalid(
@@ -398,6 +428,7 @@ fn parse(arguments: Vec<String>, json: bool, project: Option<&str>) -> Route {
         path,
         output,
         export,
+        host_function,
         release,
         linkage,
         rust,
@@ -434,7 +465,9 @@ fn header_bytes(signature: Signature, delivery: Delivery) -> Option<usize> {
                 + HEADER_SUFFIX.len(),
         );
     }
-    capacity += if delivery == Delivery::Callback {
+    capacity += if delivery == Delivery::Host {
+        HOST_DECLARATION.len() + HOST_SYMBOL.len() + HOST_PARAMETERS.len()
+    } else if delivery == Delivery::Callback {
         CALLBACK_DECLARATION.len() + CALLBACK_SYMBOL.len() + CALLBACK_PARAMETERS.len()
     } else {
         OUTPUT_CONTRACT.len()
@@ -459,6 +492,7 @@ fn maximum_header_bytes() -> Option<usize> {
     };
     Some(
         header_bytes(signature, Delivery::Output)?
+            .max(header_bytes(signature, Delivery::Host)?)
             .max(header_bytes(signature, Delivery::Callback)?)
             .max(header_bytes(signature, Delivery::Batch)?)
             .max(header_bytes(signature, Delivery::OwnedBatch)?),
@@ -510,7 +544,10 @@ pub(super) fn header(
         writeln!(output, "{}", signature.parameters).expect("admitted batch arity");
         output.push_str(declaration);
     } else {
-        if delivery == Delivery::Callback {
+        if delivery == Delivery::Host {
+            output.push_str(HOST_DECLARATION);
+            output.push_str(HOST_SYMBOL);
+        } else if delivery == Delivery::Callback {
             output.push_str(CALLBACK_DECLARATION);
             output.push_str(CALLBACK_SYMBOL);
         } else {
@@ -524,7 +561,9 @@ pub(super) fn header(
         for i in 0..signature.parameters {
             write!(output, "int32_t arg{i}, ").expect("admitted header format");
         }
-        if delivery == Delivery::Callback {
+        if delivery == Delivery::Host {
+            output.push_str(HOST_PARAMETERS);
+        } else if delivery == Delivery::Callback {
             output.push_str(CALLBACK_PARAMETERS);
         } else {
             output.push_str(c_type);
@@ -546,6 +585,15 @@ pub(super) fn header(
 const HEADER_PREFIX: &str = "#ifndef OXID_SCALAR_LIBRARY_V1_H\n#define OXID_SCALAR_LIBRARY_V1_H\n#include <stdint.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\nenum oxid_library_status { OXID_LIBRARY_OK=0, OXID_LIBRARY_OVERFLOW=1, OXID_LIBRARY_DIVISION_BY_ZERO=2, OXID_LIBRARY_FUEL=3, OXID_LIBRARY_INVALID_OUTPUT=4 };\nuint32_t oxid_library_abi_version(void);\n";
 const OUTPUT_CONTRACT: &str = "/* out must point to caller-owned, writable, naturally aligned ";
 const HEADER_DECLARATION: &str = "\n * Every nonzero status preserves *out. No source pointers or resources escape. */\nint32_t ";
+const HOST_DECLARATION: &str = "#define OXID_LIBRARY_HOST_FAILED 5
+/* Calls host(context, input, result) synchronously on this thread.
+ * Write one i32 to result and return 0. Other statuses stop execution with 5.
+ * Neither side may retain temporary pointers or unwind across C.
+ * Context may be null. Use aligned, writable out independent of host state.
+ * Boolean outputs use i32 0 or 1. A failed call leaves *out unchanged. */
+int32_t ";
+const HOST_PARAMETERS: &str =
+    "int32_t (*host)(void *context, int32_t input, int32_t *result), void *context, int32_t *out";
 const CALLBACK_DECLARATION: &str = "/* On success visit(context, result) runs once on the calling thread.\n * Boolean results are 0 or 1. Errors never invoke visit. A null visit returns 4.\n * Context may be null. Neither pointer is retained. Do not unwind across C. */\nint32_t ";
 const CALLBACK_PARAMETERS: &str = "void (*visit)(void *context, int32_t result), void *context";
 const BATCH_PREFIX: &str = "#define OXID_LIBRARY_ARITY ";
@@ -660,6 +708,69 @@ mod tests {
             panic!("legacy route");
         };
         assert_eq!(forwarded, args(&["library", "--output", "old", "entry.ox"]));
+    }
+
+    #[test]
+    fn host_function_is_a_single_explicit_binding_with_a_bounded_header() {
+        let mut words = args(&[
+            "--edition=typed-preview",
+            "library",
+            "--host-function",
+            "crate::rules::price",
+            "--export",
+            "crate::invoice",
+            "--output",
+            "new",
+            "--rust",
+            "entry.ox",
+        ]);
+        let Route::TypedLibrary { request } = super::super::options::route(&words) else {
+            panic!("expected a host function binding");
+        };
+        assert_eq!(request[0].delivery, Delivery::Host);
+        assert_eq!(
+            request[0].host_function.as_deref(),
+            Some("crate::rules::price")
+        );
+        for invalid in [
+            "--callback",
+            "--batch",
+            "--owned-batch",
+            "--host-function=crate::other",
+        ] {
+            words.push(invalid.into());
+            assert!(matches!(
+                super::super::options::route(&words),
+                Route::Error { .. }
+            ));
+            words.pop();
+        }
+        for invalid in [
+            "",
+            "--rust",
+            "price",
+            "crate::",
+            "crate::invoice",
+            "crate::foo::%",
+        ] {
+            words[3] = invalid.to_string();
+            assert!(matches!(
+                super::super::options::route(&words),
+                Route::Error { .. }
+            ));
+        }
+        for parameters in 0..=super::super::oir::native_library_max_params() {
+            for result in [ScalarResult::I32, ScalarResult::Bool] {
+                let signature = Signature { parameters, result };
+                let text = header(signature, Delivery::Host, &mut Allocator::default()).unwrap();
+                assert_eq!(text.len(), header_bytes(signature, Delivery::Host).unwrap());
+                assert!(text.len() <= maximum_header_bytes().unwrap());
+                assert!(text.contains("oxid_library_host_v1("));
+                assert!(text.contains("OXID_LIBRARY_HOST_FAILED 5"));
+                assert_eq!(text.matches("int32_t arg").count(), parameters);
+                assert!(!text.contains("oxid_library_visit_v1"));
+            }
+        }
     }
 
     #[test]
@@ -830,6 +941,7 @@ mod tests {
             path: "in.ox".into(),
             output: "version-v1".into(),
             export: "crate::answer".into(),
+            host_function: None,
             release: false,
             linkage: Linkage::Shared,
             rust: false,

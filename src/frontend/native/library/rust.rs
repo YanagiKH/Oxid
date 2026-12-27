@@ -1,7 +1,7 @@
 //! Stream bindings for the checked ABI. No source or caller strings enter Rust code.
 use super::{
     Delivery, File, Linkage, Options, ScalarResult, Signature, BATCH_SYMBOL, CALLBACK_SYMBOL,
-    OWNED_BATCH_SYMBOL,
+    HOST_SYMBOL, OWNED_BATCH_SYMBOL,
 };
 use std::io::{self, Write};
 
@@ -32,6 +32,7 @@ pub(super) fn write_module(
         Linkage::Static => "static",
     };
     let symbol = match options.delivery {
+        Delivery::Host => HOST_SYMBOL,
         Delivery::Callback => CALLBACK_SYMBOL,
         Delivery::OwnedBatch => OWNED_BATCH_SYMBOL,
         Delivery::Batch => BATCH_SYMBOL,
@@ -51,6 +52,7 @@ pub(super) fn write_module(
     }
     match options.delivery {
         Delivery::Output => write!(file, "out: *mut {output}")?,
+        Delivery::Host => file.write_all(b"host: unsafe extern \"C\" fn(*mut std::ffi::c_void, i32, *mut i32) -> i32, context: *mut std::ffi::c_void, out: *mut i32")?,
         Delivery::Callback => file.write_all(b"visit: unsafe extern \"C\" fn(*mut std::ffi::c_void, i32), context: *mut std::ffi::c_void")?,
         Delivery::OwnedBatch => file.write_all(b"args: *const i32, count: u64, rows: u64, out: *mut OwnedBatch, allocate: Allocate, release: Deallocate, context: *mut Void")?,
         Delivery::Batch => file.write_all(b"args: *const i32, count: u64, rows: u64, out: *mut i32, finish: unsafe extern \"C\" fn(*mut std::ffi::c_void, i32, u64), context: *mut std::ffi::c_void")?,
@@ -72,7 +74,14 @@ pub(super) fn write_module(
     // A zero-parameter export still takes the empty argument array.
     let args = if arity == 0 { "_args" } else { "args" };
     let ty = result.name();
-    if options.delivery == Delivery::Callback {
+    if options.delivery == Delivery::Host {
+        writeln!(
+            file,
+            "    /// Return None from host to stop this call with status 5."
+        )?;
+        writeln!(file, "    pub fn call_with<F: FnMut(i32) -> Option<i32>>(self, {args}: [i32; ARITY], host: F) -> Result<{ty}, i32> {{")?;
+        file.write_all(HOST.as_bytes())?;
+    } else if options.delivery == Delivery::Callback {
         writeln!(file, "    pub fn visit<F: FnOnce({ty})>(self, {args}: [i32; ARITY], visit: F) -> Result<(), i32> {{")?;
         file.write_all(CONTEXT.as_bytes())?;
         writeln!(file, "        unsafe extern \"C\" fn deliver<F: FnOnce({ty})>(ptr: *mut std::ffi::c_void, value: i32) {{")?;
@@ -90,7 +99,13 @@ pub(super) fn write_module(
     for i in 0..arity {
         write!(file, "args[{i}], ")?;
     }
-    if options.delivery == Delivery::Output {
+    if options.delivery == Delivery::Host {
+        file.write_all(HOST_RESUME.as_bytes())?;
+        writeln!(
+            file,
+            "        if status == 0 {{ Ok({convert}) }} else {{ Err(status) }}"
+        )?;
+    } else if options.delivery == Delivery::Output {
         writeln!(file, "&mut value) }};")?;
         writeln!(
             file,
@@ -115,6 +130,37 @@ impl Library {
         Self(())
     }
 
+"#;
+
+const HOST: &str = r#"        struct Context<F> {
+            host: F,
+            panic: Option<Box<dyn std::any::Any + Send>>,
+        }
+        unsafe extern "C" fn dispatch<F: FnMut(i32) -> Option<i32>>(
+            ptr: *mut std::ffi::c_void, input: i32, result: *mut i32,
+        ) -> i32 {
+            // The matching library calls synchronously and never retains either pointer.
+            let context = unsafe { &mut *ptr.cast::<Context<F>>() };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (context.host)(input))) {
+                Ok(Some(value)) => {
+                    unsafe { *result = value };
+                    0
+                }
+                Ok(None) => 1,
+                Err(payload) => {
+                    context.panic = Some(payload);
+                    1
+                }
+            }
+        }
+        let mut context = Context { host, panic: None };
+        let mut value = 0;
+"#;
+
+const HOST_RESUME: &str = r#"dispatch::<F>, std::ptr::addr_of_mut!(context).cast(), &mut value) };
+        if let Some(payload) = context.panic {
+            std::panic::resume_unwind(payload);
+        }
 "#;
 
 const CONTEXT: &str = r#"        struct Context<F> {

@@ -44,6 +44,7 @@ pub(in crate::frontend) struct CheckedScalarLibrary<'s> {
     sources: &'s SourceMap,
     program: VerifiedProgram,
     export: hir::DefId,
+    host: Option<hir::DefId>,
     signature: Signature,
     limits: IndexLimits,
 }
@@ -59,7 +60,9 @@ struct LibrarySourceBank {
         &'static WorkMeter,
         &'static mut Allocator,
     ); 2],
-    selection: [Option<hir::DefId>; 2],
+    selection: [Option<hir::DefId>; 5],
+    host_paths: [Option<&'static str>; 4],
+    selectors: [[*const (); 6]; 2],
     paths: [Option<(&'static str, &'static str)>; 2],
     path_segments: [std::str::Split<'static, &'static str>; 2],
     modules: [Option<&'static ModuleHeader>; 3],
@@ -83,6 +86,7 @@ const LIBRARY_SOURCE_ERROR: &str = "scalar libraries support only bool, i32 and 
 pub(in crate::frontend) fn check_scalar_library<'s>(
     sources: SourceOwner<'s>,
     export: &str,
+    host_function: Option<&str>,
     limits: IndexLimits,
     work: &WorkMeter,
     allocator: &mut Allocator,
@@ -136,75 +140,103 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
     }
     let facts = index::collect_originals(sources, limits, work, allocator).map_err(|e| vec![*e])?;
     let frozen = facts.finish(work, allocator)?;
-    let mut module = project
-        .modules()
-        .first()
-        .ok_or_else(|| vec![*association::bad()])?;
-    if !path.is_empty() {
-        for segment in path.split("::") {
-            let mut child = None;
-            for candidate in project.modules() {
-                work.debit(1, sources.eof(), "library export module lookup")
+    // Both selections must name declarations in this exact frozen project.
+    // The caller supplies source paths, never internal function numbers.
+    let select = |path: &str, name: &str, is_host: bool| -> Result<hir::DefId, Vec<Diagnostic>> {
+        let mut module = project
+            .modules()
+            .first()
+            .ok_or_else(|| vec![*association::bad()])?;
+        if !path.is_empty() {
+            for segment in path.split("::") {
+                let mut child = None;
+                for candidate in project.modules() {
+                    work.debit(1, sources.eof(), "library export module lookup")
+                        .map_err(|error| vec![*error])?;
+                    if candidate.parent != Some(ModuleId(module.file.0)) {
+                        continue;
+                    }
+                    let declaration = candidate
+                        .declaration
+                        .ok_or_else(|| vec![*association::bad()])?;
+                    work.debit(
+                        (128 + segment.len()) as u64,
+                        declaration,
+                        "library export module name",
+                    )
                     .map_err(|error| vec![*error])?;
-                if candidate.parent != Some(ModuleId(module.file.0)) {
-                    continue;
+                    if project.sources().text(declaration) == segment {
+                        child = Some(candidate);
+                        break;
+                    }
                 }
-                let declaration = candidate
-                    .declaration
-                    .ok_or_else(|| vec![*association::bad()])?;
-                work.debit(
-                    (128 + segment.len()) as u64,
-                    declaration,
-                    "library export module name",
-                )
-                .map_err(|error| vec![*error])?;
-                if project.sources().text(declaration) == segment {
-                    child = Some(candidate);
-                    break;
+                module = child.ok_or_else(|| {
+                    vec![*failure(if is_host {
+                        "host function names an unknown module"
+                    } else {
+                        "library export names an unknown module"
+                    })]
+                })?;
+                if module.public.is_none() {
+                    return Err(vec![*failure(if is_host {
+                        "host function requires public modules"
+                    } else {
+                        "library export path requires public modules"
+                    })]);
                 }
             }
-            module =
-                child.ok_or_else(|| vec![*failure("library export names an unknown module")])?;
-            if module.public.is_none() {
-                return Err(vec![*failure(
-                    "library export path requires public modules",
-                )]);
+        }
+        let ast = project
+            .try_file_ast(module.file)
+            .ok_or_else(|| vec![*association::bad()])?;
+        let mut selected = None;
+        for (ordinal, function) in ast.functions.iter().enumerate() {
+            work.debit(
+                (128 + name.len()) as u64,
+                function.name,
+                "library export selection",
+            )
+            .map_err(|e| vec![*e])?;
+            if project.sources().text(function.name) != name {
+                continue;
+            }
+            if function.public.is_none() {
+                return Err(vec![*failure(if is_host {
+                    "host function must be public"
+                } else {
+                    "library export must name an explicitly public function"
+                })]);
+            }
+            let key = crate::frontend::project::FunctionAstKey {
+                file: module.file,
+                index: ordinal,
+            };
+            let id = frozen.def_for(key).map_err(|e| vec![*e])?;
+            if frozen.function(id).map_err(|e| vec![*e])?.0 != key || selected.replace(id).is_some()
+            {
+                return Err(vec![*association::bad()]);
             }
         }
-    }
-    let ast = project
-        .try_file_ast(module.file)
-        .ok_or_else(|| vec![*association::bad()])?;
-    let mut selected = None;
-    for (ordinal, function) in ast.functions.iter().enumerate() {
-        work.debit(
-            (128 + name.len()) as u64,
-            function.name,
-            "library export selection",
-        )
-        .map_err(|e| vec![*e])?;
-        if project.sources().text(function.name) != name {
-            continue;
+        selected.ok_or_else(|| {
+            vec![*failure(if is_host {
+                "host function does not name a public function"
+            } else {
+                "library export does not name a declared public function"
+            })]
+        })
+    };
+    let export = select(path, name, false)?;
+    let host = if let Some(value) = host_function {
+        let (path, name) = crate::frontend::native_library::export_path(value)
+            .ok_or_else(|| vec![*failure("host function requires a public crate:: path")])?;
+        let target = select(path, name, true)?;
+        if target == export {
+            return Err(vec![*failure("the host function cannot be the export")]);
         }
-        if function.public.is_none() {
-            return Err(vec![*failure(
-                "library export must name an explicitly public function",
-            )]);
-        }
-        let key = crate::frontend::project::FunctionAstKey {
-            file: module.file,
-            index: ordinal,
-        };
-        let id = frozen.def_for(key).map_err(|e| vec![*e])?;
-        if frozen.function(id).map_err(|e| vec![*e])?.0 != key || selected.replace(id).is_some() {
-            return Err(vec![*association::bad()]);
-        }
-    }
-    let export = selected.ok_or_else(|| {
-        vec![*failure(
-            "library export does not name a declared public function",
-        )]
-    })?;
+        Some(target)
+    } else {
+        None
+    };
     let resolved = hir::resolve_project(&frozen, work)?;
     let typed = typeck::check(resolved)?;
     let raw = lower::lower(&typed).map_err(|e| vec![*e.diagnostic(project.sources())])?;
@@ -241,6 +273,7 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
         sources: project.sources(),
         program,
         export,
+        host,
         signature,
         limits,
     })
@@ -259,7 +292,7 @@ impl CheckedScalarLibrary<'_> {
     ) -> Result<String, Box<Diagnostic>> {
         native::library::module_with_limits(
             &self.program,
-            self.export,
+            (self.export, self.host),
             self.sources,
             invocation,
             self.limits,

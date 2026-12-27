@@ -5,7 +5,7 @@ use super::*;
 use crate::frontend::{
     native_library::{
         Delivery, Linkage, Options, ScalarResult, Signature, BATCH_SYMBOL, CALLBACK_SYMBOL,
-        OWNED_BATCH_SYMBOL, RELEASE_SYMBOL,
+        HOST_SYMBOL, OWNED_BATCH_SYMBOL, RELEASE_SYMBOL,
     },
     project::{packages::PackageSpec, ProjectSources},
 };
@@ -33,6 +33,13 @@ const RUST: &str = "oxid_library.rs";
 const HEADER: &str = "oxid_library.h";
 const IMPORT_LIBRARY: &str = "oxid_library.lib";
 const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
+    if matches!(delivery, Delivery::Host) {
+        return if cfg!(target_os = "macos") {
+            "_oxid_library_abi_version\n_oxid_library_host_v1\n"
+        } else {
+            "{ global: oxid_library_abi_version; oxid_library_host_v1; local: *; };\n"
+        };
+    }
     if matches!(delivery, Delivery::OwnedBatch) {
         return if cfg!(target_os = "macos") {
             "_oxid_library_abi_version\n_oxid_library_owned_batch_v1\n_oxid_library_release_v1\n"
@@ -244,7 +251,10 @@ struct Statuses(Delivery);
 impl Serialize for Statuses {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let owned = self.0 == Delivery::OwnedBatch;
-        let mut row = serializer.serialize_struct("Statuses", 5 + usize::from(owned))?;
+        let mut row = serializer.serialize_struct(
+            "Statuses",
+            5 + usize::from(owned || self.0 == Delivery::Host),
+        )?;
         row.serialize_field("success", &0)?;
         row.serialize_field("overflow", &1)?;
         row.serialize_field("division_by_zero", &2)?;
@@ -252,6 +262,8 @@ impl Serialize for Statuses {
         row.serialize_field("invalid_output", &4)?;
         if owned {
             row.serialize_field("allocation_failed", &5)?;
+        } else if self.0 == Delivery::Host {
+            row.serialize_field("host_failed", &5)?;
         }
         row.end()
     }
@@ -363,6 +375,7 @@ impl Serialize for Metadata<'_> {
             "ScalarLibrary",
             17 + usize::from(self.rust_sha256.is_some())
                 + usize::from(self.options.delivery != Delivery::Output)
+                + usize::from(self.options.delivery == Delivery::Host)
                 + usize::from(self.import_library_sha256.is_some())
                 + usize::from(self.options.linkage == Linkage::Static),
         )?;
@@ -378,6 +391,10 @@ impl Serialize for Metadata<'_> {
         } else if self.options.delivery == Delivery::Batch {
             row.serialize_field("symbol", BATCH_SYMBOL)?;
             row.serialize_field("finish", "void(void*,int32_t,uint64_t)")?;
+        } else if self.options.delivery == Delivery::Host {
+            row.serialize_field("symbol", HOST_SYMBOL)?;
+            row.serialize_field("host_function", &self.options.host_function)?;
+            row.serialize_field("callback", "int32_t(void*,int32_t,int32_t*)")?;
         } else if self.options.delivery == Delivery::Callback {
             row.serialize_field("symbol", CALLBACK_SYMBOL)?;
             row.serialize_field("callback", "void(void*,int32_t)")?;
@@ -678,6 +695,8 @@ pub(in crate::frontend) fn compile(
                 "/EXPORT:oxid_library_owned_batch_v1"
             } else if options.delivery == Delivery::Batch {
                 "/EXPORT:oxid_library_batch_v1"
+            } else if options.delivery == Delivery::Host {
+                "/EXPORT:oxid_library_host_v1"
             } else if options.delivery == Delivery::Callback {
                 "/EXPORT:oxid_library_visit_v1"
             } else {

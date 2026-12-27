@@ -1820,8 +1820,14 @@ fn compile_library(
         let limits = super::native_library::limits(options).map_err(|e| vec![*e])?;
         let work = WorkMeter::new(limits.work);
         let mut allocator = Allocator::default();
-        let library =
-            oir::check_scalar_library(owner, &options.export, limits, &work, &mut allocator)?;
+        let library = oir::check_scalar_library(
+            owner,
+            &options.export,
+            options.host_function.as_deref(),
+            limits,
+            &work,
+            &mut allocator,
+        )?;
         let module = library
             .native_module(
                 super::native_library::Invocation {
