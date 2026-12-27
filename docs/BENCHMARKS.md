@@ -25,3 +25,24 @@ Iterations must be between 1 and 10,000. Human output reports minimum, median, a
 
 The harness measures regressions in Oxid itself. It does not establish a universal speed comparison with Rust or another language; fair cross-language claims require equivalent workloads, build modes, dependencies, and environments.
 
+
+## Build and debug a large project
+
+On Linux, install GDB and LLVM 19.1.7 with Clang, LLD and `llvm-dwarfdump`.
+Run this command with a new output directory, replacing both paths with
+your local installations.
+
+```sh
+python3 -B scripts/verify_project_scale.py /path/to/oxid \
+  --llvm-bin /path/to/llvm/bin --output target/tariff-check
+```
+
+The check generates 89 modules and 33,440 distinct parcel prices. It runs
+every price calculation and checks the total before and after a one-line
+change. GDB stops at the original and updated prices and inspects the local
+variables and call stack. Restoring the source must reproduce the first
+executable byte for byte. A separate release build checks the same total.
+
+Open `result.json` in the output directory for build times, compiler peak
+memory, cache reuse, file hashes and debugger logs. The first build uses
+a fresh cache. Subsequent development builds share a single running compiler.

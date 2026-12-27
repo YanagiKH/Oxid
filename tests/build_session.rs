@@ -583,6 +583,10 @@ fn package_check_and_run_accept_large_graphs_but_keep_individual_file_limits() {
 /// Exercise real control flow and inter-module calls. No comments or blank
 /// lines contribute to this workload's source size.
 fn tariff_project() -> Project {
+    tariff_tables(false)
+}
+
+fn tariff_tables(borrowed: bool) -> Project {
     use std::fmt::Write as _;
     let project = Project::new();
     project.write(
@@ -594,10 +598,23 @@ fn tariff_project() -> Project {
     for zone in 0..88 {
         writeln!(main, "mod zone_{zone};").unwrap();
         let mut source = String::new();
+        if borrowed {
+            source.push_str("struct Parcel { weight: i32 }\n");
+        }
         for route in 0..10 {
-            writeln!(source, "fn route_{route}(weight: i32) -> i32 {{").unwrap();
+            if borrowed {
+                writeln!(source, "fn route_{route}(parcel: &Parcel) -> i32 {{").unwrap();
+                source.push_str("    let weight = parcel.weight;\n");
+            } else {
+                writeln!(source, "fn route_{route}(weight: i32) -> i32 {{").unwrap();
+            }
             for weight in 0..38 {
-                let cost = zone * (route + 1) + 3 * weight + 7;
+                let cost = if borrowed {
+                    // Each route has its own non-overlapping rate table.
+                    (zone * 10 + route) * 65 + 7 + weight + weight * weight / 64
+                } else {
+                    zone * (route + 1) + 3 * weight + 7
+                };
                 writeln!(
                     source,
                     "    if weight <= {weight} {{\n        return {cost};\n    }}"
@@ -606,27 +623,71 @@ fn tariff_project() -> Project {
             }
             source.push_str("    return 0;\n}\n");
         }
-        source.push_str("pub fn total(weight: i32) -> i32 {\n    let mut cost = 0;\n");
+        source.push_str("pub fn total(weight: i32) -> i32 {\n");
+        let argument = if borrowed {
+            source.push_str("    let parcel = Parcel { weight: weight };\n");
+            "&parcel"
+        } else {
+            "weight"
+        };
+        source.push_str("    let mut cost = 0;\n");
         for route in 0..10 {
-            writeln!(source, "    cost = cost + route_{route}(weight);").unwrap();
+            writeln!(source, "    cost = cost + route_{route}({argument});").unwrap();
         }
         source.push_str("    return cost;\n}\n");
         lines += source.lines().count();
         project.write(&format!("app/zone_{zone}.ox"), &source);
     }
     main.push_str("fn main() -> i32 {\n    let mut sum = 0;\n");
-    for zone in 0..88 {
-        writeln!(
-            main,
-            "    sum = sum + crate::zone_{zone}::total({});",
-            zone % 38
-        )
-        .unwrap();
+    if borrowed {
+        // Visit all 33,440 prices and the out-of-range case on every route.
+        main.push_str("    let mut weight = 0;\n    while weight <= 38 {\n");
+        for zone in 0..88 {
+            writeln!(
+                main,
+                "        sum = sum + crate::zone_{zone}::total(weight);"
+            )
+            .unwrap();
+        }
+        main.push_str("        weight = weight + 1;\n    }\n");
+    } else {
+        for zone in 0..88 {
+            writeln!(
+                main,
+                "    sum = sum + crate::zone_{zone}::total({});",
+                zone % 38
+            )
+            .unwrap();
+        }
     }
     main.push_str("    return sum;\n}\n");
-    assert_eq!(lines + main.lines().count(), 104_372);
+    assert_eq!(
+        lines + main.lines().count(),
+        if borrowed { 105_432 } else { 104_372 }
+    );
     project.write("app/main.ox", &main);
     project
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn large_owned_project_checks_each_price_before_and_after_one_edit() {
+    let project = tariff_tables(true);
+    let mut session = project.start(&["--profile=dev", "--debug-info"]);
+    session.response(true, 89, 0);
+    // Each of 880 routes charges its base price 38 times, plus the same
+    // 38 weight surcharges. A weight of 38 contributes zero.
+    let surcharge: i32 = (0..38).map(|w| w + w * w / 64).sum();
+    let expected = 38 * (65 * (879 * 880 / 2) + 7 * 880) + 880 * surcharge;
+    assert_eq!(project.run(), format!("{expected}\n").as_bytes());
+    let path = "app/zone_0.ox";
+    let original = fs::read_to_string(project.0.join(path)).unwrap();
+    project.write(path, &original.replacen("return 7;", "return 8;", 1));
+    session.request(b"\n");
+    session.response(true, 1, 88);
+    assert_eq!(session.reused_functions, 968);
+    assert_eq!(project.run(), format!("{}\n", expected + 1).as_bytes());
+    session.finish(true);
 }
 
 #[test]
@@ -749,4 +810,110 @@ fn hosted_scalar_traps_keep_their_locations_next_to_owned_vectors() {
             assert!(native.trim_end().ends_with(location), "{native}");
         }
     }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn owned_function_edits_reuse_types_but_recheck_the_returned_borrow() {
+    let project = Project::new();
+    let original = "struct Point { x:i32 }
+struct Pair { left:Point, right:Point }
+fn pick(p:&mut Pair)->&mut Point{return &mut p.left;}
+fn bump(p:&mut Pair)->i32{
+    let q=pick(&mut *p);
+    q.x=q.x+1;
+    return q.x;
+}
+fn make()->Pair{return Pair{left:Point{x:40},right:Point{x:50}};}
+fn main()->i32{let mut p=make();return bump(&mut p);}";
+    for profile in ["dev", "release"] {
+        project.write("app/main.ox", original);
+        let mut session = project.start(&["--profile", profile]);
+        session.response(true, 1, 0);
+        assert_eq!(session.reused_functions, 0);
+        assert_eq!(project.run(), b"41\n");
+        let changed = original.replace("x:40", "x: 41");
+        project.write("app/main.ox", &changed);
+        session.request(b"\n");
+        session.response(true, 1, 0);
+        assert_eq!(session.reused_functions, 3);
+        assert_eq!(project.run(), b"42\n");
+
+        // Both fields have the same type. Keeping the old projection would
+        // silently modify the left field after the selector starts using right.
+        let right = changed.replace("p.left", "p.right");
+        project.write("app/main.ox", &right);
+        session.request(b"\n");
+        session.response(true, 1, 0);
+        assert_eq!(session.reused_functions, 0);
+        assert_eq!(project.run(), b"51\n");
+
+        let conflicting = right.replace("q.x=q.x+1", "q.x=q.x+p.right.x");
+        project.write("app/main.ox", &conflicting);
+        session.request(b"\n");
+        let failure = session.response(false, 1, 0);
+        assert!(
+            failure.iter().any(|row| row["kind"] == "diagnostic"),
+            "{failure:?}"
+        );
+        assert_eq!(project.run(), b"51\n");
+        project.write("app/main.ox", &right);
+        session.request(b"\n");
+        session.response(true, 1, 0);
+        assert_eq!(session.reused_functions, 0);
+        session.request(b"\n");
+        session.response(true, 0, 1);
+        assert_eq!(session.reused_graphs, 1);
+        assert_eq!(project.run(), b"51\n");
+        session.finish(true);
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn owned_function_cache_keeps_current_locations_and_checks_declarations() {
+    let project = Project::new();
+    let model = "pub struct Inner{pub x:i32}
+pub struct Outer{pub data:Inner}
+fn extra()->i32{return 2;}
+pub fn value()->i32{
+    let row=Outer{data:Inner{x:40}};
+    let d=&row.data;
+    return d.x/0+extra();
+}";
+    project.write("app/math.ox", model);
+    let mut session = project.start(&["--reproducible"]);
+    session.response(true, 2, 0);
+    for (edit, line) in [("return 2;", 7), ("\n\nreturn 3;", 9), ("return 4;", 7)] {
+        let math = model.replace("return 2;", edit);
+        if edit != "return 2;" {
+            project.write("app/math.ox", &math);
+            session.request(b"\n");
+            session.response(true, 1, 1);
+            assert_eq!(session.reused_functions, 2);
+        }
+        let native = Command::new(
+            project
+                .0
+                .join("app/.oxid/bin")
+                .join(format!("sample{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .output()
+        .unwrap();
+        let reference = project.command().arg("run").output().unwrap();
+        for result in [native, reference] {
+            let error = String::from_utf8(result.stderr).unwrap();
+            assert_eq!(result.status.code(), Some(1), "{error}");
+            assert!(
+                error.contains("E0607") && error.contains(&format!("math.ox:{line}:")),
+                "{error}"
+            );
+        }
+    }
+    // A changed field declaration must be visible to unchanged constructors.
+    project.write("app/math.ox", &model.replace("pub x:i32", "pub x:bool"));
+    session.request(b"\n");
+    session.response(false, 1, 1);
+    assert_eq!(session.reused_functions, 0);
+    session.finish(false);
 }

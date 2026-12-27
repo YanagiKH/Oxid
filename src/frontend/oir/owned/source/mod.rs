@@ -27,8 +27,8 @@ mod vector_source_tests;
 #[cfg(test)]
 pub(in crate::frontend::oir) use program::check_owned_vector_typed;
 pub(in crate::frontend::oir) use program::{
-    check_enum_source, check_owned_vector_candidate_typed, check_typed, CandidateSourceProgram,
-    OwnedVectorSourceProgram, SourceProgram,
+    check_enum_session, check_enum_source, check_owned_vector_candidate_typed, check_typed,
+    CandidateSourceProgram, OwnedVectorSourceProgram, SourceProgram,
 };
 mod diagnostic;
 #[cfg(test)]

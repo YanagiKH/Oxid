@@ -1249,21 +1249,22 @@ a parsed module when its path, position and bytes still match. Unchanged
 programs can reuse their checked code if the dependency graph, names and
 build settings still match.
 
-For programs using basic integer, boolean and unit operations, Oxid also
-reuses type checks for individual functions. For example, changing a price
-in one function lets callers keep their type checks. Changing its return
-type makes Oxid check those calls again. Editing a comment updates line
-numbers in error messages even when function types are reused.
+Oxid can reuse individual function type checks in scalar programs and in
+programs that use records, field moves and borrows. For example, changing a
+price in one function lets callers keep their type checks. If you change a
+record field, a signature or a function that returns a reference, Oxid
+checks the affected program again.
 
-Oxid still checks names and visibility on every edited program. Programs
-with records, vectors or other ownership checks repeat type and ownership
-checking after an edit. Unchanged programs in a workspace can still reuse
-their results.
+Oxid always checks names, visibility and ownership after an edit. Errors
+still point to the new line numbers. Programs that use generics, enums or
+vector operations can reuse a complete unchanged program but repeat type
+checking after an edit.
 
 A session shares up to 64 MiB of generated code and 64 MiB of function data
-equally among the executable dependency graphs. A program that exceeds one
-of these limits still builds. Closing the session discards the in-memory
-results.
+equally among the executable dependency graphs. Oxid compresses large
+generated programs in memory to fit more of them in the cache. If a result
+still exceeds its share, the build succeeds and the next request recomputes
+it. Closing the session discards both caches.
 
 For scripts, add `--message-format=json`. Wait for a `build-session` record
 before sending a blank line (LF or CRLF). Read `success` for the outcome,

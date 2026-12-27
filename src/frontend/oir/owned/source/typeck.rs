@@ -17,6 +17,9 @@ use crate::frontend::{
     project::budget::Allocator,
     source::Span,
 };
+mod incremental;
+pub(in crate::frontend::oir) use incremental::check_session;
+pub(in crate::frontend) use incremental::OwnedCache;
 // Visibility-only aliases: no wrapper return or owner/inventory entry is added.
 pub(super) use self::typed_inventory::{
     bodies_carrier_bytes as body_inventory_carrier_bytes,
@@ -619,6 +622,13 @@ fn immutable(function: &Function, binding: BindingId, span: Span) -> Box<Diagnos
 pub(in crate::frontend::oir) fn check(
     program: ResolvedOwnedProgram<'_>,
 ) -> Result<TypedOwnedProgram<'_>, Vec<Diagnostic>> {
+    check_ordinary(program, None)
+}
+
+fn check_ordinary<'s>(
+    program: ResolvedOwnedProgram<'s>,
+    session: Option<&mut incremental::Session>,
+) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     program
         .index()
         .require_no_builtin_candidate()
@@ -647,7 +657,7 @@ pub(in crate::frontend::oir) fn check(
             None,
         )]);
     }
-    match check_bodies(&program, None) {
+    match check_bodies_in_session(&program, None, session) {
         Ok(bodies) => Ok(TypedOwnedProgram { program, bodies }),
         Err(diagnostics) => Err(diagnostics),
     }
@@ -1268,7 +1278,15 @@ pub(super) const fn borrowed_type_observation_return_bytes() -> usize {
 /// comes from the single fresh resolver construction and its lexical lifetime.
 fn check_bodies(
     program: &ResolvedOwnedProgram<'_>,
+    paid: Option<&mut ProgramPaid<'_, '_>>,
+) -> Result<Vec<TypedBody>, Vec<Diagnostic>> {
+    check_bodies_in_session(program, paid, None)
+}
+
+fn check_bodies_in_session(
+    program: &ResolvedOwnedProgram<'_>,
     mut paid: Option<&mut ProgramPaid<'_, '_>>,
+    mut session: Option<&mut incremental::Session>,
 ) -> Result<Vec<TypedBody>, Vec<Diagnostic>> {
     let enum_types = match program.admission() {
         SourceAdmission::OwnedVectorPipeline => true,
@@ -1354,7 +1372,10 @@ fn check_bodies(
                     break;
                 }
             },
-            None => check_body(program, function, None),
+            None => match session.as_deref_mut() {
+                Some(session) => session.check(program, function),
+                None => check_body(program, function, None),
+            },
         };
         match checked {
             Ok(body) => {

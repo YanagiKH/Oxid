@@ -35,7 +35,7 @@
         "General hosted execution without demonstration fuel limits, verified optimization and realistic multi-module clean/incremental builds."
       ],
       "remaining": [
-        "Native execution tests pass on Linux and macOS x86_64/ARM64 and Windows x86_64 for the programs covered by CI. Full native library support, wider platform coverage for debugging, larger compiler and storage limits, and full-scale build acceptance remain incomplete."
+        "Native execution tests pass on Linux and macOS x86_64/ARM64 and Windows x86_64 for the programs covered by CI. Linux can check local values and caller locations in GDB after editing a 105,432-line project. Broader native library, debugging, build performance and memory acceptance across all targets remain incomplete."
       ]
     },
     {
@@ -59,7 +59,7 @@
         "Multi-version dependencies, registry publishing, lockfiles, offline/frozen/vendor builds, integrity and supply-chain verification."
       ],
       "remaining": [
-        "Typed projects have input locks, offline source bundles, native object reuse and private file registries with exact versions, compatible ranges and yanks. Private HTTPS registries support authenticated publication, search, exact and compatible downloads with explicit SHA-256 pins, mirroring and lock-based restoration. Project and workspace build sessions reuse parsed modules and checked code for unchanged executable dependency graphs. Workspace builds can compile independent executables in parallel with ordered reports. After a scalar program changes, builds can reuse type checks for unaffected functions. Incremental checks for programs with ownership and large-scale native artifact qualification remain incomplete."
+        "Typed projects have input locks, offline source bundles, native object reuse and private file registries with exact versions, compatible ranges and yanks. Private HTTPS registries support authenticated publication, search, exact and compatible downloads with explicit SHA-256 pins, mirroring and lock-based restoration. Project and workspace build sessions reuse parsed modules and checked code for unchanged executable dependency graphs. Workspace builds can compile independent executables in parallel with ordered reports. After an edit, builds can reuse type checks for unchanged functions in scalar programs and programs with records and borrows. Incremental checks for generics, enums and vector operations and large-scale native artifact qualification remain incomplete."
       ]
     },
     {
