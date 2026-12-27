@@ -115,8 +115,56 @@ pub(super) struct ProgramCounts {
     blocks: usize,
     statements: usize,
     usage: OwnershipUsage,
+    // Source admission has already established file identities. An untrusted
+    // raw program has no file authority and retains the original single budget.
+    modules: Option<[[u32; 2]; crate::frontend::project::MAX_MODULES]>,
 }
 impl ProgramCounts {
+    pub(super) fn for_source() -> Self {
+        Self {
+            modules: Some([[0; 2]; crate::frontend::project::MAX_MODULES]),
+            ..Self::default()
+        }
+    }
+
+    fn slot_limit(&self) -> usize {
+        if self.modules.is_some() {
+            2 * MAX_LOCALS
+        } else {
+            MAX_LOCALS
+        }
+    }
+
+    fn statement_limit(&self) -> usize {
+        if self.modules.is_some() {
+            2 * MAX_ASSIGNMENTS
+        } else {
+            MAX_ASSIGNMENTS
+        }
+    }
+
+    fn charge_module(
+        &mut self,
+        file: usize,
+        slots: usize,
+        statements: usize,
+    ) -> Result<(), OwnedFailure> {
+        if let Some(modules) = &mut self.modules {
+            let [used_slots, used_statements] = modules
+                .get_mut(file)
+                .ok_or_else(|| OwnedFailure::resource("modules"))?;
+            const _: () =
+                assert!(MAX_LOCALS <= u32::MAX as usize && MAX_ASSIGNMENTS <= u32::MAX as usize);
+            *used_slots = cap(add(*used_slots as usize, slots)?, MAX_LOCALS, "locals")? as u32;
+            *used_statements = cap(
+                add(*used_statements as usize, statements)?,
+                MAX_ASSIGNMENTS,
+                "assignments",
+            )? as u32;
+        }
+        Ok(())
+    }
+
     pub(super) fn usage(&self) -> OwnershipUsage {
         self.usage
     }
@@ -250,13 +298,19 @@ pub(super) fn account_function(
     limits: Limits,
     program: &mut ProgramCounts,
 ) -> Result<(), OwnedFailure> {
+    account_module_function(c, limits, program, 0)
+}
+
+pub(super) fn account_module_function(
+    c: FunctionCounts,
+    limits: Limits,
+    program: &mut ProgramCounts,
+    file: usize,
+) -> Result<(), OwnedFailure> {
     let limits = limits.bounded();
     program.functions = cap(add(program.functions, 1)?, MAX_BLOCKS, "functions")?;
-    program.slots = cap(
-        add(program.slots, add(add(c.locals, c.places)?, c.owners)?)?,
-        MAX_LOCALS,
-        "locals",
-    )?;
+    let slots = add(add(c.locals, c.places)?, c.owners)?;
+    program.slots = cap(add(program.slots, slots)?, program.slot_limit(), "locals")?;
     program.blocks = cap(add(program.blocks, c.blocks)?, MAX_BLOCKS, "blocks")?;
     cap(
         c.parameters,
@@ -264,7 +318,12 @@ pub(super) fn account_function(
         "parameters",
     )?;
     let s = add(c.statements, c.merges)?;
-    program.statements = cap(add(program.statements, s)?, MAX_ASSIGNMENTS, "assignments")?;
+    program.statements = cap(
+        add(program.statements, s)?,
+        program.statement_limit(),
+        "assignments",
+    )?;
+    program.charge_module(file, slots, s)?;
     // The new vector header is retained even by scalar-only old functions.
     let match_metadata = add(
         size_of::<Vec<MatchDecl>>(),
@@ -412,8 +471,22 @@ pub(super) fn preflight(
     raw: &RawOwnedProgram,
     limits: Limits,
 ) -> Result<OwnershipUsage, OwnedFailure> {
+    preflight_counts(raw, limits, ProgramCounts::default())
+}
+
+pub(super) fn preflight_source(
+    raw: &RawOwnedProgram,
+    limits: Limits,
+) -> Result<OwnershipUsage, OwnedFailure> {
+    preflight_counts(raw, limits, ProgramCounts::for_source())
+}
+
+fn preflight_counts(
+    raw: &RawOwnedProgram,
+    limits: Limits,
+    mut program: ProgramCounts,
+) -> Result<OwnershipUsage, OwnedFailure> {
     cap(raw.functions.len(), MAX_BLOCKS, "functions")?;
-    let mut program = ProgramCounts::default();
     let records = admit_declaration_counts(raw.records.iter().map(|record| record.fields.len()))?;
     let enums = admit_enum_counts(
         raw.enums
@@ -449,7 +522,7 @@ pub(super) fn preflight(
                 program.slots,
                 add(add(f.locals.len(), f.places.len())?, f.owners.len())?,
             )?,
-            MAX_LOCALS,
+            program.slot_limit(),
             "locals",
         )?;
         cap(add(program.blocks, f.blocks.len())?, MAX_BLOCKS, "blocks")?;
@@ -586,7 +659,7 @@ pub(super) fn preflight(
                 }
             }
         }
-        account_function(c, limits, &mut program)?;
+        account_module_function(c, limits, &mut program, f.span.file.0)?;
     }
     Ok(program.usage())
 }
@@ -630,4 +703,82 @@ pub(super) fn fail_allocation_after<T>(count: usize, operation: impl FnOnce() ->
     ALLOCATION_FAILURE.with(|p| p.set(Some(count)));
     let _reset = Reset;
     operation()
+}
+
+#[cfg(test)]
+mod module_tests {
+    use super::*;
+
+    #[test]
+    fn authenticated_bodies_have_separate_slot_budgets_and_shared_ownership_limits() {
+        let full = FunctionCounts {
+            locals: MAX_LOCALS,
+            statements: MAX_ASSIGNMENTS,
+            ..FunctionCounts::default()
+        };
+        let count = |program: &mut ProgramCounts, file, function| {
+            account_module_function(function, Limits::DEFAULT, program, file)
+        };
+        let mut source = ProgramCounts::for_source();
+        let last = crate::frontend::project::MAX_MODULES - 1;
+        count(&mut source, last, full).unwrap();
+        count(&mut source, 0, full).unwrap();
+        for (kind, extra) in [
+            (
+                "locals",
+                FunctionCounts {
+                    places: 1,
+                    ..FunctionCounts::default()
+                },
+            ),
+            (
+                "assignments",
+                FunctionCounts {
+                    merges: 1,
+                    ..FunctionCounts::default()
+                },
+            ),
+        ] {
+            let mut total = source;
+            assert_eq!(
+                count(&mut total, 1, extra),
+                Err(OwnedFailure::resource(kind))
+            );
+            let mut same = ProgramCounts::for_source();
+            count(&mut same, last, full).unwrap();
+            count(&mut same, 0, FunctionCounts::default()).unwrap();
+            assert_eq!(
+                count(&mut same, last, extra),
+                Err(OwnedFailure::resource(kind))
+            );
+
+            // A raw program cannot obtain another allowance with a forged file ID.
+            let mut raw = ProgramCounts::default();
+            count(&mut raw, 0, full).unwrap();
+            assert_eq!(
+                count(&mut raw, last, extra),
+                Err(OwnedFailure::resource(kind))
+            );
+        }
+        assert_eq!(
+            count(&mut source, last + 1, FunctionCounts::default()),
+            Err(OwnedFailure::resource("modules"))
+        );
+
+        let mut shared = ProgramCounts::for_source();
+        let limits = Limits {
+            events: 1,
+            ..Limits::DEFAULT
+        };
+        let active = FunctionCounts {
+            ownership_active: true,
+            statements: 1,
+            ..FunctionCounts::default()
+        };
+        account_module_function(active, limits, &mut shared, 0).unwrap();
+        assert_eq!(
+            account_module_function(active, limits, &mut shared, last),
+            Err(OwnedFailure::resource("expanded ownership events"))
+        );
+    }
 }

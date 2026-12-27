@@ -634,7 +634,7 @@ fn owned_vector_raw_wrapper_checks_actual_returned_facade_at_exact_retention_bou
             limits.metadata = request.metadata_bytes;
             limits.work = request.work;
             let mut allocator = Allocator::default();
-            let result = RawOwnedVectorProgram::prepare_with_retained_limit(
+            let result = RawOwnedVectorProgram::prepare_with_retained_limit::<false>(
                 raw,
                 imports,
                 &keys,

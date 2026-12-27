@@ -566,7 +566,7 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         cache: &mut Option<&mut ModuleCache<S>>,
     ) -> Result<(), Errors> {
         let id = ModuleId(self.project.modules.len());
-        if id.0 >= self.limits.modules.min(256) {
+        if id.0 >= self.limits.modules.min(MAX_MODULES) {
             return Err(one(resource("module count limit exceeded", None)));
         }
         let entry = Path::new(self.entry);

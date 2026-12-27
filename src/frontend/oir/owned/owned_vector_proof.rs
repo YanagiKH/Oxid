@@ -37,7 +37,11 @@ impl<'program> OwnedVectorContext<'program> {
         if !std::ptr::eq(self.wrapper, remaining.wrapper) {
             return Err(bad());
         }
-        let mut usage = budget::preflight(&self.wrapper.program, remaining.limits)?;
+        let mut usage = if SOURCE_ASSOCIATED {
+            budget::preflight_source(&self.wrapper.program, remaining.limits)?
+        } else {
+            budget::preflight(&self.wrapper.program, remaining.limits)?
+        };
         let metadata = remaining
             .metadata
             .checked_sub(size_of::<ProbeControls>())

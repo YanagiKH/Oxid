@@ -407,7 +407,7 @@ impl RawOwnedVectorProgram {
         requested(program, keys, keys, base)
     }
 
-    pub(super) fn prepare(
+    pub(super) fn prepare_source(
         program: RawOwnedProgram,
         imports: OwnedVectorImportClaims,
         keys: &[Function],
@@ -415,7 +415,7 @@ impl RawOwnedVectorProgram {
         limits: budget::Limits,
         allocator: &mut Allocator,
     ) -> Result<Self, OwnedFailure> {
-        Self::prepare_with_retained_limit(
+        Self::prepare_with_retained_limit::<true>(
             program,
             imports,
             keys,
@@ -426,7 +426,27 @@ impl RawOwnedVectorProgram {
         )
     }
 
-    fn prepare_with_retained_limit(
+    #[cfg(test)]
+    pub(super) fn prepare(
+        program: RawOwnedProgram,
+        imports: OwnedVectorImportClaims,
+        keys: &[Function],
+        sources: &SourceMap,
+        limits: budget::Limits,
+        allocator: &mut Allocator,
+    ) -> Result<Self, OwnedFailure> {
+        Self::prepare_with_retained_limit::<false>(
+            program,
+            imports,
+            keys,
+            sources,
+            limits,
+            add(checked_declaration_byte_limit(), size_of::<Declarations>())?,
+            allocator,
+        )
+    }
+
+    fn prepare_with_retained_limit<const SOURCE_ASSOCIATED: bool>(
         program: RawOwnedProgram,
         imports: OwnedVectorImportClaims,
         keys: &[Function],
@@ -438,7 +458,11 @@ impl RawOwnedVectorProgram {
         if !imports.valid() {
             return Err(bad());
         }
-        let base = budget::preflight(&program, limits)?;
+        let base = if SOURCE_ASSOCIATED {
+            budget::preflight_source(&program, limits)?
+        } else {
+            budget::preflight(&program, limits)?
+        };
         let initial = requested(&program, keys.len(), keys.len(), base)?;
         admit(initial, limits)?;
         let mut functions = Vec::new();
