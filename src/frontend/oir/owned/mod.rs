@@ -396,6 +396,13 @@ enum OwnedInstruction {
         path: Vec<FieldId>,
         source: OwnerPlaceId,
     },
+    /// Consume a temporary into an initialized field after validating the
+    /// complete incoming value. A replacement never moves its parent.
+    ReplaceField {
+        base: AccessBase,
+        path: Vec<FieldId>,
+        source: OwnerPlaceId,
+    },
     /// A finite checked record copied from a vector element into a new owner.
     CopyIndexInitialize {
         destination: OwnerPlaceId,

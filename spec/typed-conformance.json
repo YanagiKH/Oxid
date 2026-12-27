@@ -1055,6 +1055,57 @@
       "section": "Bounded nominal enums and consuming match",
       "source": "enum Option<T>{Some(T),None}\nfn flatten<T>(value:Option<Option<T>>)->Option<T>{return value?;}\nfn main()->i32{match flatten(Option::Some(Option::Some(42))){Option::Some(v)=>{return v;},Option::None=>{return -1;},}}\n",
       "value": "42"
+    },
+    {
+      "name": "replace-field-array",
+      "section": "Bounded owned record composition",
+      "source": "struct Packet { data: [i32; 2] }\nfn main() -> i32 {\n    let mut p = Packet { data: [0, 0] };\n    let array = [20,22];\n    p.data = array;\n    return p.data[0] + p.data[1];\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-order",
+      "section": "Bounded owned record composition",
+      "source": "struct P { x: i32 }\nstruct R { p: P, total: i32 }\nfn update(r: &mut R) -> P {\n    r.p.x = r.p.x + 1;\n    r.total = r.total + r.p.x;\n    return P { x: r.p.x + 2 };\n}\nfn main() -> i32 {\n    let mut r = R { p: P { x: 19 }, total: 0 };\n    r.p = update(&mut r);\n    return r.p.x + r.total;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-record",
+      "section": "Bounded owned record composition",
+      "source": "struct Point { x: i32, y: i32 }\nstruct Size { n: i32 }\nstruct Picture { origin: Point, size: Size }\nfn reset(picture: &mut Picture, point: Point) -> () {\n    picture.origin = point;\n    return;\n}\nfn main() -> i32 {\n    let mut picture = Picture { origin: Point { x: 9, y: 2 }, size: Size { n: 2 } };\n    reset(&mut picture, Point { x: 10, y: 12 });\n    let size = &picture.size;\n    picture.origin = Point { x: picture.origin.x + picture.origin.y, y: 18 };\n    return picture.origin.x + picture.origin.y + size.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-generic",
+      "section": "Bounded owned record composition",
+      "source": "use alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::try_push;\nstruct Cell<T> { value: T }\nenum State<T> { Full(T), Missing }\nfn set<T>(cell: &mut Cell<T>, value: T) -> () {\n    cell.value = value;\n    return;\n}\nfn main() -> i32 {\n    let mut a = Cell { value: 41 };\n    set(&mut a, 40);\n    let mut b = Cell::<State<ByteBuf>> { value: State::Full(new()) };\n    set(&mut b, State::<ByteBuf>::Missing);\n    let mut data = new();\n    try_push(&mut data, 42u8);\n    set(&mut b, State::Full(data));\n    let Cell { value } = b;\n    match value {\n        State::Missing => { return -2; },\n        State::Full(bytes) => { return a.value + len(&bytes) + 1; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-vector",
+      "section": "Bounded owned record composition",
+      "source": "use alloc::vec::new;\nuse alloc::vec::try_reserve;\nuse alloc::vec::push_reserved;\nuse alloc::vec::pop_last;\nuse alloc::bytes::new as bytes_new;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::try_resize;\nuse alloc::bytes::len;\nstruct Packet { data: ByteBuf, n: i32 }\nfn load(n: i32) -> ByteBuf {\n    let mut b = bytes_new();\n    try_resize(&mut b, n, 3u8);\n    return b;\n}\nfn reset(packet: &mut Packet) -> () {\n    packet.data = load(20);\n    return;\n}\nfn main() -> i32 {\n    let mut queue = new::<Packet>();\n    try_reserve(&mut queue, 1);\n    push_reserved(&mut queue, Packet { data: load(3), n: 22 });\n    for i in 0..64 {\n        let entry = &mut queue[0];\n        entry.data = load(512);\n        if len(&*entry.data) != 512 { return -1; }\n        reset(&mut *entry);\n    }\n    let result = pop_last(&mut queue);\n    return result.n + len(&result.data);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-overlap",
+      "section": "Bounded owned record composition",
+      "source": "struct P{x:i32} struct H{p:P}\nfn main()->i32{let mut h=H{p:P{x:0}};let held=&h.p;h.p=P{x:2};return held.x;}\n",
+      "reject": "E0311",
+      "at": "h.p=P"
+    },
+    {
+      "name": "replace-field-moved",
+      "section": "Bounded owned record composition",
+      "source": "struct P{x:i32} struct H{p:P}\nfn main()->i32{let mut h=H{p:P{x:0}};let moved=h;h.p=P{x:2};return moved.p.x;}\n",
+      "reject": "E0310",
+      "at": "h.p=P"
+    },
+    {
+      "name": "replace-field-wrong-type",
+      "section": "Bounded owned record composition",
+      "source": "struct P{x:i32} struct H{p:P}\nstruct Q{x:i32}\nfn main()->i32{let mut h=H{p:P{x:0}};h.p=Q{x:2};return 0;}\n",
+      "reject": "E0300",
+      "at": "Q{x:2}"
     }
   ]
 }

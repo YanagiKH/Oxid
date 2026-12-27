@@ -250,7 +250,8 @@ impl DenialContext {
                 DeniedOperation::ReadField
             }
             (OwnedInstruction::CopyFieldWrite { source, .. }, SourceCopy) if base == AccessBase::Owner(*source) => DeniedOperation::CopyInitialize,
-            (OwnedInstruction::CopyFieldWrite { base: actual, .. } | OwnedInstruction::WriteField { base: actual, .. } | OwnedInstruction::WriteProjection { base: actual, .. }, FieldBase) if base == *actual => {
+            (OwnedInstruction::ReplaceField { source, .. }, SourceConsume) if base == AccessBase::Owner(*source) => DeniedOperation::WriteField,
+            (OwnedInstruction::CopyFieldWrite { base: actual, .. } | OwnedInstruction::ReplaceField { base: actual, .. } | OwnedInstruction::WriteField { base: actual, .. } | OwnedInstruction::WriteProjection { base: actual, .. }, FieldBase) if base == *actual => {
                 DeniedOperation::WriteField
             }
             (OwnedInstruction::CopyIndexInitialize { base: actual, .. }, ArrayBase) if base == *actual => DeniedOperation::CopyIndexInitialize,
@@ -529,6 +530,7 @@ fn step(
         }
         | OwnedInstruction::Replace { source, .. }
         | OwnedInstruction::Discard(source)
+            | OwnedInstruction::ReplaceField { source, .. }
         | OwnedInstruction::PrepareOwned { source, .. }
             if *source == owner =>
         {
@@ -546,6 +548,10 @@ fn step(
             ..
         }
         | OwnedInstruction::CopyFieldWrite {
+            base: AccessBase::Owner(o),
+            ..
+        }
+            | OwnedInstruction::ReplaceField {
             base: AccessBase::Owner(o),
             ..
         }
@@ -1114,6 +1120,14 @@ fn accesses(
                 DeniedRole::InitializationDestination,
             )?;
         }
+        OwnedInstruction::ReplaceField { base, source, .. } => {
+            visit(*base, Access::Write, DeniedRole::FieldBase)?;
+            visit(
+                AccessBase::Owner(*source),
+                Access::Consume,
+                DeniedRole::SourceConsume,
+            )?;
+        }
         OwnedInstruction::CopyFieldWrite { base, source, .. }
         | OwnedInstruction::CopyIndexWrite { base, source, .. } => {
             let role = if matches!(i, OwnedInstruction::CopyFieldWrite { .. }) {
@@ -1295,6 +1309,7 @@ fn access_region<'a>(
             OwnedInstruction::CopyFieldInitialize { path, .. }
             | OwnedInstruction::ReadProjection { path, .. }
             | OwnedInstruction::CopyFieldWrite { path, .. }
+            | OwnedInstruction::ReplaceField { path, .. }
             | OwnedInstruction::WriteProjection { path, .. }
             | OwnedInstruction::ProjectionLength { path, .. },
             DeniedRole::FieldBase,
@@ -1424,6 +1439,7 @@ fn permissions(f: &RawOwnedFunction) -> Result<(), OwnedFailure> {
                     ))
                 }
                 OwnedInstruction::CopyFieldWrite { base, .. }
+                | OwnedInstruction::ReplaceField { base, .. }
                 | OwnedInstruction::WriteField { base, .. }
                 | OwnedInstruction::WriteProjection { base, .. }
                     if !shape::base(f, base, i.span)?.1 =>

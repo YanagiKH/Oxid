@@ -1493,6 +1493,28 @@ block ends; `return`, `break` and `continue` also end the scopes they leave.
 Forward it to a helper with `&*current` or `&mut *current`. References cannot
 yet be returned from functions or stored in records.
 
+### Replacing a field
+
+Assign a new value of the same type to a mutable field. This example
+replaces both coordinates while keeping a reference to the size.
+
+```oxid
+struct Point { x: i32, y: i32 }
+struct Size { width: i32 }
+struct Picture { origin: Point, size: Size }
+
+fn main() -> i32 {
+    let mut picture = Picture { origin: Point { x: 0, y: 0 }, size: Size { width: 2 } };
+    let size = &picture.size;
+    picture.origin = Point { x: 20, y: 20 };
+    return picture.origin.x + picture.origin.y + size.width;
+}
+```
+
+The new value is evaluated first. Replacing a buffer releases the old
+allocation and replacing an open file closes the old handle. A reference to
+the field you replace must go out of scope before the assignment.
+
 ## Long-running programs
 
 Add this setting to a typed binary's `oxid.toml` to run without a cumulative work budget:

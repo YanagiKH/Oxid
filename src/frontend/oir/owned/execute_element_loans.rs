@@ -321,7 +321,107 @@ pub(super) const fn control_bytes<V: StoredValue, W: PlanWitness>() -> usize {
     size_of::<ControlCarriers<'_, V, W>>() + byte_buffer::owned_vector_borrow_control_bytes()
 }
 
+// Bounded address and extent bookkeeping. No temporary allocation or
+// aggregate-sized scratch is needed. Active-cell validation and transfer
+// reuse the same walkers as whole-owner replacement.
+#[allow(dead_code)]
+struct ReplacementCarriers {
+    input: (usize, AccessBase, &'static [FieldId], OwnerPlaceId, Span),
+    owners: [OwnerKey; 2],
+    projection: Result<(OwnerKey, ValueTy, usize)>,
+    selected: (OwnerKey, ValueTy, usize),
+    aggregate: AggregateTy,
+    place: Result<BufferPlace>,
+    target: BufferPlace,
+    extents: [std::ops::Range<usize>; 5],
+    incoming: &'static [u8],
+    old: &'static [u8],
+    output: &'static mut [u8],
+    result: Result<()>,
+}
+pub(super) const fn replacement_control_bytes() -> usize {
+    size_of::<ReplacementCarriers>()
+}
+
 impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
+    /// The source is a fresh temporary. The parent stays initialized so a
+    /// live loan of a disjoint sibling retains its existing generation.
+    pub(super) fn replace_field(
+        &mut self,
+        frame: usize,
+        base: AccessBase,
+        path: &[FieldId],
+        source: OwnerPlaceId,
+        span: Span,
+    ) -> Result<()> {
+        let from = self.base(frame, AccessBase::Owner(source), Access::Consume, span)?;
+        self.expect_owner(frame, source, &[AVAILABLE], span)?;
+        let (root, selected, offset) =
+            self.projection_base(frame, base, Access::Write, path, span)?;
+        let aggregate = self.aggregate(from, span)?;
+        let witness = self.plan.witness();
+        if path.is_empty()
+            || selected != ValueTy::Owned(aggregate)
+            || witness.declarations().is_copy(aggregate)
+            || (from.frame == root.frame && from.owner == root.owner)
+        {
+            return Err(bad("owned field replacement", span));
+        }
+        let input = self.owner_extent(from, span)?;
+        let target = self.resource_place(frame, base, root, offset as u64, input.len(), span)?;
+        match &target {
+            BufferPlace::Activation {
+                frame: output_frame,
+                bytes,
+            } if *output_frame == frame && input.start < bytes.end && bytes.start < input.end => {
+                return Err(bad("overlapping owned field replacement", span))
+            }
+            BufferPlace::Cell(cell) if cell.permission != BorrowKind::Exclusive => {
+                return Err(bad("owned field write permission", span))
+            }
+            _ => (),
+        }
+
+        // Finish all fallible incoming checks, including the fuel debit for
+        // owned vectors, before releasing any part of the previous value.
+        self.preflight_active::<false>(from, input.clone(), aggregate, 0..input.len(), span)?;
+        if witness
+            .contains_resources(aggregate)
+            .map_err(|_| bad("field resource type", span))?
+        {
+            let old = bytes(&self.frames, &target);
+            if self.plan.uses_owned_vectors() {
+                resources::release(
+                    resources::RuntimeResourceScope::maintenance(witness),
+                    &mut self.heap,
+                    aggregate,
+                    old,
+                    span,
+                )?;
+            } else {
+                resources::release(witness.declarations(), &mut self.heap, aggregate, old, span)?;
+            }
+        }
+        match target {
+            BufferPlace::Activation { bytes, .. } => {
+                self.copy_active(from, input, root, bytes, aggregate, span)?;
+            }
+            BufferPlace::Cell(_) => {
+                // A pinned heap cell is disjoint from every frame. Give the
+                // destination accessor no access to the source activation.
+                let output = bytes_mut::<V>(&mut [], &target);
+                copy_active_bytes_with_witness::<V, W>(
+                    witness,
+                    aggregate,
+                    &self.frames[frame].payload[input],
+                    output,
+                    span,
+                )?;
+            }
+        }
+        self.change_owner(frame, source, MOVED, span)
+    }
+
     fn element_origin(
         &self,
         mut permission: LoanKey,

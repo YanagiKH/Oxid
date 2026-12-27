@@ -637,6 +637,7 @@ fn preflight_counts(
                     }
                     OwnedInstruction::CopyFieldInitialize { path, .. }
                     | OwnedInstruction::CopyFieldWrite { path, .. }
+                    | OwnedInstruction::ReplaceField { path, .. }
                     | OwnedInstruction::CopyIndexInitialize { path, .. }
                     | OwnedInstruction::CopyIndexWrite { path, .. }
                     | OwnedInstruction::ReadProjection { path, .. }

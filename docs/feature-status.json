@@ -943,12 +943,12 @@
     },
     {
       "id": "typed-owned-record-composition",
-      "summary": "Bounded acyclic nominal record composition with complete owned constructors and named-root scalar leaf or contained-array access",
+      "summary": "Nested records can own arrays, enums, buffers, vectors and files. Assign a complete value to a mutable field to replace its contents.",
       "status": "experimental",
       "classification": "production-path",
       "edition": "typed-preview",
       "backend": "verified-oir-reference-and-llvm",
-      "target_scope": "Local reference qualification; native Linux x86_64 LLVM 19.1.7 O0; hosted exact-head qualification remains separate",
+      "target_scope": "Interpreter and LLVM dev and release profiles tested on Linux x86_64.",
       "owner": "unassigned",
       "reviewer": "unassigned",
       "spec": [
@@ -974,7 +974,7 @@
       "evidence": [
         "docs/architecture/record-composition-validation.md"
       ],
-      "limitations": "Containment/path depth64 and unchanged storage/work ceilings. Whole-root ownership/borrowing only. No aggregate-field extraction/replacement/projected borrow or slice conversion, partial moves, stored references, nested arrays or arrays of records. No completed milestone, soundness proof, stability or v1.0 claim."
+      "limitations": "Fields and paths are limited to 64 levels. Reading a non-Copy field by value, partial initialization, stored references, nested arrays and arrays of records are unsupported."
     },
     {
       "id": "typed-checked-i32-unary-negation",
@@ -2246,7 +2246,7 @@
         "tests/typed_copy_records.rs"
       ],
       "evidence": [],
-      "limitations": "Explicit finite records only. Arrays, enums, references and owned resources cannot be Copy fields. Checked Copy records may be vector and borrowed-slice elements; arrays of records and element references remain unavailable. Direct aggregate field reads, stored or returned references and user-defined traits are unavailable. Compiler resource limits apply."
+      "limitations": "Explicit finite records only. Arrays, enums, references and owned resources cannot be Copy fields. Checked Copy records may be vector and borrowed-slice elements; arrays of records and element references remain unavailable. Reading an aggregate field by value requires Copy. Stored or returned references and user-defined traits are unavailable. Compiler resource limits apply."
     },
     {
       "id": "windows-module-sources",

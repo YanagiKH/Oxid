@@ -433,6 +433,7 @@ impl<V: StoredValue, W: PlanWitness> ValueMachine<'_, '_, V, W> {
         let base = match instruction {
             OwnedInstruction::CopyFieldInitialize { base, .. }
             | OwnedInstruction::CopyFieldWrite { base, .. }
+            | OwnedInstruction::ReplaceField { base, .. }
             | OwnedInstruction::CopyIndexInitialize { base, .. }
             | OwnedInstruction::CopyIndexWrite { base, .. }
             | OwnedInstruction::ReadIndex { base, .. }

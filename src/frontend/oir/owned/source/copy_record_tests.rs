@@ -198,7 +198,7 @@ fn checked_copy_fields_reject_unmarked_or_unavailable_sources() {
         ("use std::fs::File;struct H{f:File}fn read(h:&H)->File{return h.f;}fn main()->i32{return 0;}", "E0305"),
         ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let h=H{p:P{x:1}};let moved=h;let p=h.p;return p.x;}", "E0310"),
         ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let mut h=H{p:P{x:1}};let held=&mut h.p;let p=h.p;return p.x+held.x;}", "E0311"),
-        ("struct P{x:i32}struct H{p:P}fn set(h:&mut H,p:P)->(){h.p=p;return;}fn main()->i32{return 0;}", "E0305"),
+        ("struct P{x:i32}struct H{p:P}fn set(h:&mut H,p:P)->(){h.p=p;h.p=p;return;}fn main()->i32{return 0;}", "E0310"),
         ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let h=H{p:P{x:1}};h.p=P{x:2};return h.p.x;}", "E0300"),
         ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let mut h=H{p:P{x:1}};let held=&h.p;h.p=P{x:2};return held.x;}", "E0311"),
         ("#[derive(Copy)]struct P{x:i32}struct H{p:P}fn main()->i32{let mut h=H{p:P{x:1}};let moved=h;h.p=P{x:2};return moved.p.x;}", "E0310"),
@@ -455,4 +455,57 @@ fn checked_copy_lowering_retains_exact_raw_budget_and_refuses_one_short() {
             .is_err());
         });
     }
+}
+
+#[test]
+fn owned_field_replacement_checks_path_permissions_and_temporary_ownership() {
+    let source = "struct P{x:i32}struct Q{x:i32}struct H{p:P,q:Q,n:i32}\
+        fn main()->i32{let mut h=H{p:P{x:1},q:Q{x:2},n:3};h.p=P{x:42};return h.p.x;}";
+    with_typed(source, |typed, map| {
+        let valid = verified::verify_owned(lower::lower(typed).unwrap(), map).unwrap();
+        assert_eq!(
+            execute::run(&valid, typed.entry()).unwrap(),
+            Scalar::I32(42)
+        );
+        for mutation in 0..11 {
+            let mut raw = lower::lower(typed).unwrap();
+            let f = &mut raw.functions[0];
+            let statement = f
+                .blocks
+                .iter_mut()
+                .flat_map(|b| &mut b.statements)
+                .find(|s| matches!(s.kind, OwnedInstruction::ReplaceField { .. }))
+                .unwrap();
+            let OwnedInstruction::ReplaceField { base, source, path } = &mut statement.kind else {
+                unreachable!()
+            };
+            let AccessBase::Owner(root) = *base else {
+                unreachable!()
+            };
+            match mutation {
+                0 => path.clear(),
+                1 => path[0].index = 1,
+                2 => path[0].index = 2,
+                3 => path[0].index = usize::MAX,
+                4 => *base = AccessBase::Owner(*source),
+                5 => *source = OwnerPlaceId(usize::MAX),
+                6 => f.owners[root.0].kind = OwnerKind::Local { mutable: false },
+                7 => *source = root,
+                8 => f.owners[source.0].kind = OwnerKind::Local { mutable: true },
+                9 => {
+                    statement.kind = OwnedInstruction::CopyFieldWrite {
+                        base: *base,
+                        source: *source,
+                        path: path.clone(),
+                    }
+                }
+                10 => *base = AccessBase::Owner(OwnerPlaceId(usize::MAX)),
+                _ => unreachable!(),
+            }
+            assert!(
+                verified::verify_owned(raw, map).is_err(),
+                "mutation={mutation}"
+            );
+        }
+    });
 }

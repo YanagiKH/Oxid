@@ -832,17 +832,25 @@ later initializer expressions. Constructors require every field exactly once;
 only the completed outer record becomes available. For an empty array field,
 move an explicitly annotated zero-length local; `field: []` does not infer a type.
 
-Paths from a named root may read or write a scalar or Copy record, index a
-contained fixed scalar array, or call its `len()`. Visibility is checked at every intermediate and final
+A named root supports reads of scalars and Copy records, writes to fields,
+indexing a contained fixed scalar array and calling its `len()`.
+Visibility is checked at every intermediate and final
 field. The root must remain available. A helper may borrow a whole record or a
 record field; active field loans permit access to different fields under the
 [field borrowing rules](../rfcs/0067-disjoint-field-borrows.md). Whole-record
 access retains the existing parent-suspension rules.
 
-Individual fields cannot be moved. Only scalars and checked Copy records
-support independent field replacement.
-Use a complete record pattern below to transfer fields into new bindings,
-or replace the complete outer record.
+A field assignment replaces a complete value of the declared field type.
+Evaluate the right-hand side once, then require a live mutable root or an
+exclusive reference and reject any overlapping loan. A non-Copy value moves
+into the field. Validate the incoming value before releasing the previous
+contents, including any resources in the active enum payload or vector
+elements. The root remains initialized. A loan of a disjoint field stays
+valid. A write cannot restore a moved root.
+
+Reading a non-Copy field by value is still disallowed. To move values out
+of a record, consume it with a record pattern.
+
 Call-only field and contained-array slice borrows retain the outer owner's
 lifetime and cleanup authority. Partial initialization, arrays of records,
 nested arrays, stored references and temporary/grouped path roots remain
@@ -1893,9 +1901,9 @@ whereas `a.field = consume(a);` fails when the final target is unavailable.
 Earlier moves and writes are not rolled back if a later operation fails; an
 unpaid store performs no write.
 
-Partial moves, individual aggregate-field extraction/replacement, aggregate
-equality, stored or returned references, scalar/field/temporary borrows, general dereference,
-reference coercions, mutable parameter bindings, heap resources and user
+Partial moves, moving a non-Copy field out through a read, aggregate
+equality, stored or returned references, scalar or temporary borrows, general
+dereference, reference coercions, mutable parameter bindings and user
 destructors remain unavailable.
 
 The [Batch pilot](../fixtures/owned_source/batch.ox) combines nested loops,
@@ -2294,7 +2302,7 @@ as defined above, and r be the call's number of borrowed arguments:
 | Array/slice length | `1` before consumer validation and result |
 | Bounded stdin core, capacity C and A attempted reads | `4 + C + A`; result construction and commit prepaid |
 | Bounded stdout core, capacity C and A attempted writes | `4 + C + A`; validation/staging and infallible result commit prepaid |
-| Whole replacement or checked Copy record read/write | `1 + 2w` |
+| Whole replacement, non-Copy field replacement (field width), or checked Copy record read/write | `1 + 2w` |
 | Complete record pattern with K owned fields | `1 + 2w + K`, after scalar field reads |
 | OpenCall | `1 + owned_argument_count` |
 | Invoke | `1 + argc + X(callee) + sum(owned_argument_widths) + r(r-1)/2` |
