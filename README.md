@@ -98,7 +98,7 @@ Run scripts with `oxid run file.ox`. A packaged `.oxb` file needs a compatible O
 
 Check the operating system and CPU before distributing a program. See the guides for [Linux and macOS](docs/TYPED_PROJECTS.md) and [Windows x64](docs/windows-native.md).
 
-Use `&T` to read a borrowed value and `&mut T` to change it. After moving a value that cannot be copied, use its new owner. See [ownership and borrowing](spec/typed-preview.md).
+Use `&T` to read a borrowed value and `&mut T` to change it. After moving a value that cannot be copied, use its new owner. Learn about [ownership and borrowing](spec/typed-preview.md) and [using `match` on a function result](docs/TYPED_PROJECTS.md#generic-structs-and-enums).
 
 Set the entry file, dependencies and tests in `oxid.toml`. [Split larger programs into modules](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules) and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
 

@@ -98,7 +98,7 @@ oxid test
 
 散布程式前，先確認使用者的系統與處理器。各平台需要的工具和支援功能請看 [Linux 與 macOS](docs/TYPED_PROJECTS.md) 和 [Windows x64](docs/windows-native.md) 指南。
 
-用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。不可複製的值移動後，請透過新的擁有者存取。詳見[所有權與借用](spec/typed-preview.md)。
+用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。不可複製的值移動後，請透過新的擁有者存取。詳見[所有權與借用](spec/typed-preview.md)和[用 `match` 處理函式回傳值的範例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)。
 
 在 `oxid.toml` 設定程式入口、相依套件與測試名稱。程式變大時可[拆成模組](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)，只公開呼叫端需要的函式。詳見[專案設定](docs/TYPED_PROJECTS.md)。
 

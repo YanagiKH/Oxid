@@ -98,7 +98,7 @@ oxid test
 
 配布する前に対象の OS と CPU を確認してください。必要なツールや対応機能は [Linux と macOS](docs/TYPED_PROJECTS.md)、[Windows x64](docs/windows-native.md) のガイドにまとめています。
 
-値を借用して読むには `&T`、変更するには `&mut T` を使います。コピーできない値を移動した後は、新しい所有者からアクセスします。[所有権と借用](spec/typed-preview.md)もご覧ください。
+値を借用して読むには `&T`、変更するには `&mut T` を使います。コピーできない値を移動した後は、新しい所有者からアクセスします。[所有権と借用](spec/typed-preview.md)と[関数の戻り値を `match` で取り出す例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)をご覧ください。
 
 エントリーファイル、依存関係、テストは `oxid.toml` に設定します。規模が大きくなったら[モジュールに分け](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)、必要な関数だけを公開します。[プロジェクト設定](docs/TYPED_PROJECTS.md)を参照してください。
 
