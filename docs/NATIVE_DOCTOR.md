@@ -45,9 +45,10 @@ the user's program or replace `oxid check` and `oxid test`.
 
 Probe files exist only in a private directory under the system temporary
 directory and are removed on success and failure. No project build output,
-cache entry or lockfile is published. Tool and SDK probes have a 5 second
-deadline each, the compiler probe has a 20 second deadline, and execution has a
-2 second deadline. Each child stream is limited to 65,536 bytes. The command
+cache entry or lockfile is published. Tool version checks have a 5 second
+deadline each. Compiling the C runtime against the SDK and building the Oxid
+probe each have a 20 second deadline. Running the probe has a 2 second deadline.
+Each child stream is limited to 65,536 bytes. The command
 kills its probe process groups before reaping their leaders and bounds leader
 cleanup. Inherited non-default `SIGCHLD` handling or automatic child reaping is
 rejected before spawning probes. Core dumps are disabled for probe processes and their descendants. Linux

@@ -100,7 +100,7 @@ impl<'a> QuerySources<'a> {
             #[cfg(not(windows))]
             let project = ProjectSources::load_with_syntax_inputs(
                 entry,
-                ProjectLimits::default(),
+                ProjectLimits::package(),
                 parser::SourceMode::ProjectCandidate,
                 &mut Allocator::default(),
                 parser::ArraySyntaxPolicy::Enabled,
@@ -112,7 +112,7 @@ impl<'a> QuerySources<'a> {
             let project = ProjectSources::load_local_package_entry(
                 &specs[0],
                 Path::new(entry),
-                ProjectLimits::default(),
+                ProjectLimits::package(),
                 Some(overlay),
             );
             project.map(Self::Single)
@@ -120,7 +120,7 @@ impl<'a> QuerySources<'a> {
             packages::PackageSources::load_syntax_with_editor(
                 specs,
                 entry,
-                ProjectLimits::default(),
+                ProjectLimits::package(),
                 Some(overlay),
             )
             .map(Self::Packages)
@@ -208,10 +208,7 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
     ) -> Result<String, Box<Diagnostic>> {
         let remaining = self
             .limits
-            .source_bytes
-            .min(MAX_SOURCE_BYTES)
-            .checked_sub(self.project.usage.source_bytes)
-            .ok_or_else(|| overflow(origin))?;
+            .remaining_bytes(self.project.usage.source_bytes, origin)?;
         if text.len() > remaining {
             return Err(resource("aggregate source byte limit exceeded", origin));
         }

@@ -92,6 +92,8 @@ pub(super) enum SyntaxFlavor {
     ProjectSyntax,
 }
 
+pub(super) const MAX_MODULES: usize = 256;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ProjectLimits {
     pub source_bytes: usize,
@@ -112,7 +114,7 @@ impl Default for ProjectLimits {
             source_bytes: MAX_SOURCE_BYTES,
             tokens: lexer::MAX_TOKENS,
             nodes: parser::MAX_NODES,
-            modules: 256,
+            modules: MAX_MODULES,
             depth: 32,
             component_bytes: 255,
             relative_bytes: 4096,
@@ -121,6 +123,26 @@ impl Default for ProjectLimits {
             directory_entries: 100_000,
             directory_name_units: 16 * 1024 * 1024,
         }
+    }
+}
+
+impl ProjectLimits {
+    /// A manifest admits a graph of independently bounded modules. Explicit
+    /// file operations (including lexer comparisons) keep the default budget.
+    pub(super) fn package() -> Self {
+        Self {
+            source_bytes: 8 * MAX_SOURCE_BYTES,
+            tokens: 16 * lexer::MAX_TOKENS,
+            nodes: 8 * parser::MAX_NODES,
+            ..Self::default()
+        }
+    }
+
+    fn remaining_bytes(&self, used: usize, origin: Option<Span>) -> Result<usize, Box<Diagnostic>> {
+        self.source_bytes
+            .checked_sub(used)
+            .map(|remaining| remaining.min(MAX_SOURCE_BYTES))
+            .ok_or_else(|| overflow(origin))
     }
 }
 
@@ -1101,10 +1123,7 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         let mut scratch = [0u8; 8192];
         let remaining = self
             .limits
-            .source_bytes
-            .min(MAX_SOURCE_BYTES)
-            .checked_sub(self.project.usage.source_bytes)
-            .ok_or_else(|| overflow(origin))?;
+            .remaining_bytes(self.project.usage.source_bytes, origin)?;
         loop {
             let available = remaining
                 .checked_sub(bytes.len())
@@ -1121,12 +1140,12 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
                 break;
             }
             if count > available {
-                return Err(if origin.is_none() {
+                return Err(if origin.is_none() || remaining == MAX_SOURCE_BYTES {
                     Diagnostic::new(
                         "E0400",
                         "source",
                         format!("source exceeds {MAX_SOURCE_BYTES} bytes: {display}"),
-                        None,
+                        origin,
                     )
                 } else {
                     owned_diagnostic::diagnostic(
@@ -1214,14 +1233,14 @@ impl<S: ModuleSyntax> SourceSetBuilder<'_, S> {
         let remaining_tokens = self
             .limits
             .tokens
-            .min(lexer::MAX_TOKENS)
             .checked_sub(self.project.usage.non_eof_tokens)
+            .map(|remaining| remaining.min(lexer::MAX_TOKENS))
             .ok_or_else(|| one(overflow(origin)))?;
         let remaining_nodes = self
             .limits
             .nodes
-            .min(parser::MAX_NODES)
             .checked_sub(self.project.usage.syntax_nodes)
+            .map(|remaining| remaining.min(parser::MAX_NODES))
             .ok_or_else(|| one(overflow(origin)))?;
         if let Some(cache) = cache.as_deref_mut() {
             // The cache is private to ordinary typed builds. Do not substitute
@@ -1623,7 +1642,7 @@ impl ChildDimensions {
         component_bytes: usize,
         origin: Option<Span>,
     ) -> Result<(), Box<Diagnostic>> {
-        if self.modules > limits.modules.min(256) {
+        if self.modules > limits.modules.min(MAX_MODULES) {
             return Err(resource("module count limit exceeded", origin));
         }
         if self.depth > limits.depth.min(32) {

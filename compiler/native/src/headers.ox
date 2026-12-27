@@ -96,6 +96,9 @@ fn scalar_type(k: i32) -> i32 {
     if k == 58 { return 6; }
     if k == 60 { return 7; }
     if k == 71 { return 8; }
+    if k == 73 { return 9; }
+    if k == 75 { return 10; }
+    if k == 77 { return 11; }
     return 0;
 }
 
@@ -663,7 +666,7 @@ fn register_file_types(c: &mut Compiler) -> () {
 
 fn register_vector_types(c: &mut Compiler) -> () {
     let nominal_count = len(&*c.records);
-    for element in 0..9 {
+    for element in 0..12 {
         let mut index = -1;
         if is_value_scalar(element) { index = register_resource(&mut *c, vector_type_binding(), element); }
         if c.error != 0 { return; }

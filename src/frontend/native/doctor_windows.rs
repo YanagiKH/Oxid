@@ -925,7 +925,7 @@ pub(super) fn probe(report: &mut Report) {
             clang.as_ref().unwrap(),
             &runtime_compile_args(&NativeBuildSettings::new(false)),
             Some(&workspace.0),
-            TOOL_TIMEOUT,
+            BUILD_TIMEOUT,
         )?;
         artifact(
             &workspace.0.join(NativeBuildSettings::runtime_object()),

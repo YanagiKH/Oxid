@@ -95,7 +95,7 @@ pub(super) fn lower_and_associate_owned_vector<'s>(
             imports = imports.admit(item);
         }
     }
-    let wrapper = RawOwnedVectorProgram::prepare(
+    let wrapper = RawOwnedVectorProgram::prepare_source(
         raw,
         imports,
         index.owned_vector_functions(),
