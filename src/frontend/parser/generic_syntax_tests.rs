@@ -58,7 +58,7 @@ fn nominal_applications_keep_nested_types_and_enum_members_as_separate_origins()
                 ..
             } = expr.kind
             {
-                Some((application, variant))
+                Some((application, variant?))
             } else {
                 None
             }
@@ -436,5 +436,67 @@ fn complete_record_patterns_preserve_binding_origins_and_fallible_storage() {
             parse_generic(source, &mut allocator).unwrap_err()[0].code,
             "E0400"
         );
+    }
+}
+
+#[test]
+fn propagation_preserves_operator_locations_and_charges_all_continuations() {
+    let mut map = SourceMap::new();
+    let id = map.add("read.ox".into(), "enum Result<T,E>{Ok(T),Err(E)}fn read(x:Result<i32,bool>)->Result<i32,bool>{let mut a=x?;a=Result::<i32,bool>::Ok(a)?;return Result::<i32,bool>::Ok(a);}".into());
+    let file = map.get(id);
+    let parse = |limit, allocator: &mut Allocator| {
+        parse_typed_counted(
+            file,
+            lexer::lex(file).unwrap(),
+            SourceMode::ProjectCandidate,
+            limit,
+            allocator,
+            &mut Default::default(),
+        )
+    };
+    let mut allocator = Allocator::default();
+    let (program, nodes) = parse(MAX_NODES, &mut allocator).unwrap();
+    assert!(program.belongs_to(file));
+    let function = &program.functions[0];
+    assert_eq!(function.blocks.len(), 5);
+    let TypeSyntaxKind::Applied(result) = function.result.kind else {
+        panic!()
+    };
+    for block in [0, 2] {
+        let StmtKind::Match {
+            scrutinee: MatchInput::Value(_),
+            arms,
+        } = &function.blocks[block].body.last().unwrap().kind
+        else {
+            panic!()
+        };
+        let op = arms[0].span;
+        assert_eq!(file.text_at(op), "?");
+        assert_eq!(arms[0].variant, MatchPattern::Residual(result));
+        assert_eq!(arms[1].variant, MatchPattern::Success(result));
+        assert_eq!(arms[0].binding, Some(op));
+        assert_eq!(arms[1].binding, Some(op));
+        assert_eq!(arms[0].body.0, block + 1);
+        assert_eq!(arms[1].body.0, block + 2);
+        let StmtKind::Return(Some(value)) = function.blocks[block + 1].body[0].kind else {
+            panic!()
+        };
+        assert!(matches!(program.expressions[value.0].kind,
+            ExprKind::GenericVariant { application, variant: None, .. } if application == result));
+        assert_eq!(program.expressions[value.0].span, op);
+        assert_eq!(function.blocks[block + 2].end, function.end);
+    }
+    assert_eq!(parse(nodes, &mut Allocator::default()).unwrap().1, nodes);
+    assert_eq!(
+        parse(nodes - 1, &mut Allocator::default()).unwrap_err()[0].code,
+        "E0400"
+    );
+    for failure in 1..=allocator.attempts {
+        let mut failed = Allocator {
+            fail_at: Some(failure),
+            ..Allocator::default()
+        };
+        let diagnostics = parse(nodes, &mut failed).unwrap_err();
+        assert_eq!(diagnostics[0].code, "E0400", "allocation {failure}");
     }
 }

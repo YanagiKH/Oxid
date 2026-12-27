@@ -161,7 +161,7 @@ fn value_sites(syntax: &ast::Program) -> impl Iterator<Item = ReferenceSite> + '
             }
             ast::ExprKind::GenericVariant {
                 application,
-                variant,
+                variant: Some(variant),
                 ..
             } => (
                 ValueUse::GenericVariant(syntax.generic_application(application)?.path, variant),
@@ -186,9 +186,12 @@ fn value_sites(syntax: &ast::Program) -> impl Iterator<Item = ReferenceSite> + '
         })
         .flatten()
         .filter_map(|arm| {
+            let ast::MatchPattern::Named(path) = arm.variant else {
+                return None;
+            };
             Some(ReferenceSite {
-                value: ValueUse::VariantPattern(arm.variant),
-                name: path_name(syntax, ast::ItemPath::Absolute(arm.variant))?,
+                value: ValueUse::VariantPattern(path),
+                name: path_name(syntax, ast::ItemPath::Absolute(path))?,
                 alias: None,
             })
         });
@@ -791,6 +794,9 @@ fn local_bindings(
                 }
                 ast::StmtKind::Match { arms, .. } => {
                     for arm in arms {
+                        if !matches!(arm.variant, ast::MatchPattern::Named(_)) {
+                            continue;
+                        }
                         if let (Some(name), Some(body)) =
                             (arm.binding, function.blocks.get(arm.body.0))
                         {
