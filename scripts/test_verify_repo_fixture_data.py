@@ -619,7 +619,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertFalse(vector_data & (data_sources | byte_data))
         copy_data = verify_repo.copy_record_fixture_data_sources(root)
         self.assertEqual(copy_data, {root / name for name in COPY_DATA_SOURCES})
-        self.assertEqual(len(copy_data), 2)
+        self.assertEqual(len(copy_data), 3)
         self.assertFalse(copy_data & (data_sources | byte_data | vector_data))
         owned_vector_data = verify_repo.owned_record_vector_fixture_data_sources(root)
         self.assertEqual(owned_vector_data, {root / name for name in OWNED_RECORD_VECTOR_DATA_SOURCES})

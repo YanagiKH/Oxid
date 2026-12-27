@@ -125,7 +125,7 @@ class ProjectRegistrationTests(unittest.TestCase):
         self.assertTrue(owned_vector_data <= set(self.data_sources))
         copy_data = verify_repo.copy_record_fixture_data_sources(self.root)
         self.assertEqual(copy_data, {self.root / name for name in copy_names})
-        self.assertEqual(len(copy_data), 2)
+        self.assertEqual(len(copy_data), 3)
         self.assertTrue(copy_data <= set(self.data_sources))
         vector_data = verify_repo.typed_vector_fixture_data_sources(self.root)
         expected_vectors = {self.root / 'tests/fixtures/typed_vectors' / group / (name + '.ox')
