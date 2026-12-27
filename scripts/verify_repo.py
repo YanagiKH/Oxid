@@ -253,6 +253,10 @@ TYPED_MANIFEST_PROJECTS = {
         "apps/file-worker/src/report.ox",
         "apps/file-worker/src/records_test.ox",
     ),
+    "apps/parcel-rates": (
+        "apps/parcel-rates/src/lib.ox",
+        "apps/parcel-rates/src/tariff_test.ox",
+    ),
     "packages/owned_vec": ("packages/owned_vec/src/lib.ox",),
     "packages/file_io": ("packages/file_io/src/lib.ox",),
     "examples/owned-vector-results": ("examples/owned-vector-results/src/main.ox",),
@@ -320,6 +324,8 @@ TYPED_MANIFEST_PROJECTS = {
 # Library roots have no executable entry point; their dependent applications
 # exercise the public interface and their own manifest check covers unused code.
 TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
+    # The native library clients run the declared tests and exercise each rate.
+    "apps/parcel-rates",
     # Requires a source-path argument; its acceptance driver exercises execution.
     "compiler/native",
     "examples/projects/owned_enum_payload_acceptance/library",

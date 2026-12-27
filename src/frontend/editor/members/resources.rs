@@ -12,7 +12,7 @@ use crate::frontend::{
     lexer::{Kind, Token},
     parser::{
         editor_query::{
-            members::{Fields, PathNames, Reader, RecordType, TypePath, TypeSite},
+            members::{Binding, Call, Fields, PathNames, Reader, RecordType, TypePath, TypeSite},
             EditorFile,
         },
         MAX_BLOCK_NESTING, MAX_PATH_SEGMENTS,
@@ -326,8 +326,49 @@ struct ProjectionRoles<'a> {
     result: (Members, Identity),
 }
 
+#[repr(C)]
+#[allow(dead_code)]
+struct CallRoles<'a> {
+    binding: Binding,
+    call: Call,
+    selected: Option<Call>,
+    parsed: Answer<Option<Call>>,
+    mode: Option<bool>,
+    reference: Option<bool>,
+    checked_mode: Answer<Option<bool>>,
+    mutable: bool,
+    site: [usize; 2],
+    argument_reader: Answer<Reader<'a>>,
+    args: Reader<'a>,
+    header: Reader<'a>,
+    initializer: Reader<'a>,
+    single: Reader<'a>,
+    declared: Reader<'a>,
+    returned: Reader<'a>,
+    start: usize,
+    end: usize,
+    terminal: Kind,
+    arguments_end: bool,
+    header_end: bool,
+    whole: bool,
+    arity: usize,
+    origin: ModuleId,
+    callee: Span,
+    declaration: &'a EditorFile,
+    source: &'a SourceFile,
+    result_type: Answer<Option<RecordType>>,
+    selected_type: RecordType,
+    result: Answer<Option<(Receiver, usize)>>,
+    resolved: Answer<Option<(ModuleId, Receiver, usize)>>,
+    target: Option<(ModuleId, Receiver, usize)>,
+    visible: Answer<bool>,
+    resolved_record: Answer<Option<Record<'a, 'a>>>,
+    selected_record: Option<Record<'a, 'a>>,
+}
+
 pub(super) fn fixed_bytes() -> usize {
-    size_of::<CursorRoles<'_>>()
+    size_of::<CallRoles<'_>>()
+        + size_of::<CursorRoles<'_>>()
         + size_of::<DelimiterRoles<'_>>()
         + size_of::<LookupRoles<'_>>()
         + size_of::<SortRoles<'_>>()
@@ -375,6 +416,18 @@ pub(super) mod tests {
             assert_eq!(size_of::<Record<'_, '_>>(), 2 * 8);
             assert_eq!(size_of::<Identity>(), 32);
         }
+        let calls = layout!(CallRoles<'_>;
+            binding: Binding, call: Call, selected: Option<Call>, parsed: Answer<Option<Call>>,
+            mode: Option<bool>, reference: Option<bool>, checked_mode: Answer<Option<bool>>,
+            mutable: bool, site: [usize; 2], argument_reader: Answer<Reader<'_>>,
+            args: Reader<'_>, header: Reader<'_>, initializer: Reader<'_>, single: Reader<'_>,
+            declared: Reader<'_>, returned: Reader<'_>, start: usize, end: usize, terminal: Kind,
+            arguments_end: bool, header_end: bool, whole: bool, arity: usize, origin: ModuleId,
+            callee: Span, declaration: &EditorFile, source: &SourceFile, result_type: Answer<Option<RecordType>>,
+            selected_type: RecordType, result: Answer<Option<(Receiver, usize)>>,
+            resolved: Answer<Option<(ModuleId, Receiver, usize)>>, target: Option<(ModuleId, Receiver, usize)>,
+            visible: Answer<bool>, resolved_record: Answer<Option<Record<'_, '_>>>,
+            selected_record: Option<Record<'_, '_>>);
         let cursor = layout!(CursorRoles<'_>;
             file: &EditorFile, source: &SourceFile, work: &WorkMeter,
             reader_return: Answer<Reader<'_>>, all: Reader<'_>, header: Reader<'_>, body: Reader<'_>,
@@ -447,6 +500,7 @@ pub(super) mod tests {
             resolved: Answer<Option<Record<'_, '_>>>, target: Option<Record<'_, '_>>, child: Record<'_, '_>,
             permission: Answer<bool>, parent: Option<Identity>, current: Identity, result: (Members, Identity));
         cursor
+            + calls
             + projections
             + delimiters
             + lookup

@@ -198,6 +198,7 @@ pub(super) enum StmtKind {
     DestructureRecord {
         record: RecordId,
         fields: Vec<RecordPatternField>,
+        rest: Option<Span>,
         init: ExprId,
     },
     /// Dispatch on a named owner or on the result of evaluating one expression.
@@ -210,6 +211,8 @@ pub(super) enum StmtKind {
         init: ExprId,
     },
     BorrowLet {
+        // A selector returns one borrowed path of its sole parameter.
+        selector: Option<DefId>,
         binding: BindingId,
         kind: BorrowKind,
         place: BorrowPlace,

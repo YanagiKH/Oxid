@@ -714,6 +714,11 @@ fn horizontal_space(source: &SourceFile, left: &Token, right: &Token, roles: &[u
     if left.kind == Trivia || right.kind == Trivia {
         return true;
     }
+    if (matches!(left.kind, LBrace | Comma) && right.kind == Dot)
+        || (left.kind == Dot && right.kind == RBrace)
+    {
+        return true;
+    }
     if matches!(right.kind, Comma | Semi | RParen)
         || (right.kind == Invalid && source.text_at(right.span) == "?")
         || left.kind == LParen

@@ -170,7 +170,8 @@ COUNTER_SERVICE_MEMBERS = tuple(f"{COUNTER_SERVICE}/src/{name}.ox"
 RETRY = "apps/retry"
 RETRY_MEMBERS = tuple(f"{RETRY}/src/{name}.ox" for name in ("main", "options", "output", "options_test"))
 SERVICE_PROJECTS = {FILE_WORKER: FILE_WORKER_MEMBERS, COUNTER_SERVICE: COUNTER_SERVICE_MEMBERS,
-                    RETRY: RETRY_MEMBERS}
+                    RETRY: RETRY_MEMBERS,
+                    "apps/parcel-rates": ("apps/parcel-rates/src/lib.ox", "apps/parcel-rates/src/tariff_test.ox")}
 SERVICE_MEMBER_COUNT = sum(map(len, SERVICE_PROJECTS.values()))
 
 

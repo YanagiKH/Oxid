@@ -51,6 +51,7 @@ pub(in crate::frontend) struct CheckedScalarLibrary<'s> {
 #[allow(dead_code)]
 struct LibrarySourceBank {
     owners: [CheckedScalarLibrary<'static>; 3],
+    sources: [SourceOwner<'static>; 2],
     inputs: [(
         &'static ProjectSources,
         &'static str,
@@ -80,7 +81,7 @@ struct LibrarySourceBank {
 const LIBRARY_SOURCE_ERROR: &str = "scalar libraries support only bool, i32 and unit helper bodies without owned values, references, arrays, resources, generics or I/O";
 
 pub(in crate::frontend) fn check_scalar_library<'s>(
-    project: &'s ProjectSources,
+    sources: SourceOwner<'s>,
     export: &str,
     limits: IndexLimits,
     work: &WorkMeter,
@@ -115,7 +116,9 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
             .ok_or_else(|| vec![*failure("library export carrier budget exceeded")])?,
         work: limits.work.min(IndexLimits::default().work),
     };
-    let sources = SourceOwner::project(project);
+    let project = sources
+        .as_project()
+        .ok_or_else(|| vec![*association::bad()])?;
     // Feature facts are denial only. Every loaded module participates, including
     // unused declarations; only the complete scalar pipeline can mint authority.
     if sources.owned(work).map_err(|e| vec![*e])? {

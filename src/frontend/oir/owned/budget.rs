@@ -102,6 +102,7 @@ pub(super) struct FunctionCounts {
     pub diagnostic_origins: usize,
     pub max_constructor_fields: usize,
     pub ownership_active: bool,
+    pub moves_fields: bool,
     pub destructured_fields: u32,
     // Only the bounded ancestry multiplier is retained, not a second exact
     // declaration count. Every descriptor is still independently inventoried.
@@ -392,6 +393,12 @@ pub(super) fn account_module_function(
         }
         let multiplier = add(add(add(mul(4, c.owners)?, c.loans)?, c.calls)?, 32)?;
         work = add(work, mul(multiplier, n)?)?;
+        if c.moves_fields {
+            // Every move has a unique destination. Its missing-field walk
+            // visits the suffix of one block and every reachable block at
+            // most once. Charge statements, successors and complete paths.
+            work = add(work, mul(mul(4, c.owners)?, n)?)?;
+        }
         if c.local_loan_depth_bound != 0 {
             // Each local authority chain is bounded before flow. Pay for both
             // root comparisons and parent-use checks in every loan walk.
@@ -619,6 +626,7 @@ fn preflight_counts(
                     usize::from(i.diagnostic_origins.is_some()),
                 )?;
                 c.ownership_active |= !matches!(i.kind, OwnedInstruction::Scalar(_));
+                c.moves_fields |= matches!(i.kind, OwnedInstruction::MoveFieldInitialize { .. });
                 match &i.kind {
                     OwnedInstruction::Construct { fields, .. } => {
                         c.constructed_fields = add(c.constructed_fields, fields.len())?;
@@ -637,6 +645,8 @@ fn preflight_counts(
                     }
                     OwnedInstruction::CopyFieldInitialize { path, .. }
                     | OwnedInstruction::CopyFieldWrite { path, .. }
+                    | OwnedInstruction::ReplaceField { path, .. }
+                    | OwnedInstruction::MoveFieldInitialize { path, .. }
                     | OwnedInstruction::CopyIndexInitialize { path, .. }
                     | OwnedInstruction::CopyIndexWrite { path, .. }
                     | OwnedInstruction::ReadProjection { path, .. }

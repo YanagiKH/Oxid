@@ -868,7 +868,12 @@ fn native_module_policy_accounted_with_selection<W: PlanWitness, R: EmittedFunct
         add(
             add(
                 add(inherited_emitter_transient, R::CONTROL_BYTES)?,
-                if plan.uses_checked_copies() {
+                if plan.replaces_fields() {
+                    // In addition to the initialized-cell walk retain the
+                    // base, field pointer and incoming/old/install prefixes.
+                    COPY_TRANSFER_CONTROL_BYTES
+                        + 5 * (size_of::<String>() + 5 * usize::BITS as usize + 128)
+                } else if plan.uses_checked_copies() {
                     COPY_TRANSFER_CONTROL_BYTES
                 } else {
                     0
@@ -1942,7 +1947,12 @@ fn diagnostic_occurrences<W: PlanWitness>(
                 }
             }
             for statement in &b.statements {
-                if matches!(statement.kind, OwnedInstruction::DestructureRecord { .. }) {
+                if matches!(
+                    statement.kind,
+                    OwnedInstruction::DestructureRecord { .. }
+                        | OwnedInstruction::ReplaceField { .. }
+                        | OwnedInstruction::MoveFieldInitialize { .. }
+                ) {
                     let span = plan::instruction_span(statement);
                     visit(FailureKind::ResourceDescriptor, span)?;
                     visit(FailureKind::EnumTag, span)?;
@@ -2952,11 +2962,10 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
                         cells = add(cells, mul(2, plan.owner_width(f.id, destination))?)?;
                         None
                     }
-                    OwnedInstruction::Replace {
-                        destination,
-                        source,
-                    } if plan.uses_owned_vectors()
-                        && resources::contains(plan, f.owners[destination.0].aggregate()) =>
+                    OwnedInstruction::Replace { source, .. }
+                    | OwnedInstruction::ReplaceField { source, .. }
+                        if plan.uses_owned_vectors()
+                            && resources::contains(plan, f.owners[source.0].aggregate()) =>
                     {
                         // Incoming validation and old-value release are counted
                         // below. MoveAdmitted commits one initialized-leaf pass.
@@ -2971,8 +2980,10 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
                         )?;
                         None
                     }
+                    OwnedInstruction::MoveFieldInitialize { destination, .. } => Some(destination),
                     OwnedInstruction::MoveInitialize { source, .. }
                     | OwnedInstruction::Replace { source, .. }
+                    | OwnedInstruction::ReplaceField { source, .. }
                     | OwnedInstruction::PrepareOwned { source, .. } => Some(source),
                     _ => None,
                 };
@@ -3012,7 +3023,8 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
         for block in &function.blocks {
             for statement in &block.statements {
                 match &statement.kind {
-                    OwnedInstruction::Replace { source, .. } => {
+                    OwnedInstruction::Replace { source, .. }
+                    | OwnedInstruction::ReplaceField { source, .. } => {
                         let aggregate = function.owners[source.0].aggregate();
                         if resources::contains(plan, aggregate) {
                             cells = add(
@@ -3061,6 +3073,7 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
                 let owner = match statement.kind {
                     OwnedInstruction::StorageEnd(owner) => Some(owner),
                     OwnedInstruction::Replace { destination, .. } => Some(destination),
+                    OwnedInstruction::ReplaceField { source, .. } => Some(source),
                     OwnedInstruction::Discard(owner)
                         if !matches!(
                             function.owners[owner.0].aggregate(),
@@ -4437,9 +4450,16 @@ fn continuation<W: PlanWitness>(
         OwnedInstruction::CopyInitialize { .. }
         | OwnedInstruction::CopyFieldInitialize { .. }
         | OwnedInstruction::CopyFieldWrite { .. }
+        | OwnedInstruction::ReplaceField { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. } => Continuation::Aggregate,
-        OwnedInstruction::MoveInitialize { source, .. }
+        // A field move uses the same checked transfer as a whole owner.
+        // Its destination describes the transferred field, not the root.
+        OwnedInstruction::MoveFieldInitialize {
+            destination: source,
+            ..
+        }
+        | OwnedInstruction::MoveInitialize { source, .. }
         | OwnedInstruction::Replace { source, .. }
         | OwnedInstruction::PrepareOwned { source, .. }
         | OwnedInstruction::Discard(source) => {
@@ -5818,6 +5838,71 @@ fn emit_statement<W: PlanWitness>(
                 TransferIntent::Move(&output),
                 (diagnostics, plan::instruction_span(statement)),
             );
+            writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();
+        }
+        OwnedInstruction::MoveFieldInitialize {
+            destination,
+            base,
+            path,
+        } => {
+            let aggregate = f.owners[destination.0].aggregate();
+            let (selected, offset) = projection(plan, f, *base, path);
+            assert_eq!(selected, ValueTy::Owned(aggregate));
+            let root = base_pointer(out, f, name, *base);
+            let field = field_pointer(out, &format!("{name}_source"), &root, offset);
+            // The normal owning transfer empties moved resource descriptors
+            // in place, so later cleanup of the enclosing owner is safe.
+            transfer_checked(
+                out,
+                plan,
+                name,
+                aggregate,
+                (&field, &format!("%o{}", destination.0)),
+                (diagnostics, plan::instruction_span(statement)),
+            );
+        }
+        OwnedInstruction::ReplaceField { base, path, source } => {
+            let aggregate = f.owners[source.0].aggregate();
+            let (selected, offset) = projection(plan, f, *base, path);
+            assert_eq!(selected, ValueTy::Owned(aggregate));
+            let root = base_pointer(out, f, name, *base);
+            let field = field_pointer(out, &format!("{name}_field"), &root, offset);
+            let input = format!("%o{}", source.0);
+            let failure = (diagnostics, plan::instruction_span(statement));
+            let has_resources = resources::contains(plan, aggregate);
+            if has_resources {
+                active_transfer_with_intent(
+                    out,
+                    plan,
+                    &format!("{name}_incoming"),
+                    aggregate,
+                    &input,
+                    TransferIntent::Validate,
+                    failure,
+                );
+                resources::drop_owner(
+                    out,
+                    plan,
+                    &format!("{name}_old"),
+                    aggregate,
+                    &field,
+                    failure,
+                );
+            }
+            let install = format!("{name}_install");
+            if plan.uses_owned_vectors() && has_resources {
+                active_transfer_with_intent(
+                    out,
+                    plan,
+                    &install,
+                    aggregate,
+                    &input,
+                    TransferIntent::MoveAdmitted(&field),
+                    failure,
+                );
+            } else {
+                transfer_checked(out, plan, &install, aggregate, (&input, &field), failure);
+            }
             writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();
         }
         OwnedInstruction::MoveInitialize {

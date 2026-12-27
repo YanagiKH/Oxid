@@ -621,6 +621,7 @@ impl<'a> Fingerprint<'a> {
             StmtKind::DestructureRecord {
                 record,
                 fields,
+                rest,
                 init,
             } => {
                 self.tag("record-pattern");
@@ -630,6 +631,10 @@ impl<'a> Fingerprint<'a> {
                     self.spelling(field.field);
                     self.spelling(field.binding);
                     self.span(field.span);
+                }
+                if let Some(rest) = rest {
+                    self.tag("rest");
+                    self.span(*rest);
                 }
                 self.expression(*init);
             }

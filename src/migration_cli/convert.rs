@@ -1,4 +1,5 @@
 //! Translate closed scalar functions. Validate the entire result before emitting it.
+mod libraries;
 mod modules;
 use proc_macro2::{TokenStream, TokenTree};
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
@@ -40,6 +41,19 @@ pub(super) fn module(path: &Path, checked: bool, include_modules: bool) -> Resul
     } else {
         standalone(read_file(path)?, checked)?
     };
+    validate(output)
+}
+
+pub(super) fn library(
+    manifest: &Path,
+    metadata: &serde_json::Value,
+    checked: bool,
+) -> Result<String, String> {
+    let libraries = libraries::resolve(manifest, metadata)?;
+    validate(modules::libraries(libraries, checked)?)
+}
+
+fn validate(output: String) -> Result<String, String> {
     crate::frontend::check_generated_module(&output)
         .map_err(|e| format!("generated Oxid failed type checking\n{e}"))?;
     Ok(output)
@@ -146,6 +160,17 @@ struct Scope<'a> {
     locals: BTreeMap<String, bool>,
 }
 
+impl Scope<'_> {
+    fn local_name<'b>(&'b self, original: &'b str) -> &'b str {
+        if self.locals.contains_key(original) {
+            if let Some(name) = self.context.and_then(|ctx| ctx.local_name(original)) {
+                return name;
+            }
+        }
+        original
+    }
+}
+
 fn emit_function(
     f: &syn::ItemFn,
     checked: bool,
@@ -184,6 +209,7 @@ fn emit_function(
         if scope.locals.insert(param.clone(), false).is_some() {
             return Err("duplicate parameter name");
         }
+        let param = scope.local_name(&param);
         params.push(format!("{param}: {}", scalar(&arg.ty)?));
     }
     let ReturnType::Type(_, ty) = &sig.output else {
@@ -252,6 +278,7 @@ fn statements_into(
                 if scope.locals.insert(local.clone(), mutable).is_some() {
                     return Err("rename the shadowed local before conversion");
                 }
+                let local = scope.local_name(&local);
                 let mode = if mutable { "mut " } else { "" };
                 out.push_str(&format!(
                     "{indent}let {mode}{local}{annotation} = {value};\n"
@@ -295,6 +322,7 @@ fn statement_into(
             if body.locals.insert(index.clone(), false).is_some() {
                 return Err("rename the shadowed loop variable before conversion");
             }
+            let index = body.local_name(&index);
             out.push_str(&format!("{indent}for {index} in {start}..{end} {{\n"));
             statements_into(&repeat.body.stmts, &mut body, &nested, out, true)?;
             out.push_str(&format!("{indent}}}\n"));
@@ -397,6 +425,7 @@ fn assignment_into(
     if scope.locals.get(&id) != Some(&true) {
         return Err("assignment requires a mutable scalar local");
     }
+    let id = scope.local_name(&id);
     let value = expression(right, scope)?;
     if let Some(op) = operator {
         out.push_str(&format!("{indent}{id} = ({id} {op} {value});\n"));
@@ -436,11 +465,14 @@ const ARITHMETIC: &str = "Oxid checks i32 overflow. Use --checked-arithmetic to 
 fn expression(expr: &Expr, scope: &Scope<'_>) -> Unsupported<String> {
     match expr {
         Expr::Paren(inner) => expression(&inner.expr, scope),
-        Expr::Path(path) if path.qself.is_none() => name(
-            path.path
-                .get_ident()
-                .ok_or("qualified names require manual review")?,
-        ),
+        Expr::Path(path) if path.qself.is_none() => {
+            let id = name(
+                path.path
+                    .get_ident()
+                    .ok_or("qualified names require manual review")?,
+            )?;
+            Ok(scope.local_name(&id).to_owned())
+        }
         Expr::Lit(lit) => match &lit.lit {
             Lit::Bool(b) => Ok(b.value.to_string()),
             Lit::Int(n) if matches!(n.suffix(), "" | "i32") => Ok(n.base10_digits().to_owned()),
@@ -508,7 +540,7 @@ fn expression(expr: &Expr, scope: &Scope<'_>) -> Unsupported<String> {
                     )?;
                 name(ident)?
             };
-            if scope.locals.contains_key(&callee) {
+            if scope.locals.contains_key(&callee) && scope.local_name(&callee) == callee {
                 return Err("rename the local that shadows a qualified function");
             }
             let count = scope

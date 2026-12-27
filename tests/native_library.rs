@@ -902,6 +902,7 @@ fn actual_macos_library_is_called_by_c_rust_and_python() {
     verify_static_clients(&llvm, &rustc);
     verify_bool_clients(&llvm, &rustc, &python);
     verify_callback_clients(&llvm, &rustc, &python);
+    projects::verify(&llvm, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -1047,6 +1048,7 @@ fn actual_windows_library_is_called_by_c_rust_and_python() {
     verify_static_clients(&llvm, &rustc);
     verify_bool_clients(&llvm, &rustc, &python);
     verify_callback_clients(&llvm, &rustc, &python);
+    projects::verify(&llvm, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -1739,6 +1741,7 @@ mod linux {
         verify_static_clients(&llvm, &rustc);
         verify_bool_clients(&llvm, &rustc, &python);
         verify_callback_clients(&llvm, &rustc, &python);
+        projects::verify(&llvm, &python);
         for profile in ["dev", "release"] {
             for fuel_only in [false, true] {
                 let fixture = Fixture::new(PRICING);
@@ -2198,6 +2201,245 @@ print("native Python 64-argument calls passed")
                 .unwrap(),
             )
             .unwrap();
+        }
+    }
+}
+
+mod projects {
+    use super::*;
+    use std::path::Path;
+
+    fn graph(workspace: bool) -> Fixture {
+        let fixture = Fixture::new("");
+        if workspace {
+            fs::write(
+                fixture.0.join("oxid.toml"),
+                "[workspace]\nedition = \"typed-preview\"\nmembers = [\"pricing\", \"rates\"]\n",
+            )
+            .unwrap();
+        }
+        for (name, settings, source) in [
+            (
+                "pricing",
+                "[build]\nprofile = \"release\"\n[dependencies]\nfees = \"../rates\"\n",
+                "pub mod invoice;\n",
+            ),
+            (
+                "rates",
+                "",
+                "pub fn total(x:i32,n:i32) -> i32 {return x*n;}\n",
+            ),
+        ] {
+            let root = fixture.0.join(name);
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::write(root.join("oxid.toml"), format!(
+                "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"lib\"\nedition = \"typed-preview\"\nentry = \"src/lib.ox\"\n{settings}"
+            )).unwrap();
+            fs::write(root.join("src/lib.ox"), source).unwrap();
+        }
+        fs::write(
+            fixture.0.join("pricing/src/invoice.ox"),
+            "use crate::fees::total; pub fn price(x:i32,n:i32)->i32{return total(x,n)+2;}\n",
+        )
+        .unwrap();
+        fixture
+    }
+
+    fn command(root: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oxid"));
+        command
+            .current_dir(root)
+            .args(args)
+            .stdin(Stdio::null())
+            .env("OXID_LLVM_BIN", root.join("absent-tools"))
+            .env("OXID_CACHE_DIR", root.join("cache"));
+        command
+    }
+
+    fn lock(root: &Path) {
+        let output = command(root, &["lock"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    fn reject(root: &Path, args: &[&str], why: &str) {
+        let result = command(
+            root,
+            &["library", "--output", "result", "--message-format=json"],
+        )
+        .args(args)
+        .output()
+        .unwrap();
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?}: {stdout}");
+        assert!(result.stderr.is_empty(), "{:?}", result.stderr);
+        assert!(
+            stdout.contains(why) && stdout.contains("\"success\":false"),
+            "{args:?}: {stdout}"
+        );
+        assert!(!root.join("result").exists());
+    }
+
+    #[test]
+    fn project_library_cli_and_lock_checks_precede_tool_discovery() {
+        let fixture = graph(false);
+        let root = fixture.0.join("pricing");
+        let export = "--export=crate::invoice::price";
+        reject(&root, &[export, "--frozen"], "lock");
+        reject(&root, &[export, "src/lib.ox"], "no source path");
+        reject(&root, &[export, "--kind", "--locked", "static"], "adjacent");
+        reject(&root, &[export, "--entry-mode=result"], "--entry-mode");
+        reject(&root, &[export, "--profile=debug"], "profile");
+        reject(&root, &[export, "--update"], "--update");
+        reject(&root, &[export, "--rust", "--rust"], "only once");
+        lock(&root);
+        let before = fs::read(root.join("oxid.lock")).unwrap();
+        fs::write(
+            fixture.0.join("rates/src/lib.ox"),
+            "pub fn total(x:i32,n:i32)->i32{return 0;}",
+        )
+        .unwrap();
+        for mode in ["--frozen", "--locked", "--offline"] {
+            reject(&root, &[export, mode], "lock");
+        }
+        assert_eq!(fs::read(root.join("oxid.lock")).unwrap(), before);
+    }
+
+    #[test]
+    fn project_library_requires_one_library_member_and_verifies_the_workspace_lock() {
+        let fixture = graph(true);
+        reject(
+            &fixture.0,
+            &["--workspace", "--export=crate::total"],
+            "one library member",
+        );
+        lock(&fixture.0);
+        fs::write(
+            fixture.0.join("rates/src/lib.ox"),
+            "pub fn total(x:i32,n:i32)->i32{return 0;}",
+        )
+        .unwrap();
+        reject(
+            &fixture.0,
+            &[
+                "--package",
+                "pricing",
+                "--export=crate::invoice::price",
+                "--frozen",
+            ],
+            "lock",
+        );
+    }
+
+    #[test]
+    fn library_projects_cannot_inherit_incompatible_target_settings() {
+        let fixture = graph(false);
+        let root = fixture.0.join("pricing");
+        let path = root.join("oxid.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        for (config, reason) in [
+            (text.replace("\"lib\"", "\"bin\""), "kind"),
+            (
+                format!("{text}\n[execution]\npolicy = \"hosted\"\n"),
+                "bounded",
+            ),
+            (text.replace("release", "custom"), "profile"),
+        ] {
+            fs::write(&path, config).unwrap();
+            reject(&root, &["--export=crate::invoice::price"], reason);
+        }
+    }
+
+    #[cfg(all(
+        target_pointer_width = "64",
+        target_endian = "little",
+        any(
+            all(
+                any(target_os = "linux", target_os = "macos"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+        )
+    ))]
+    pub(super) fn verify(llvm: &Path, python: &std::ffi::OsStr) {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("apps/parcel-rates/verify.py");
+        let result = Command::new(python)
+            .arg("-I")
+            .arg(app)
+            .arg("--oxid")
+            .arg(env!("CARGO_BIN_EXE_oxid"))
+            .arg("--llvm-bin")
+            .arg(llvm)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+
+        for workspace in [false, true] {
+            let fixture = graph(workspace);
+            let root = if workspace {
+                fixture.0.clone()
+            } else {
+                fixture.0.join("pricing")
+            };
+            let select: &[&str] = if workspace {
+                &["--package", "pricing", "--profile=dev"]
+            } else {
+                &[]
+            };
+            lock(&root);
+            let mut invalid = vec!["--export=crate::fees::total", "--frozen"];
+            invalid.extend_from_slice(select);
+            reject(&root, &invalid, "unknown module");
+            let build = || {
+                command(
+                    &root,
+                    &[
+                        "library",
+                        "--frozen",
+                        "--export=crate::invoice::price",
+                        "--output",
+                        "dist",
+                        "--rust",
+                        "--message-format=json",
+                    ],
+                )
+                .args(select)
+                .env("OXID_LLVM_BIN", llvm)
+                .output()
+                .unwrap()
+            };
+            let output = build();
+            assert!(output.status.success(), "{output:?}");
+            let bundle = root.join("dist");
+            let metadata = fs::read(bundle.join("metadata.json")).unwrap();
+            let info: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+            assert_eq!(info["profile"], if workspace { "dev" } else { "release" });
+            let sources = info["sources"].as_array().unwrap();
+            assert_eq!(sources.len(), 3);
+            for (source, (package, path)) in
+                sources
+                    .iter()
+                    .zip([(0, "src/lib.ox"), (0, "src/invoice.ox"), (1, "src/lib.ox")])
+            {
+                assert_eq!(source["package"], package);
+                assert_eq!(source["path"], path);
+            }
+            assert!(!String::from_utf8_lossy(&metadata).contains("oxid-native-library-"));
+            assert!(bundle.join("oxid_library.rs").is_file());
+            assert!(!build().status.success());
+            assert_eq!(fs::read(bundle.join("metadata.json")).unwrap(), metadata);
+            fs::remove_dir_all(fixture.0.join("rates")).unwrap();
+            fs::remove_dir_all(fixture.0.join("pricing/src")).unwrap();
+            let result=Command::new(python).current_dir(&bundle).args(["-I","-c",r#"
+import ctypes as c, os, sys
+name = "oxid_library.dll" if os.name == "nt" else ("liboxid_library.dylib" if sys.platform == "darwin" else "liboxid_library.so")
+price = c.CDLL(os.path.abspath(name)).oxid_library_call_v1
+price.argtypes = [c.c_int32, c.c_int32, c.POINTER(c.c_int32)]
+price.restype = c.c_int32
+value = c.c_int32()
+assert price(20, 2, c.byref(value)) == 0 and value.value == 42
+assert price(2147483647, 2, c.byref(value)) == 1 and value.value == 42
+"#]).output().unwrap();
+            assert!(result.status.success(), "{result:?}");
         }
     }
 }

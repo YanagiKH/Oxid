@@ -482,8 +482,12 @@ impl fmt::Display for HirStatement<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use source_hir::StmtKind as S;
         match self.0 {
-            S::BorrowElementLet { .. } => Err(fmt::Error),
+            S::BorrowElementLet { .. }
+            | S::BorrowLet {
+                selector: Some(_), ..
+            } => Err(fmt::Error),
             S::BorrowLet {
+                selector: None,
                 binding,
                 kind,
                 place,
@@ -1057,6 +1061,8 @@ impl fmt::Display for Instruction<'_> {
             I::ReleaseLocalBorrow(id) => write!(f, "[\"release-local-borrow\",{}]", id.0),
             I::CopyFieldInitialize { .. }
             | I::CopyFieldWrite { .. }
+            | I::ReplaceField { .. }
+            | I::MoveFieldInitialize { .. }
             | I::CopyInitialize { .. }
             | I::CopyIndexInitialize { .. }
             | I::CopyIndexWrite { .. } => {

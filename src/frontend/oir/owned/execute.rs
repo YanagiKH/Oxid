@@ -625,7 +625,7 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 Access::Read => ProjectionAccess::Read,
                 Access::Write => ProjectionAccess::Write,
                 Access::Borrow(kind) => ProjectionAccess::Borrow(kind),
-                Access::Consume => return false,
+                Access::Consume => ProjectionAccess::Move,
             };
             permission.permits(
                 self.plan.witness(),
@@ -1297,10 +1297,14 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
             base,
             access,
             span,
-            ProjectionRequest::Path {
-                base,
-                path,
-                write: matches!(access, Access::Write),
+            if matches!(access, Access::Consume) {
+                ProjectionRequest::Move { base, path }
+            } else {
+                ProjectionRequest::Path {
+                    base,
+                    path,
+                    write: matches!(access, Access::Write),
+                }
             },
         )?;
         let function = self.function(self.frames[frame].function);
@@ -3254,6 +3258,16 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 #[cfg(test)]
                 self.observe_end(observation);
             }
+            OwnedInstruction::ReplaceField { base, path, source } => {
+                self.replace_field(frame, *base, path, *source, span)?;
+            }
+            OwnedInstruction::MoveFieldInitialize {
+                destination,
+                base,
+                path,
+            } => {
+                self.move_field(frame, *base, path, *destination, span)?;
+            }
             OwnedInstruction::CopyFieldInitialize {
                 destination: value,
                 base,
@@ -4913,6 +4927,16 @@ fn execute_plan_policy<V: StoredValue, W: PlanWitness>(
         .and_then(|bytes| {
             plan::add(
                 bytes,
+                if plan.replaces_fields() {
+                    element_loans::replacement_control_bytes()
+                } else {
+                    0
+                },
+            )
+        })
+        .and_then(|bytes| {
+            plan::add(
+                bytes,
                 plan::element_loan_accounting::query_control_bytes::<W>(),
             )
         })
@@ -5157,6 +5181,16 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
         )
         .and_then(|bytes| plan::add(bytes, values::control_bytes::<V>()))
         .and_then(|bytes| plan::add(bytes, element_loans::shared_adapter_control_bytes::<V, W>()))
+        .and_then(|bytes| {
+            plan::add(
+                bytes,
+                if plan.replaces_fields() {
+                    element_loans::replacement_control_bytes()
+                } else {
+                    0
+                },
+            )
+        })
         .and_then(|bytes| {
             plan::add(
                 bytes,

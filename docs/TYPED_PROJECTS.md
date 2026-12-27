@@ -229,6 +229,12 @@ Type `point.` to complete fields of a record parameter (`Point`, `&Point`, or
 follow unsaved declarations and module visibility. Partial names replace the
 whole identifier, including when the cursor is in its middle.
 
+A local can also take its type from a function. If `first` returns `&Point`,
+type `point.` after `let point = first(&pair);` to see the visible fields.
+Inside `first`, type `return &pair.` to choose the field to borrow. This
+also works with mutable borrows. A call returning `f32` or `f64` gives
+the local the corresponding floating-point methods.
+
 For a record inside another record, type `row.place.point.` to list the
 fields of `point`. Each field must be visible where you type. Type aliases
 introduced by `use ... as ...` are resolved in the module that declares the
@@ -377,6 +383,34 @@ mutable parameters, borrowed values, inclusive ranges, labeled loops, lifetimes,
 trait bounds, unsafe blocks, attributes, documentation comments and macros. Ordinary
 comments are omitted. Each file can contain up to 64 KiB of source, 256 Rust
 tokens and 24 nested groups.
+
+### Convert a Cargo library and its local dependencies
+
+For a library that calls other crates in the same workspace, select the package
+that exposes the functions you want to use. For example, if `pricing` calls a
+local `rates` library, run this from the workspace root.
+
+```sh
+oxid migrate rust --emit-oxid --cargo-lib pricing/Cargo.toml --checked-arithmetic
+```
+
+Save the output as `pricing.ox`. If the library exported `pub fn total`, add
+`mod pricing;` to the Oxid entry file and call `crate::pricing::total` with the
+same arguments. Public functions in the selected library root keep their names.
+Other functions become private helpers. Cargo dependency aliases and custom
+library names work, and a shared dependency is included once.
+
+Use a trusted workspace with a current `Cargo.lock` and dependencies available
+offline. The command reads Cargo's locked dependency graph. It does not run
+build scripts or tests. It converts the library target, leaving binaries,
+tests and development dependencies out of the output.
+
+The same function and module rules apply. Up to 16 Rust 2018, 2021 or 2024
+libraries can participate. Use unconditional path dependencies between workspace
+members and keep each library source inside its package. Public modules in a
+dependency can supply functions. Build scripts, procedural macros, native links,
+optional dependencies and target-specific dependencies need manual review.
+If any library fails conversion, the command reports the error and emits no code.
 
 ## Generate API documentation
 
@@ -878,6 +912,19 @@ Profiles also work with `--incremental` and `--reproducible`. Switching between
 `dev` and `release` selects a different cached program object. Switching between
 `dev` and `bounded` can reuse the same object.
 [Build profile details](../rfcs/0040-native-build-profiles.md).
+
+### Export a native library
+
+In a package with `kind = "lib"`, build a shared library from a public function
+that takes `i32` arguments and returns `i32` or `bool`.
+
+```sh
+oxid lock
+oxid library --export crate::line_total --output pricing-v1 --frozen
+```
+
+For workspace selection, static libraries, Rust bindings and Python calls,
+see [Call Oxid from C, Rust and Python](NATIVE_LIBRARIES.md).
 
 ## Debug a program
 
@@ -1483,15 +1530,114 @@ repeated occurrences of a type parameter must agree.
 
 Each declaration and ordered argument list defines a distinct type, even when
 its fields have the same layout. An owned enum payload transfers ownership to
-its match binding. Reading a generic scalar field requires `T: Copy`; record
-fields otherwise keep the existing move rules. Different record fields may be
+its match binding. Reading the same generic field twice by value requires
+`T: Copy`. Different record fields may be
 [borrowed together](../rfcs/0067-disjoint-field-borrows.md), including nested
 fields and fields that own buffers or vectors. A record can move once its field
 references have ended. Whole values can also have [local reference bindings](../rfcs/0068-local-reference-bindings.md)
 such as `let current = &mut value;`. A local reference lasts until its declaring
 block ends; `return`, `break` and `continue` also end the scopes they leave.
-Forward it to a helper with `&*current` or `&mut *current`. References cannot
-yet be returned from functions or stored in records.
+Forward it to a helper with `&*current` or `&mut *current`.
+
+### Returning a field by reference
+
+Use a reference result to read or update a field without copying it.
+Here `first` lends the left point to `add_right`. The right point stays
+readable, and the caller can use the entire pair again when `add_right`
+returns.
+
+```oxid
+struct Point { x: i32 }
+struct Pair { left: Point, right: Point }
+
+fn first(pair: &mut Pair) -> &mut Point {
+    return &mut pair.left;
+}
+
+fn add_right(pair: &mut Pair) -> () {
+    let point = first(&mut *pair);
+    point.x = point.x + pair.right.x;
+    return;
+}
+
+fn main() -> i32 {
+    let mut pair = Pair { left: Point { x: 20 }, right: Point { x: 22 } };
+    add_right(&mut pair);
+    return pair.left.x;
+}
+```
+
+Give the function one reference parameter and return that parameter or a
+path through its fields in a single `return` statement. Use `&` for a shared
+view or `&mut` for exclusive access throughout the signature and return.
+Bind the result with `let`. To select a field of an inner record, first bind
+a reference to that record and pass it with `&*inner` or `&mut *inner`.
+
+See [reference results](../spec/typed-preview.md#reference-results) for
+the supported types and lifetime rules.
+
+### Moving one field
+
+Move one field out of a record and keep using the others. This example swaps
+two points without copying either one.
+
+```oxid
+struct Point { x: i32 }
+struct Pair { left: Point, right: Point }
+
+fn main() -> i32 {
+    let mut pair = Pair { left: Point { x: 20 }, right: Point { x: 22 } };
+    let saved = pair.left;
+    pair.left = pair.right;
+    pair.right = saved;
+    return pair.left.x + pair.right.x;
+}
+```
+
+After `let saved = pair.left;`, you can still read `pair.right`.
+Fill both fields before passing the whole pair to a function. A reference
+lets you inspect a record, but you need to own it to take a non-Copy field.
+
+### Keeping selected fields
+
+Use `..` at the end of a pattern to skip the fields you do not need.
+Here `first: number` names the first field `number`.
+
+```oxid
+struct Pair<A, B> { first: A, second: B }
+
+fn main() -> i32 {
+    let pair = Pair { first: 42, second: [1, 2] };
+    let Pair { first: number, .. } = pair;
+    return number;
+}
+```
+
+This consumes `pair`. Any skipped buffers and files are released before
+the next statement. To keep the original record, read its scalar fields or
+borrow the owned values you need.
+
+### Replacing a field
+
+Assign a new value of the same type to a mutable field. This example
+replaces both coordinates while keeping a reference to the size.
+
+```oxid
+struct Point { x: i32, y: i32 }
+struct Size { width: i32 }
+struct Picture { origin: Point, size: Size }
+
+fn main() -> i32 {
+    let mut picture = Picture { origin: Point { x: 0, y: 0 }, size: Size { width: 2 } };
+    let size = &picture.size;
+    picture.origin = Point { x: 20, y: 20 };
+    return picture.origin.x + picture.origin.y + size.width;
+}
+```
+
+The new value is evaluated first. Replacing a buffer releases the old
+allocation and replacing an open file closes the old handle. A reference to
+the field you replace must go out of scope before the assignment.
 
 ## Long-running programs
 

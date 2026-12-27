@@ -554,8 +554,22 @@ impl Workspace {
             options.test_parallelism()?;
             options.validate_test_filter()?;
         }
+        let library = if options.command() == "library" {
+            let [index] = selected.as_slice() else {
+                return Err(
+                    "oxid library requires one library member; select it with --package".into(),
+                );
+            };
+            Some(library_options(
+                options,
+                &self.members[*index].snapshot.manifest,
+            )?)
+        } else {
+            None
+        };
         let build_options = match options.command() {
             "build" => validate_build_options(options)?,
+            "library" => BuildOptions::default(),
             "check" | "run" | "test" | "lock" | "doc" => {
                 if options.words.len() != 1
                     && !(matches!(options.command(), "check" | "run")
@@ -740,6 +754,13 @@ impl Workspace {
             return Ok(0);
         }
         project_lock::verify(&expected, existing.as_ref())?;
+        if let Some(request) = library {
+            let slot = scope
+                .iter()
+                .position(|&index| index == selected[0])
+                .expect("selected library member has a prepared graph");
+            return Ok(prepared[slot].compile_library(&request[0], &graphs[slot].specs));
+        }
         if options.test_doc {
             return test_runner::documentation(
                 options,

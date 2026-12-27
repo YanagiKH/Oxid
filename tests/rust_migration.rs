@@ -184,7 +184,7 @@ impl Functions {
 
     fn run(&self, output: std::process::Output, main: &str) -> String {
         assert!(output.status.success(), "{output:?}");
-        assert!(output.stderr.is_empty());
+        assert!(output.stderr.is_empty(), "{output:?}");
         let module = String::from_utf8(output.stdout).unwrap();
         fs::write(self.0.join("generated.ox"), format!("{module}\n{main}\n")).unwrap();
         let run = Command::new(env!("CARGO_BIN_EXE_oxid"))
@@ -765,4 +765,389 @@ fn compare_migrated_modules_with_rust_after_source_removal() {
     }
     main.push_str("    return 42;\n}");
     compare_deployed(project, output, &main, "module-deployment");
+}
+
+mod libraries {
+    use super::*;
+    use std::process::Output;
+
+    const ENTRY: &str = "mod select;
+        pub fn answer(n:i32)->i32 { select::apply(n) + base_math::one() }";
+    const MATH: &str = "pub mod sums {
+            pub fn add(n:i32,b:i32)->i32 { super::bump(n) + b }
+        }
+        fn bump(n:i32)->i32 { n + base_math::one() }";
+    const BASE: &str = "fn unit()->i32 { 1 }
+        pub fn one()->i32 { crate::unit() }";
+
+    fn workspace(label: &str) -> Functions {
+        let project = Functions::new(label);
+        let write = |file: &str, text: &str| fs::write(project.0.join(file), text).unwrap();
+        write(
+            "Cargo.toml",
+            "[workspace]\nresolver='2'\nmembers=['driver','math','base']",
+        );
+        for (name,spec,source) in [
+            ("driver", "[dependencies]\nlocal-add={package='rust-math',path='../math'}\nrust-base={path='../base'}", ENTRY),
+            ("math","[dependencies]\nrust-base={path='../base'}", MATH),
+            ("base","[lib]\nname='base_math'", BASE),
+        ] {
+            fs::create_dir_all(project.0.join(name).join("src")).unwrap();
+            write(&format!("{name}/Cargo.toml"),&format!("[package]\nname='rust-{name}'\nversion='0.1.0'\nedition='2021'\n{spec}\n"));
+            write(&format!("{name}/src/lib.rs"),source);
+        }
+        write(
+            "driver/src/select.rs",
+            "use local_add::sums::add as sum;
+            pub fn apply(n:i32)->i32 { sum(n,20) }",
+        );
+        lock(&project);
+        project
+    }
+
+    fn lock(project: &Functions) {
+        let cargo = Command::new("cargo")
+            .current_dir(&project.0)
+            .args(["generate-lockfile", "--offline"])
+            .output()
+            .unwrap();
+        assert!(cargo.status.success(), "{cargo:?}");
+    }
+
+    fn migrate(project: &Functions, path: &str, extra: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_oxid"))
+            .current_dir(&project.0)
+            .args(["migrate", "rust", "--emit-oxid", "--cargo-lib", path])
+            .args(extra)
+            .output()
+            .unwrap()
+    }
+
+    fn convert(project: &Functions) -> Output {
+        migrate(project, "driver/Cargo.toml", &["--checked-arithmetic"])
+    }
+
+    fn reject(result: Output, reason: &str) {
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{result:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(reason),
+            "{reason}: {result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_progress_is_quiet_and_metadata_errors_are_preserved() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = workspace("library metadata output");
+        let tools = project.0.join("tools");
+        fs::create_dir(&tools).unwrap();
+        let shim = tools.join("cargo");
+        fs::write(
+            &shim,
+            r#"#!/bin/sh
+case " $* " in
+  *" --quiet "*) ;;
+  *) echo 'waiting for package cache' >&2 ;;
+esac
+if test -n "$FAIL_METADATA"; then
+  echo 'metadata failure detail' >&2
+  exit 1
+fi
+PATH="$ORIGINAL_PATH"
+export PATH
+exec cargo "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oxid"));
+        command
+            .current_dir(&project.0)
+            .args([
+                "migrate",
+                "rust",
+                "--emit-oxid",
+                "--cargo-lib",
+                "driver",
+                "--checked-arithmetic",
+            ])
+            .env("ORIGINAL_PATH", std::env::var_os("PATH").unwrap())
+            .env("PATH", &tools)
+            .env_remove("FAIL_METADATA");
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success() && !result.stdout.is_empty() && result.stderr.is_empty(),
+            "{result:?}"
+        );
+        let failure = command.env("FAIL_METADATA", "1").output().unwrap();
+        assert!(
+            String::from_utf8_lossy(&failure.stderr).contains("metadata failure detail"),
+            "{failure:?}"
+        );
+        reject(failure, "Cargo could not read");
+    }
+
+    #[test]
+    fn resolved_names_shared_dependencies_and_private_helpers_are_preserved() {
+        let project = workspace("library paths");
+        let lockfile = fs::read(project.0.join("Cargo.lock")).unwrap();
+        let result = convert(&project);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            result.stdout,
+            migrate(&project, "driver", &["--checked-arithmetic"]).stdout
+        );
+        assert!(!project.0.join("target").exists());
+        assert_eq!(fs::read(project.0.join("Cargo.lock")).unwrap(), lockfile);
+        let module = project.run(result, "fn main()->i32 { return answer(20); }");
+        assert_eq!(module.matches("pub fn ").count(), 1);
+        assert!(module.contains("pub fn answer("));
+        assert_eq!(module.matches("fn ").count(), 6);
+        assert!(!module.contains("::"));
+        // The same dependency can be addressed by two names on different
+        // edges. Its private functions must still be emitted only once.
+        let path = project.0.join("math/Cargo.toml");
+        let manifest = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            manifest.replace("rust-base={", "unit_value={package='rust-base',"),
+        )
+        .unwrap();
+        fs::write(
+            project.0.join("math/src/lib.rs"),
+            MATH.replace("base_math::", "unit_value::"),
+        )
+        .unwrap();
+        project.run(convert(&project), "fn main()->i32 { return answer(20); }");
+    }
+
+    #[test]
+    fn only_explicit_locked_library_inputs_are_converted() {
+        let project = workspace("library arguments");
+        reject(migrate(&project, "driver", &[]), "--checked-arithmetic");
+        for extra in ["--modules", "--cargo-lib", "--message-format=json"] {
+            reject(migrate(&project, "driver", &[extra]), "Usage");
+        }
+        reject(migrate(&project, ".", &[]), "select a package");
+        fs::remove_file(project.0.join("Cargo.lock")).unwrap();
+        reject(convert(&project), "Cargo could not read");
+        assert!(!project.0.join("Cargo.lock").exists());
+    }
+
+    #[test]
+    fn a_rejected_library_never_leaves_a_partial_conversion() {
+        let project = workspace("library rejection");
+        for (path, source, reason) in [
+            (
+                "driver",
+                "pub fn x()->i32{base_math::unit()}",
+                "private module",
+            ),
+            (
+                "driver",
+                "pub fn x()->i32{local_add::bump(1)}",
+                "private module",
+            ),
+            (
+                "driver",
+                "pub fn x()->i32{rust_math::sums::add(1,2)}",
+                "unknown module",
+            ),
+            (
+                "driver",
+                "pub fn x()->i32{crate::base_math::one()}",
+                "unknown module",
+            ),
+            (
+                "driver",
+                "pub fn x()->i32{super::base_math::one()}",
+                "crate root",
+            ),
+            (
+                "driver",
+                "mod base_math {pub fn one()->i32{3}} pub fn run()->i32{base_math::one()}",
+                "rename the dependency",
+            ),
+            (
+                "driver",
+                "use local_add::sums::missing;pub fn x()->i32{42}",
+                "unknown module",
+            ),
+            (
+                "driver",
+                "pub fn x()->i32{base_math::one(1)}",
+                "argument count",
+            ),
+            (
+                "driver",
+                "pub fn x()->i32{local_add::sums::add(true,2)}",
+                "type checking",
+            ),
+            (
+                "math",
+                "mod sums { pub fn add(a:i32,b:i32)->i32{a+b} }",
+                "private module",
+            ),
+            (
+                "math",
+                "pub mod sums { pub fn add(a:i32,b:i32)->i32{super::super::one()} }",
+                "crate root",
+            ),
+            (
+                "base",
+                "pub fn one()->i32 { 1 } unsafe fn extra()->i32{0}",
+                "unsafe",
+            ),
+            (
+                "base",
+                "pub fn one()->i32 { 1 } fn unused()->i32{local_add::sums::add(1,2)}",
+                "unknown module",
+            ),
+        ] {
+            let file = project.0.join(path).join("src/lib.rs");
+            let original = fs::read(&file).unwrap();
+            fs::write(&file, source).unwrap();
+            reject(convert(&project), reason);
+            fs::write(&file, original).unwrap();
+        }
+        fs::write(
+            project.0.join("base/build.rs"),
+            "compile_error!(\"do not build\");",
+        )
+        .unwrap();
+        reject(convert(&project), "build scripts");
+        assert!(!project.0.join("target").exists());
+    }
+
+    #[test]
+    fn conditional_or_optional_edges_require_review_even_when_inactive() {
+        let project = workspace("library edges");
+        let path = project.0.join("math/Cargo.toml");
+        let manifest = fs::read_to_string(&path).unwrap();
+        for spec in [
+            manifest.replace("path=", "optional=true,path="),
+            manifest.replace("[dependencies]", "[target.'cfg(windows)'.dependencies]"),
+        ] {
+            fs::write(&path, spec).unwrap();
+            lock(&project);
+            reject(convert(&project), "unconditional");
+        }
+    }
+
+    #[test]
+    fn local_renames_follow_assignments_loop_indices_and_qualified_calls() {
+        let project = workspace("library bindings");
+        fs::write(
+            project.0.join("driver/src/lib.rs"),
+            r#"
+            pub fn step(x:i32)->i32 { x+1 }
+            pub fn offset(x:i32)->i32 { x }
+            pub fn answer(step:i32)->i32 {
+                let local_1 = crate::step(step);
+                let mut answer = local_1;
+                for offset in 0..2 {
+                    answer += crate::offset(offset);
+                }
+                answer
+            }
+        "#,
+        )
+        .unwrap();
+        let module = project.run(convert(&project), "fn main()->i32 { return answer(40); }");
+        assert!(module.contains("pub fn step("));
+        assert!(module.contains("let local_1 = step("));
+        fs::write(
+            project.0.join("driver/src/lib.rs"),
+            "pub fn step(x:i32)->i32{x} pub fn answer(step:i32)->i32 {step(1)}",
+        )
+        .unwrap();
+        reject(convert(&project), "calls through local bindings");
+    }
+
+    #[test]
+    fn library_limit_includes_the_entry_and_generated_names_avoid_collisions() {
+        let project = Functions::new("library count");
+        fs::write(
+            project.0.join("Cargo.toml"),
+            "[workspace]\nresolver='2'\nmembers=['lib*']",
+        )
+        .unwrap();
+        for i in 0..=16 {
+            let dir = project.0.join(format!("lib{i}"));
+            fs::create_dir_all(dir.join("src")).unwrap();
+            let mut manifest =
+                format!("[package]\nname='lib{i}'\nversion='1.0.0'\nedition='2021'\n");
+            let mut body = if i == 0 {
+                "pub fn value(x:i32)->i32{x}".to_string()
+            } else {
+                manifest.push_str(&format!(
+                    "[dependencies]\nprior={{package='lib{0}',path='../lib{0}'}}",
+                    i - 1
+                ));
+                "pub fn value(dep1_value:i32)->i32 {prior::value(dep1_value)}".to_string()
+            };
+            if i == 15 {
+                body.push_str(" pub fn dep1_value(x:i32)->i32 { x }");
+            }
+            fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+            fs::write(dir.join("src/lib.rs"), body).unwrap();
+        }
+        lock(&project);
+        project.run(
+            migrate(&project, "lib15", &[]),
+            "fn main()->i32 { return value(dep1_value(42)); }",
+        );
+        reject(migrate(&project, "lib16", &[]), "at most 16 libraries");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn library_root_sources_cannot_follow_symbolic_links() {
+        let project = workspace("library links");
+        let file = project.0.join("base/src/lib.rs");
+        let elsewhere = project.0.join("copy.rs");
+        fs::rename(&file, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        reject(convert(&project), "symbolic links");
+    }
+
+    #[test]
+    #[ignore = "requires LLVM 19.1.7"]
+    fn compare_migrated_libraries_with_cargo_after_source_removal() {
+        let project = workspace("library native");
+        fs::write(
+            project.0.join("driver/src/main.rs"),
+            "fn main() { println!(\"{}\",rust_driver::answer(20)); }",
+        )
+        .unwrap();
+        let original = Command::new("cargo")
+            .current_dir(&project.0)
+            .args([
+                "run",
+                "--offline",
+                "--quiet",
+                "--locked",
+                "-p",
+                "rust-driver",
+            ])
+            .env("CARGO_TARGET_DIR", project.0.join("target"))
+            .output()
+            .unwrap();
+        assert!(original.status.success(), "{original:?}");
+        assert_eq!(String::from_utf8(original.stdout).unwrap().trim(), "42");
+        let output = convert(&project);
+        for dir in ["driver", "math", "base", "target"] {
+            fs::remove_dir_all(project.0.join(dir)).unwrap();
+        }
+        compare_deployed(
+            project,
+            output,
+            "fn main()->i32 { return answer(20); }",
+            "library installed",
+        );
+    }
 }

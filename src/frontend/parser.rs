@@ -605,6 +605,15 @@ fn parse_counted_with_policies(
         Err(diagnostics)
     }
 }
+// Keep reference return expressions out of the ordinary value grammar,
+// including in the nested blocks of a function with a non-reference result.
+#[derive(Clone, Copy)]
+enum ReturnContext {
+    Value,
+    Application(GenericApplicationId),
+    Reference,
+}
+
 struct Parser<'a> {
     source: &'a SourceFile,
     allocator: &'a mut Allocator,
@@ -1250,7 +1259,26 @@ impl Parser<'_> {
             Kind::Arrow,
             "function requires an explicit return type after `->`",
         )?;
-        let result = self.ty()?;
+        // A borrowed result has a single, explicit source of authority.
+        // Slices, element loans and multi-parameter lifetimes are separate
+        // forms and cannot infer their origin from this signature.
+        let result = if self.mode.owned()
+            && self.peek().kind == Kind::Ampersand
+            && matches!(params.as_slice(), [p] if p.ty.named_reference_mode().is_some())
+        {
+            let result = self.parameter_ty()?;
+            if result.named_reference_mode().is_none() {
+                return Err(self.diagnostic(
+                    "E0101",
+                    "parse",
+                    "a returned reference requires a named aggregate",
+                    Some(result.span),
+                ));
+            }
+            result
+        } else {
+            self.ty()?
+        };
         Ok((name, params, result))
     }
     fn function(
@@ -1259,16 +1287,12 @@ impl Parser<'_> {
     ) -> Result<Function, Box<Diagnostic>> {
         let (name, params, result) = self.function_header()?;
         let mut blocks = Vec::new();
-        let return_application = match result.kind {
-            TypeSyntaxKind::Applied(id) => Some(id),
-            _ => None,
+        let return_context = match result.kind {
+            TypeSyntaxKind::Applied(id) => ReturnContext::Application(id),
+            _ if result.named_reference_mode().is_some() => ReturnContext::Reference,
+            _ => ReturnContext::Value,
         };
-        let body = self.block(
-            &mut blocks,
-            return_application,
-            0,
-            "expected function body `{`",
-        )?;
+        let body = self.block(&mut blocks, return_context, 0, "expected function body `{`")?;
         let end = blocks[body.0].end;
         Ok(Function {
             public,
@@ -1283,7 +1307,7 @@ impl Parser<'_> {
     fn block(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
-        return_application: Option<GenericApplicationId>,
+        return_context: ReturnContext,
         depth: usize,
         opening_message: &str,
     ) -> Result<BodyBlockId, Box<Diagnostic>> {
@@ -1303,7 +1327,7 @@ impl Parser<'_> {
         let mut current = id;
         let mut depth = depth;
         while !matches!(self.peek().kind, Kind::RBrace | Kind::Eof) {
-            let statement = self.statement(blocks, return_application, depth + 1)?;
+            let statement = self.statement(blocks, return_context, depth + 1)?;
             let continuation = match &statement.kind {
                 StmtKind::Match { arms, .. }
                     if matches!(arms[0].variant, MatchPattern::Residual(_)) =>
@@ -1346,7 +1370,7 @@ impl Parser<'_> {
     fn else_if_block(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
-        return_application: Option<GenericApplicationId>,
+        return_context: ReturnContext,
         depth: usize,
     ) -> Result<BodyBlockId, Box<Diagnostic>> {
         let start = self.peek().span;
@@ -1357,7 +1381,7 @@ impl Parser<'_> {
             span: start,
             end: start,
         });
-        let statement = self.statement(blocks, return_application, depth + 1)?;
+        let statement = self.statement(blocks, return_context, depth + 1)?;
         let end = self.source.span(statement.span.end - 1, statement.span.end);
         let mut body = Vec::new();
         self.candidate_reserve(&mut body, MAX_NODES, "syntax statements", statement.span)?;
@@ -1605,13 +1629,13 @@ impl Parser<'_> {
     fn statement(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
-        return_application: Option<GenericApplicationId>,
+        return_context: ReturnContext,
         depth: usize,
     ) -> Result<Stmt, Box<Diagnostic>> {
         self.node()?;
         let start = self.peek().span.start;
         if self.enum_keyword("match") {
-            return self.match_statement(blocks, return_application, depth, start);
+            return self.match_statement(blocks, return_context, depth, start);
         }
         if self.enum_keyword("for")
             && self.tokens[self.cursor + 1..]
@@ -1665,7 +1689,7 @@ impl Parser<'_> {
             }
             let body = self.block(
                 blocks,
-                return_application,
+                return_context,
                 depth,
                 "expected range loop body `{`",
             )?;
@@ -1689,7 +1713,7 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let body = self.block(blocks, return_application, depth, "expected while body `{`")?;
+            let body = self.block(blocks, return_context, depth, "expected while body `{`")?;
             return Ok(Stmt {
                 kind: StmtKind::While { condition, body },
                 span: self.source.span(start, blocks[body.0].end.end),
@@ -1707,15 +1731,14 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let then_block =
-                self.block(blocks, return_application, depth, "expected if body `{`")?;
+            let then_block = self.block(blocks, return_context, depth, "expected if body `{`")?;
             let else_block = if self.take(Kind::Else).is_some() {
                 let block =
                     if self.mode == SourceMode::ProjectCandidate && self.peek().kind == Kind::If {
                         // Keep the existing lexical scope and control-flow semantics.
-                        self.else_if_block(blocks, return_application, depth)?
+                        self.else_if_block(blocks, return_context, depth)?
                     } else {
-                        self.block(blocks, return_application, depth, "expected else body `{`")?
+                        self.block(blocks, return_context, depth, "expected else body `{`")?
                     };
                 Some(block)
             } else {
@@ -1744,8 +1767,32 @@ impl Parser<'_> {
                     return Err(self.error("record patterns declare immutable bindings"));
                 }
                 let mut fields = Vec::new();
+                let mut rest = None;
                 while self.peek().kind != Kind::RBrace {
                     self.node()?;
+                    if self.peek().kind == Kind::Dot {
+                        if !self.double_dot() {
+                            return Err(self.diagnostic(
+                                "E0100",
+                                "parse",
+                                "write `..` to omit the remaining fields",
+                                Some(self.peek().span),
+                            ));
+                        }
+                        let start = self.bump().span.start;
+                        let end = self.bump().span.end;
+                        rest = Some(self.source.span(start, end));
+                        self.take(Kind::Comma);
+                        if self.peek().kind != Kind::RBrace {
+                            return Err(self.diagnostic(
+                                "E0100",
+                                "parse",
+                                "record pattern `..` must appear last",
+                                Some(self.peek().span),
+                            ));
+                        }
+                        break;
+                    }
                     let field = self
                         .expect(Kind::Ident, "expected record pattern field")?
                         .span;
@@ -1770,6 +1817,7 @@ impl Parser<'_> {
                 StmtKind::DestructureRecord {
                     record: path,
                     fields,
+                    rest,
                     init: self.expression(0, LiteralContext::Allowed)?,
                 }
             } else {
@@ -1804,7 +1852,7 @@ impl Parser<'_> {
                     name,
                     annotation,
                     init: if borrowed {
-                        self.local_reference_initializer()?
+                        self.reference_initializer(false)?
                     } else {
                         self.expression(0, LiteralContext::Allowed)?
                     },
@@ -1817,6 +1865,10 @@ impl Parser<'_> {
         } else if self.take(Kind::Return).is_some() {
             StmtKind::Return(if self.peek().kind == Kind::Semi {
                 None
+            } else if matches!(return_context, ReturnContext::Reference)
+                && self.peek().kind == Kind::Ampersand
+            {
+                Some(self.reference_initializer(true)?)
             } else {
                 Some(self.expression(0, LiteralContext::Allowed)?)
             })
@@ -1899,7 +1951,7 @@ impl Parser<'_> {
             let operator = self.bump().span;
             let end = self.expect(Kind::Semi, "expected `;` after `?`")?.span;
             let span = self.source.span(start, end.end);
-            return self.propagation(blocks, return_application, depth, span, operator, kind);
+            return self.propagation(blocks, return_context, depth, span, operator, kind);
         }
         let end = self.expect(Kind::Semi, "statement requires `;`")?.span.end;
         Ok(Stmt {
@@ -1960,7 +2012,7 @@ impl Parser<'_> {
         Ok(name)
     }
 
-    fn local_reference_initializer(&mut self) -> Result<ExprId, Box<Diagnostic>> {
+    fn reference_initializer(&mut self, returned: bool) -> Result<ExprId, Box<Diagnostic>> {
         self.node()?;
         let start = self
             .expect(Kind::Ampersand, "reference requires `&`")?
@@ -1972,6 +2024,10 @@ impl Parser<'_> {
             .expect(Kind::Ident, "reference requires a binding name")?
             .span;
         let name = self.borrow_field_path(root)?;
+        if returned && self.arrays_enabled() && self.array_punctuation("[") {
+            return Err(self.error("a returned reference must select the parameter or its fields"));
+        }
+        let forwarded = forwarded || returned;
         if self.arrays_enabled() && self.array_punctuation("[") {
             if name != root {
                 return Err(self.error("local element references require a whole binding"));
@@ -2001,7 +2057,11 @@ impl Parser<'_> {
             );
         }
         if self.peek().kind != Kind::Semi {
-            return Err(self.error("local reference must be a complete local initializer"));
+            return Err(self.error(if returned {
+                "a returned reference must be a single path"
+            } else {
+                "local reference must be a complete local initializer"
+            }));
         }
         self.push_expr(
             ExprKind::Borrow {

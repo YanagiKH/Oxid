@@ -1,6 +1,7 @@
 //! The owned source association walk; raw ownership/shape verification is unchanged.
 use super::super::*;
 use crate::frontend::{
+    ast as syntax,
     builtin_catalog::{BuiltinEnum, BuiltinFunction},
     declaration_index::DeclarationIndex,
     oir::source::association::{
@@ -493,6 +494,8 @@ fn function(
                 | OwnedInstruction::StorageEnd(_)
                 | OwnedInstruction::CopyFieldInitialize { .. }
                 | OwnedInstruction::CopyFieldWrite { .. }
+                | OwnedInstruction::ReplaceField { .. }
+                | OwnedInstruction::MoveFieldInitialize { .. }
                 | OwnedInstruction::CopyInitialize { .. }
                 | OwnedInstruction::MoveInitialize { .. }
                 | OwnedInstruction::Replace { .. }
@@ -659,6 +662,95 @@ fn builtin_kind(
         (false, true, 0) | (true, true, 1) => Some(BuiltinFunction::WriteStdout),
         _ => None,
     }
+}
+
+fn check_returned_borrow(
+    typed: &super::typeck::TypedOwnedProgram<'_>,
+    declaration: &RawOwnedFunction,
+    loan_id: usize,
+    expr: &syntax::Expr,
+    target: hir::DefId,
+    place: super::hir::BorrowPlace,
+    expected_path: &[FieldId],
+) -> Result<(), Box<Diagnostic>> {
+    let index = typed.index();
+    let id = declaration.id;
+    let (_, module) = index.function(id)?;
+    let view = typed.functions().nth(id.0).ok_or_else(bad)?;
+    let loan = &declaration.loans[loan_id];
+    // Reconnect the source call to the declaration's
+    // checked path and the single local acquisition.
+    let (path, args) = match &expr.kind {
+        syntax::ExprKind::Call { callee, args } => (*callee, args),
+        syntax::ExprKind::QualifiedValue {
+            path,
+            args: Some(args),
+        } => (syntax::ItemPath::Absolute(*path), args),
+        _ => return Err(bad()),
+    };
+    let expected = if index.has_generic_instances() {
+        index.expected_generic_call(id, expr.span, typed.work())?
+    } else {
+        index.query(typed.work()).callee(
+            module,
+            crate::frontend::project::ItemPathRef {
+                file: expr.span.file,
+                path,
+            },
+            false,
+        )?
+    };
+    let [syntax::Argument::Borrow {
+        mutable,
+        place: actual,
+        ..
+    }] = args.as_slice()
+    else {
+        return Err(bad());
+    };
+    let (name, root) = match (actual, place) {
+        (syntax::BorrowPlace::OwnerName(name), super::hir::BorrowPlace::Owner(root))
+        | (
+            syntax::BorrowPlace::ForwardedParameter { name, .. },
+            super::hir::BorrowPlace::Forwarded(root),
+        ) => (*name, root),
+        _ => return Err(bad()),
+    };
+    let selection = super::resolve::borrowed_results::selection(index, typed.work(), target)?
+        .ok_or_else(bad)?;
+    let callee = typed.functions().nth(target.0).ok_or_else(bad)?;
+    let selected = callee
+        .statement_projection(super::hir::BodyBlockId(0), 0)
+        .map_or(&[][..], |p| p.path.as_slice());
+    let origin = view.hir().bindings.get(root.0).ok_or_else(bad)?.span;
+    if target != expected
+        || *mutable != (loan.kind == BorrowKind::Exclusive)
+        || index.sources().text(name)? != index.sources().text(origin)?
+        || selected != expected_path
+        || !matches!(selection.result, ParameterTy::Reference {kind: k,referent:r} if k==loan.kind && loan.referent().accepts(r))
+    {
+        return Err(bad());
+    }
+    let mut acquisitions = 0;
+    for block in &declaration.blocks {
+        typed.work().debit(
+            block.statements.len() as u64 + 1,
+            expr.span,
+            "returned reference acquisition",
+        )?;
+        for site in &block.statements {
+            if matches!(site.kind,OwnedInstruction::AcquireLocalBorrow(loan) if loan.0==loan_id) {
+                if site.span != expr.span {
+                    return Err(bad());
+                }
+                acquisitions += 1;
+            }
+        }
+    }
+    if acquisitions != 1 {
+        return Err(bad());
+    }
+    Ok(())
 }
 
 fn check_impl<const OWNED_VECTOR: bool>(
@@ -1042,9 +1134,17 @@ fn check_impl<const OWNED_VECTOR: bool>(
         if declaration.id != id || declaration.span != original.name {
             return Err(bad());
         }
-        if index.has_generic_instances() {
+        let selector = super::resolve::borrowed_results::reference_result(original.result);
+        if index.has_generic_instances() || selector {
             let typed = typed.ok_or_else(bad)?;
-            if declaration.result != index.instantiated_value(id, original.result, typed.work())? {
+            if declaration.result
+                != super::resolve::borrowed_results::runtime_result(
+                    index,
+                    typed.work(),
+                    id,
+                    original.result,
+                )?
+            {
                 return Err(bad());
             }
             if declaration.parameters.len() != original.params.len() {
@@ -1143,13 +1243,13 @@ fn check_impl<const OWNED_VECTOR: bool>(
             }
         }
         for block in &declaration.blocks {
-            for statement in &block.statements {
+            for (position, statement) in block.statements.iter().enumerate() {
                 let OwnedInstruction::DestructureRecord { source, ref fields } = statement.kind
                 else {
                     continue;
                 };
                 let typed = typed.ok_or_else(bad)?;
-                let (record, pattern, initializer) =
+                let (record, pattern, rest, initializer) =
                     index.source_record_pattern(id, statement.span, typed.work())?;
                 let source_decl = declaration.owners.get(source.0).ok_or_else(bad)?;
                 if source_decl.aggregate() != AggregateTy::Record(record)
@@ -1241,19 +1341,101 @@ fn check_impl<const OWNED_VECTOR: bool>(
                         _ => return Err(bad()),
                     }
                 }
+                if let Some(at) = rest {
+                    // Reconstruct the omitted set from the original syntax
+                    // and nominal declaration, including non-public fields.
+                    let first = owned;
+                    for (ordinal, member) in record_ast.fields.iter().enumerate() {
+                        typed.work().debit(
+                            pattern.len() as u64 + 1,
+                            at,
+                            "omitted record pattern field identity",
+                        )?;
+                        let name = index.sources().text(member.name)?;
+                        if pattern
+                            .iter()
+                            .any(|field| index.sources().text(field.field).ok() == Some(name))
+                        {
+                            continue;
+                        }
+                        let field = FieldId {
+                            record,
+                            index: ordinal,
+                        };
+                        let ty = index.instantiated_record_field(field, member.ty, typed.work())?;
+                        let ParameterTy::Value(value) = ty else {
+                            return Err(bad());
+                        };
+                        let ValueTy::Owned(aggregate) = value else {
+                            continue;
+                        };
+                        let (actual, destination) = fields.get(owned).ok_or_else(bad)?;
+                        let target = declaration.owners.get(destination.0).ok_or_else(bad)?;
+                        if *actual != field
+                            || target.aggregate() != aggregate
+                            || target.span != at
+                            || target.kind != (OwnerKind::Local { mutable: false })
+                        {
+                            return Err(bad());
+                        }
+                        owned += 1;
+                    }
+                    for (offset, (_, destination)) in fields[first..owned].iter().rev().enumerate()
+                    {
+                        typed
+                            .work()
+                            .debit(1, at, "omitted record pattern cleanup")?;
+                        let cleanup = block
+                            .statements
+                            .get(position + offset + 1)
+                            .ok_or_else(bad)?;
+                        if cleanup.span != statement.span
+                            || !matches!(cleanup.kind, OwnedInstruction::StorageEnd(actual) if actual == *destination)
+                        {
+                            return Err(bad());
+                        }
+                    }
+                }
                 if owned != fields.len() {
                     return Err(bad());
                 }
             }
         }
         let mut local_declarations = 0usize;
-        for statement in original.blocks.iter().flat_map(|block| &block.body) {
-            if let crate::frontend::ast::StmtKind::Let { init, .. } = statement.kind {
-                if matches!(
-                    ast.expressions[init.0].kind,
-                    crate::frontend::ast::ExprKind::Borrow { .. }
-                        | crate::frontend::ast::ExprKind::BorrowElement { .. }
-                ) {
+        for (block_id, position, statement) in
+            original
+                .blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(block_id, block)| {
+                    block
+                        .body
+                        .iter()
+                        .enumerate()
+                        .map(move |(position, statement)| (block_id, position, statement))
+                })
+        {
+            if let syntax::StmtKind::Let { init, .. } = statement.kind {
+                let expr = &ast.expressions[init.0];
+                let returned = match &expr.kind {
+                    syntax::ExprKind::Call { .. }
+                    | syntax::ExprKind::QualifiedValue { args: Some(_), .. } => typed
+                        .and_then(|t| t.functions().nth(ordinal))
+                        .and_then(|view| view.hir().blocks.get(block_id))
+                        .and_then(|block| block.body.get(position))
+                        .and_then(|row| match row.kind {
+                            super::hir::StmtKind::BorrowLet { selector, .. } => selector,
+                            _ => None,
+                        }),
+                    _ => None,
+                };
+                if returned.is_some()
+                    || matches!(
+                        ast.expressions[init.0].kind,
+                        crate::frontend::ast::ExprKind::Borrow { .. }
+                            | crate::frontend::ast::ExprKind::BorrowElement { .. }
+                    )
+                {
                     local_declarations = local_declarations.checked_add(1).ok_or_else(bad)?;
                     let typed = typed.ok_or_else(bad)?;
                     let view = typed.functions().nth(ordinal).ok_or_else(bad)?;
@@ -1346,6 +1528,17 @@ fn check_impl<const OWNED_VECTOR: bool>(
                                 u64::try_from(expected_path.len()).map_err(|_| bad())?,
                                 borrow_span,
                                 "local field reference correspondence",
+                            )?;
+                        }
+                        if let Some(target) = returned {
+                            check_returned_borrow(
+                                typed,
+                                declaration,
+                                loan_id,
+                                expr,
+                                target,
+                                place,
+                                expected_path,
                             )?;
                         }
                         if view.binding_ty(binding)
@@ -1470,6 +1663,20 @@ fn check_impl<const OWNED_VECTOR: bool>(
                                 }
                                 let sites = declaration.blocks.iter().flat_map(|block| &block.statements).filter(|site| matches!(site.kind, OwnedInstruction::AcquireLocalElementBorrow { loan: actual, .. } if actual.0 == loan_id) && site.span == borrow_span).count();
                                 if sites != 1 {
+                                    return Err(bad());
+                                }
+                            }
+                            (
+                                None,
+                                syntax::ExprKind::Call { .. }
+                                | syntax::ExprKind::QualifiedValue { .. },
+                            ) if returned.is_some() => {
+                                if super::super::shape::local_record_element(
+                                    declaration,
+                                    LoanId(loan_id),
+                                )
+                                .is_some()
+                                {
                                     return Err(bad());
                                 }
                             }

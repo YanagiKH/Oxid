@@ -814,7 +814,7 @@
         "docs/architecture/owned-consumers-validation.md",
         "rfcs/0027-native-admission-inventories.md"
       ],
-      "limitations": "Experimental production source route; the source ledger binds each qualification claim to exact compiler, source and target identities. CLI/ELF comparison, native semantic/store evidence, resource gates and hosted CI are separate scopes; raw-consumer evidence is historical. One capability covers declaration, verifier, source and consumer work. RFC 0027 intentionally broadens native admission with independent whole-program I/W inventories each <= 8,192, replacing only aggregate/live reference-expanded-cell guards. Aggregate/live explicit bytes remain <= 1 MiB including builtin scratch and the conditional wrapper fuel cell; other caps, reference storage, logical fuel, LLVM and ABI are unchanged. This is not an allocation optimization. Production activation is 189cbed; tested compiler source is ffa2e00. Local successor evidence does not establish capability or exact-head hosted qualification; historical ledgers/oracles stay frozen. Exact nominal/mode matching; no borrow coercion, stored/returned references, scalar/field/temporary borrows, standalone blocks, nested owned fields, partial moves, general dereference, mutable parameter bindings, heap/destructors or unsafe/FFI ownership. Check may accept an owned-returning main; run/compile require scalar zero-argument main. Any owned syntax selects owned routing for the whole module without fallback. Source raw payload <=64 MiB; separate declaration/verifier/plan/runtime/native ledgers apply. New owned diagnostic text <=2048 bytes each excludes shared lexer/parser formatting, capacities, rendering, paths and RSS. No Rust equivalence, stable ABI, general safety certification, M2 or v1.0 completion claim."
+      "limitations": "Experimental production source route; the source ledger binds each qualification claim to exact compiler, source and target identities. CLI/ELF comparison, native semantic/store evidence, resource gates and hosted CI are separate scopes; raw-consumer evidence is historical. One capability covers declaration, verifier, source and consumer work. RFC 0027 intentionally broadens native admission with independent whole-program I/W inventories each <= 8,192, replacing only aggregate/live reference-expanded-cell guards. Aggregate/live explicit bytes remain <= 1 MiB including builtin scratch and the conditional wrapper fuel cell; other caps, reference storage, logical fuel, LLVM and ABI are unchanged. This is not an allocation optimization. Production activation is 189cbed; tested compiler source is ffa2e00. Local successor evidence does not establish capability or exact-head hosted qualification; historical ledgers/oracles stay frozen. Exact nominal/mode matching; no borrow coercion, stored/returned references, scalar/field/temporary borrows, standalone blocks, general dereference, mutable parameter bindings, heap/destructors or unsafe/FFI ownership. Check may accept an owned-returning main; run/compile require scalar zero-argument main. Any owned syntax selects owned routing for the whole module without fallback. Source raw payload <=64 MiB; separate declaration/verifier/plan/runtime/native ledgers apply. New owned diagnostic text <=2048 bytes each excludes shared lexer/parser formatting, capacities, rendering, paths and RSS. No Rust equivalence, stable ABI, general safety certification, M2 or v1.0 completion claim."
     },
     {
       "id": "typed-preview-bounded-projects",
@@ -943,12 +943,12 @@
     },
     {
       "id": "typed-owned-record-composition",
-      "summary": "Bounded acyclic nominal record composition with complete owned constructors and named-root scalar leaf or contained-array access",
+      "summary": "Nested records can own arrays, enums, buffers, vectors and files. Move out one field while using its siblings, then restore the missing field before using the whole record.",
       "status": "experimental",
       "classification": "production-path",
       "edition": "typed-preview",
       "backend": "verified-oir-reference-and-llvm",
-      "target_scope": "Local reference qualification; native Linux x86_64 LLVM 19.1.7 O0; hosted exact-head qualification remains separate",
+      "target_scope": "Interpreter and LLVM dev and release profiles tested on Linux x86_64.",
       "owner": "unassigned",
       "reviewer": "unassigned",
       "spec": [
@@ -974,7 +974,7 @@
       "evidence": [
         "docs/architecture/record-composition-validation.md"
       ],
-      "limitations": "Containment/path depth64 and unchanged storage/work ceilings. Whole-root ownership/borrowing only. No aggregate-field extraction/replacement/projected borrow or slice conversion, partial moves, stored references, nested arrays or arrays of records. No completed milestone, soundness proof, stability or v1.0 claim."
+      "limitations": "Fields and paths are limited to 64 levels. Moving a field through a reference, partial construction, stored references, nested arrays and arrays of records are unsupported."
     },
     {
       "id": "typed-checked-i32-unary-negation",
@@ -1222,7 +1222,7 @@
       "edition": "typed-preview",
       "backend": "Bounded reference execution and LLVM native compilation at O0/O2.",
       "target_scope": "Byte-buffer reference execution on supported compiler hosts; process I/O and native execution on Linux x86_64 with LLVM/Clang/LLD 19.1.7.",
-      "limitations": "The shared normalized heap budget defaults to 16 MiB and includes allocation headers and the simultaneous growth peak; hosted projects can configure it with heap-limit. Lengths are i32 and bytes use explicit conversions. Whole-root call-only loans remain; no escaping views, partial moves, generic containers, text semantics, user destructors, stable ABI or additional native targets. Existing execution and compiler limits apply.",
+      "limitations": "The shared normalized heap budget defaults to 16 MiB and includes allocation headers and the simultaneous growth peak; hosted projects can configure it with heap-limit. Lengths are i32 and bytes use explicit conversions. Whole-root call-only loans remain; no escaping views, generic containers, text semantics, user destructors, stable ABI or additional native targets. Existing execution and compiler limits apply.",
       "spec": [
         "rfcs/0043-growable-byte-buffers.md",
         "spec/typed-preview.md",
@@ -1324,7 +1324,7 @@
       "edition": "typed-preview",
       "backend": "Reference execution and LLVM native compilation at O0/O2.",
       "target_scope": "Reference execution on compiler hosts; native Linux x86_64 with LLVM/Clang/LLD 19.1.7.",
-      "limitations": "Requires an exclusive ByteBuf borrow and existing whole-root ownership rules. No general partial field moves, escaping references or stable ABI. Compiler, execution and live-memory limits remain.",
+      "limitations": "Requires an exclusive ByteBuf borrow. Moving a buffer field requires an unborrowed path. Compiler, execution and live-memory limits apply.",
       "spec": [
         "rfcs/0046-owned-buffer-transfer.md",
         "spec/typed-preview.md"
@@ -1659,7 +1659,7 @@
       "edition": "typed-preview",
       "backend": "Typed source checking, verified owned OIR, reference execution and LLVM native compilation at O0/O2.",
       "target_scope": "Reference compiler hosts; native execution on Linux x86_64 with LLVM 19.1.7.",
-      "limitations": "References cannot escape calls. Different field paths may be borrowed together; overlapping paths and whole-owner movement during a borrow remain rejected. Returned references and partial field moves are unavailable.",
+      "limitations": "Disjoint fields can be borrowed or moved independently. A reference result can select one parameter or a path through its fields. Overlapping exclusive access and moving a borrowed owner are rejected.",
       "spec": [
         "rfcs/0057-record-field-borrows.md"
       ],
@@ -1794,7 +1794,7 @@
       "edition": "typed-preview",
       "backend": "Owned typed frontend, reference execution and native builds.",
       "target_scope": "Linux x86_64 with LLVM 19.1.7 for native execution.",
-      "limitations": "Unconstrained constructor type parameters require explicit arguments. Unmarked records retain whole-owner moves; different record fields may be borrowed together. Returned references and user-defined traits are unavailable. Compiler resource limits apply.",
+      "limitations": "Unconstrained constructor type parameters require explicit arguments. Unmarked records support whole and partial moves; different record fields may be borrowed together. Returned references and user-defined traits are unavailable. Compiler resource limits apply.",
       "spec": [
         "spec/typed-preview.md",
         "docs/TYPED_PROJECTS.md"
@@ -2092,7 +2092,7 @@
         "src/frontend/oir/owned/verified.rs"
       ],
       "evidence": [],
-      "limitations": "Call-only aggregate field references. Same-field and parent/child paths overlap. Whole-owner moves, replacement and destruction remain forbidden during a field borrow. No stored or returned references, partial moves, scalar-place borrowing or disjoint ranges within one array field."
+      "limitations": "A field can be borrowed for a call, bound locally or returned from a single reference parameter. Same-field and parent/child paths overlap. Whole-owner moves, replacement and destruction require all field loans to end. References cannot be stored inside records."
     },
     {
       "id": "optimized-native-function-selection",
@@ -2162,7 +2162,7 @@
         "scripts/test_native_copy_record_vectors.py"
       ],
       "evidence": [],
-      "limitations": "Lengths and capacities use i32. Growth is fallible and shares configured heap and work limits with byte buffers and files. Copy record elements require finite checked Copy fields. try_push, try_extend, try_resize and element slices require scalar or checked Copy elements; finite non-Copy records and enums use the owned-vector operations. Nested vectors, arrays of records, individual element references, stored or returned references, partial moves and user destructors are unavailable. Vec<u8> and ByteBuf are distinct owned types."
+      "limitations": "Lengths and capacities use i32. Growth is fallible and shares configured heap and work limits with byte buffers and files. Copy record elements require finite checked Copy fields. try_push, try_extend, try_resize and element slices require scalar or checked Copy elements; finite non-Copy records and enums use the owned-vector operations. Nested vectors, arrays of records, individual element references, stored or returned references, moves out of indexed elements and user destructors are unavailable. Vec<u8> and ByteBuf are distinct owned types."
     },
     {
       "id": "owned-record-vectors",
@@ -2211,7 +2211,7 @@
         "src/frontend/oir/owned/source/owned_parameter_source_tests.rs"
       ],
       "evidence": [],
-      "limitations": "Eight operations: new, len, capacity, try_reserve, push_reserved, pop_last, truncate and take. Elements are finite non-Copy records or user-defined and built-in enums; active payloads may own text, buffers and files. Insertion consumes an element and requires spare reserved capacity; removal requires a nonempty vector. Lengths and capacities use i32, and allocation shares the execution policy heap limit. Element indexing, slices, element references, recursive elements, nested vectors of owned records or enums, stored or returned references, partial moves and user destructors are unavailable."
+      "limitations": "Eight operations: new, len, capacity, try_reserve, push_reserved, pop_last, truncate and take. Elements are finite non-Copy records or user-defined and built-in enums; active payloads may own text, buffers and files. Insertion consumes an element and requires spare reserved capacity; removal requires a nonempty vector. Lengths and capacities use i32, and allocation shares the execution policy heap limit. Element indexing, slices, element references, recursive elements, nested vectors of owned records or enums, stored or returned references, moves out of indexed elements and user destructors are unavailable."
     },
     {
       "id": "checked-copy-records",
@@ -2246,7 +2246,7 @@
         "tests/typed_copy_records.rs"
       ],
       "evidence": [],
-      "limitations": "Explicit finite records only. Arrays, enums, references and owned resources cannot be Copy fields. Checked Copy records may be vector and borrowed-slice elements; arrays of records and element references remain unavailable. Direct aggregate field reads, stored or returned references and user-defined traits are unavailable. Compiler resource limits apply."
+      "limitations": "Explicit finite records only. Arrays, enums, references and owned resources cannot be Copy fields. Checked Copy records may be vector and borrowed-slice elements; arrays of records and element references remain unavailable. Reading a non-Copy field by value moves it from the owner. Stored or returned references and user-defined traits are unavailable. Compiler resource limits apply."
     },
     {
       "id": "windows-module-sources",

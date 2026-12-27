@@ -413,6 +413,15 @@ pub struct TypeSyntax {
     pub span: Span,
     pub kind: TypeSyntaxKind,
 }
+impl TypeSyntax {
+    pub(super) fn named_reference_mode(self) -> Option<bool> {
+        match self.kind {
+            TypeSyntaxKind::Reference { mutable, .. }
+            | TypeSyntaxKind::AppliedReference { mutable, .. } => Some(mutable),
+            _ => None,
+        }
+    }
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct StructField {
     pub public: Option<Span>,
@@ -605,6 +614,7 @@ pub enum StmtKind {
     DestructureRecord {
         record: ItemPath,
         fields: Vec<RecordPatternField>,
+        rest: Option<Span>,
         init: ExprId,
     },
     Let {
@@ -1630,9 +1640,11 @@ impl Program {
                         StmtKind::DestructureRecord {
                             record,
                             fields,
+                            rest,
                             init,
                         } => {
                             path_valid(*record, &mut valid)
+                                && rest.is_none_or(|span| visit() && valid(span))
                                 && fields.iter().all(|field| {
                                     visit()
                                         && valid(field.field)

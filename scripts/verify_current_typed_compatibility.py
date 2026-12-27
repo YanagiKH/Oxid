@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = "197ab7cad557038c40b9bac3b3019f9cdffcbab4"
 PREDECESSOR_POLICY = "scripts/verify_windows_local_package_compatibility.py"
 PREDECESSOR_POLICY_PIN = (82644, "91c0ffa8cf3727dbcd97984defb6f2ab09524366978446fd24d3fb502257a62c")
-REVIEWED_SOURCE = '79c0a5f4631cc77f1a8da3b2d6ec1c62556706e6'
-REVIEWED_PARENTS = ('9da5dab44e471e8d4b5405e6cce2354da525f6f2',)
-REVIEWED_TREE = '20547378e92f668f47621b50445b4e3b8d598f34'
+REVIEWED_SOURCE = '1cd2e044d057ec7befe5cc6e8913907f35f717a1'
+REVIEWED_PARENTS = ('6ca1c51fd71f591c063e385be0187a297392eb75',)
+REVIEWED_TREE = '79c509f517f9506ed3928e43d64588e77b39246c'
 PUBLIC_TESTS = {
     "tests/typed_build_timings.rs",
     "tests/typed_copy_vector_utilities.rs",
@@ -31,7 +31,7 @@ PUBLIC_TESTS = {
 # the retained test selection. Include its exact reviewed bytes as well.
 ADDITIONAL_TEST_INPUTS = {"tests/local_references.rs"}
 PUBLIC_TEST_UPDATES = ADDITIONAL_TEST_INPUTS | {"tests/typed_frontend.rs", "tests/typed_language_server.rs",
-                       "tests/typed_documentation.rs"}
+                       "tests/typed_documentation.rs", "tests/typed_record_composition.rs"}
 PUBLIC_VECTOR_UPDATES = {
     "examples/owned-vector-results/src/main.ox",
     "packages/owned_vec/src/lib.ox",
@@ -83,11 +83,11 @@ def reviewed_delta(repo):
             "wrong reviewed integrated typed source")
     raw = git(repo, "diff", "--name-status", "--no-renames", "-z", PREDECESSOR, REVIEWED_SOURCE)
     words = raw.decode("utf-8").split("\0")
-    require(words[-1] == "" and len(words) == 511, "invalid reviewed compiler delta")
+    require(words[-1] == "" and len(words) == 529, "invalid reviewed compiler delta")
     rows = list(zip(words[:-1:2], words[1:-1:2]))
     added = {name for status, name in rows if status == "A"}
     modified = {name for status, name in rows if status == "M"}
-    require(len(added) == 63 and len(modified) == 192 and not added & modified,
+    require(len(added) == 66 and len(modified) == 198 and not added & modified,
             "wrong reviewed compiler delta membership")
     updates = PUBLIC_TEST_UPDATES | PUBLIC_VECTOR_UPDATES | PUBLIC_TEXT_UPDATES | PUBLIC_BUILD_UPDATES
     require(PUBLIC_TESTS <= added and updates <= modified
@@ -115,7 +115,7 @@ def capture_sources(repo, baseline, parent):
                 path = Path(directory) / name
                 require(not path.is_symlink(), "symlink compiler input")
                 (directories if name in dirs else actual).add(path.relative_to(repo).as_posix())
-    require(actual == compiler and directories == expected_dirs and len(compiler) == 551,
+    require(actual == compiler and directories == expected_dirs and len(compiler) == 554,
             "wrong compiler source membership")
     inputs = {name: regular(repo, name) for name in sorted(expected)}
     for name, body in inputs.items():
@@ -200,7 +200,7 @@ def run(args):
             retained = json.loads(body)
             require(retained.get("status") == ("prepared" if args.prepare_only else "passed")
                     and retained.get("semantic_pass") is (not args.prepare_only)
-                    and retained.get("current_input_members") == 667
+                    and retained.get("current_input_members") == 670
                     and retained.get("historical_results_apply_to_current") is False
                     and context.get("output") == delegated.output, "incomplete retained compiler results")
             if not args.prepare_only:

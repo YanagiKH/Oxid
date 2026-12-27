@@ -161,6 +161,9 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
     pub(super) fn uses_owned_vectors(&self) -> bool {
         self.witness.uses_owned_vectors()
     }
+    pub(super) fn replaces_fields(&self) -> bool {
+        self.scalar_mode & 16 != 0
+    }
     pub(super) fn uses_checked_copies(&self) -> bool {
         self.integer_extension & 128 != 0
     }
@@ -536,6 +539,7 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             }
             OwnedInstruction::CopyInitialize { destination, .. }
             | OwnedInstruction::CopyFieldInitialize { destination, .. }
+            | OwnedInstruction::MoveFieldInitialize { destination, .. }
             | OwnedInstruction::CopyFieldWrite {
                 source: destination,
                 ..
@@ -551,7 +555,8 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             OwnedInstruction::DestructureRecord { source, fields } => {
                 1 + 2 * self.owner_width(f, *source) + fields.len()
             }
-            OwnedInstruction::Replace { source, .. } => 1 + 2 * self.owner_width(f, *source),
+            OwnedInstruction::Replace { source, .. }
+            | OwnedInstruction::ReplaceField { source, .. } => 1 + 2 * self.owner_width(f, *source),
             OwnedInstruction::OpenCall(c) => 1 + self.function(f).call(*c).owned_len,
             _ => 1,
         }
@@ -988,6 +993,13 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                     OwnedInstruction::AcquireLocalElementBorrow { .. }
                 ) {
                     result.scalar_mode |= 4;
+                }
+                if matches!(
+                    statement.kind,
+                    OwnedInstruction::ReplaceField { .. }
+                        | OwnedInstruction::MoveFieldInitialize { .. }
+                ) {
+                    result.scalar_mode |= 16;
                 }
                 if let OwnedInstruction::DestructureRecord { source, fields } = &statement.kind {
                     add(

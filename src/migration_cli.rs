@@ -1,4 +1,4 @@
-//! Inspect a Cargo workspace or emit a checked Oxid module from standalone functions.
+//! Inspect a Cargo workspace or convert Rust functions to a checked Oxid module.
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -11,7 +11,7 @@ mod convert;
 mod source;
 
 const USAGE: &str =
-    "Usage: oxid migrate rust [project-directory|Cargo.toml] [--message-format=text|json]\n       oxid migrate rust --emit-oxid [--modules] [--checked-arithmetic] file.rs";
+    "Usage: oxid migrate rust [project-directory|Cargo.toml] [--message-format=text|json]\n       oxid migrate rust --emit-oxid [--modules] [--checked-arithmetic] file.rs\n       oxid migrate rust --emit-oxid --cargo-lib [--checked-arithmetic] path/to/Cargo.toml";
 const METADATA_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(crate) fn dispatch(args: &[String]) -> Option<i32> {
@@ -44,10 +44,13 @@ fn migrate(args: &[String]) -> Result<(), String> {
     let mut emit = false;
     let mut checked = false;
     let mut modules = false;
+    let mut cargo_lib = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--emit-oxid" && !emit {
             emit = true;
+        } else if arg == "--cargo-lib" && !cargo_lib {
+            cargo_lib = true;
         } else if arg == "--modules" && !modules {
             modules = true;
         } else if arg == "--checked-arithmetic" && !checked {
@@ -65,19 +68,38 @@ fn migrate(args: &[String]) -> Result<(), String> {
         }
     }
 
-    if emit || checked || modules {
-        if !emit || format.is_some() {
+    if emit || checked || modules || cargo_lib {
+        if !emit || format.is_some() || (cargo_lib && modules) {
             return Err(USAGE.into());
         }
         let path = path.ok_or(USAGE)?;
-        let module = convert::module(path, checked, modules)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let module = if cargo_lib {
+            let manifest = manifest_path(path)?;
+            let metadata = cargo_metadata(&manifest, true)?;
+            convert::library(&manifest, &metadata, checked)
+        } else {
+            convert::module(path, checked, modules)
+        }
+        .map_err(|error| format!("{}: {error}", path.display()))?;
         return io::stdout()
             .lock()
             .write_all(module.as_bytes())
             .map_err(|error| format!("cannot write the Oxid module: {error}"));
     }
     let path = path.unwrap_or_else(|| Path::new("."));
+    let manifest = manifest_path(path)?;
+    let report = inventory(&cargo_metadata(&manifest, false)?)?;
+    let mut output = io::stdout().lock();
+    if format == Some("json") {
+        serde_json::to_writer_pretty(&mut output, &report)
+            .map_err(|error| format!("cannot write the migration inventory: {error}"))?;
+        writeln!(output).map_err(|error| error.to_string())
+    } else {
+        print_inventory(&mut output, &report).map_err(|error| error.to_string())
+    }
+}
+
+fn manifest_path(path: &Path) -> Result<std::path::PathBuf, String> {
     let manifest = if path.is_dir() {
         path.join("Cargo.toml")
     } else {
@@ -91,36 +113,34 @@ fn migrate(args: &[String]) -> Result<(), String> {
             manifest.display()
         ));
     }
-    let manifest = manifest
+    manifest
         .canonicalize()
-        .map_err(|error| format!("cannot locate Cargo.toml: {error}"))?;
-    let report = inventory(&cargo_metadata(&manifest)?)?;
-    let mut output = io::stdout().lock();
-    if format == Some("json") {
-        serde_json::to_writer_pretty(&mut output, &report)
-            .map_err(|error| format!("cannot write the migration inventory: {error}"))?;
-        writeln!(output).map_err(|error| error.to_string())
-    } else {
-        print_inventory(&mut output, &report).map_err(|error| error.to_string())
-    }
+        .map_err(|error| format!("cannot locate Cargo.toml: {error}"))
 }
 
-fn cargo_metadata(manifest: &Path) -> Result<Value, String> {
-    let mut cargo = Command::new("cargo")
+fn cargo_metadata(manifest: &Path, resolve: bool) -> Result<Value, String> {
+    let mut command = Command::new("cargo");
+    command
         .current_dir(
             manifest
                 .parent()
                 .ok_or("Cargo.toml must be in a directory")?,
         )
         .env("RUSTUP_AUTO_INSTALL", "0")
+        // Cargo can print progress while waiting for another process to
+        // release its package cache. Keep Cargo's errors on stderr.
         .args([
             "metadata",
+            "--quiet",
             "--format-version=1",
-            "--no-deps",
             "--offline",
             "--locked",
-            "--manifest-path",
-        ])
+        ]);
+    if !resolve {
+        command.arg("--no-deps");
+    }
+    let mut cargo = command
+        .arg("--manifest-path")
         .arg(manifest)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

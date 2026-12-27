@@ -1055,6 +1055,349 @@
       "section": "Bounded nominal enums and consuming match",
       "source": "enum Option<T>{Some(T),None}\nfn flatten<T>(value:Option<Option<T>>)->Option<T>{return value?;}\nfn main()->i32{match flatten(Option::Some(Option::Some(42))){Option::Some(v)=>{return v;},Option::None=>{return -1;},}}\n",
       "value": "42"
+    },
+    {
+      "name": "replace-field-array",
+      "section": "Bounded owned record composition",
+      "source": "struct Packet { data: [i32; 2] }\nfn main() -> i32 {\n    let mut p = Packet { data: [0, 0] };\n    let array = [20,22];\n    p.data = array;\n    return p.data[0] + p.data[1];\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-order",
+      "section": "Bounded owned record composition",
+      "source": "struct P { x: i32 }\nstruct R { p: P, total: i32 }\nfn update(r: &mut R) -> P {\n    r.p.x = r.p.x + 1;\n    r.total = r.total + r.p.x;\n    return P { x: r.p.x + 2 };\n}\nfn main() -> i32 {\n    let mut r = R { p: P { x: 19 }, total: 0 };\n    r.p = update(&mut r);\n    return r.p.x + r.total;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-record",
+      "section": "Bounded owned record composition",
+      "source": "struct Point { x: i32, y: i32 }\nstruct Size { n: i32 }\nstruct Picture { origin: Point, size: Size }\nfn reset(picture: &mut Picture, point: Point) -> () {\n    picture.origin = point;\n    return;\n}\nfn main() -> i32 {\n    let mut picture = Picture { origin: Point { x: 9, y: 2 }, size: Size { n: 2 } };\n    reset(&mut picture, Point { x: 10, y: 12 });\n    let size = &picture.size;\n    picture.origin = Point { x: picture.origin.x + picture.origin.y, y: 18 };\n    return picture.origin.x + picture.origin.y + size.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-generic",
+      "section": "Bounded owned record composition",
+      "source": "use alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::try_push;\nstruct Cell<T> { value: T }\nenum State<T> { Full(T), Missing }\nfn set<T>(cell: &mut Cell<T>, value: T) -> () {\n    cell.value = value;\n    return;\n}\nfn main() -> i32 {\n    let mut a = Cell { value: 41 };\n    set(&mut a, 40);\n    let mut b = Cell::<State<ByteBuf>> { value: State::Full(new()) };\n    set(&mut b, State::<ByteBuf>::Missing);\n    let mut data = new();\n    try_push(&mut data, 42u8);\n    set(&mut b, State::Full(data));\n    let Cell { value } = b;\n    match value {\n        State::Missing => { return -2; },\n        State::Full(bytes) => { return a.value + len(&bytes) + 1; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-vector",
+      "section": "Bounded owned record composition",
+      "source": "use alloc::vec::new;\nuse alloc::vec::try_reserve;\nuse alloc::vec::push_reserved;\nuse alloc::vec::pop_last;\nuse alloc::bytes::new as bytes_new;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::try_resize;\nuse alloc::bytes::len;\nstruct Packet { data: ByteBuf, n: i32 }\nfn load(n: i32) -> ByteBuf {\n    let mut b = bytes_new();\n    try_resize(&mut b, n, 3u8);\n    return b;\n}\nfn reset(packet: &mut Packet) -> () {\n    packet.data = load(20);\n    return;\n}\nfn main() -> i32 {\n    let mut queue = new::<Packet>();\n    try_reserve(&mut queue, 1);\n    push_reserved(&mut queue, Packet { data: load(3), n: 22 });\n    for i in 0..64 {\n        let entry = &mut queue[0];\n        entry.data = load(512);\n        if len(&*entry.data) != 512 { return -1; }\n        reset(&mut *entry);\n    }\n    let result = pop_last(&mut queue);\n    return result.n + len(&result.data);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "replace-field-overlap",
+      "section": "Bounded owned record composition",
+      "source": "struct P{x:i32} struct H{p:P}\nfn main()->i32{let mut h=H{p:P{x:0}};let held=&h.p;h.p=P{x:2};return held.x;}\n",
+      "reject": "E0311",
+      "at": "h.p=P"
+    },
+    {
+      "name": "replace-field-moved",
+      "section": "Bounded owned record composition",
+      "source": "struct P{x:i32} struct H{p:P}\nfn main()->i32{let mut h=H{p:P{x:0}};let moved=h;h.p=P{x:2};return moved.p.x;}\n",
+      "reject": "E0310",
+      "at": "h.p=P"
+    },
+    {
+      "name": "replace-field-wrong-type",
+      "section": "Bounded owned record composition",
+      "source": "struct P{x:i32} struct H{p:P}\nstruct Q{x:i32}\nfn main()->i32{let mut h=H{p:P{x:0}};h.p=Q{x:2};return 0;}\n",
+      "reject": "E0300",
+      "at": "Q{x:2}"
+    },
+    {
+      "name": "rest-pattern-named",
+      "section": "Record patterns",
+      "source": "struct Config { code: i32, data: [i32;2], name: char }\nfn main() -> i32 {\n    let config = Config { code: 99, data: [20,22], name: '雪' };\n    let Config { data: pair, .., } = config;\n    return pair[0] + pair[1];\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-option",
+      "section": "Record patterns",
+      "source": "enum Option<T> { Some(T), None }\nstruct Pair<T> { first: T, second: T }\nfn read<T>(x: Option<Pair<T>>) -> Option<T> {\n    let Pair { second, .. } = x?;\n    return Option::Some(second);\n}\nfn main() -> i32 {\n    match read(Option::Some(Pair { first: [0], second: [42] })) {\n        Option::Some(data) => { return data[0]; },\n        Option::None => { return 1; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-copy",
+      "section": "Record patterns",
+      "source": "#[derive(Copy)]\nstruct Point { x: i32, y: i32 }\nfn main() -> i32 {\n    let p = Point { x: 20, y: 22 };\n    let Point { x, .. } = p;\n    let Point { .. } = p;\n    return p.y + x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-vectors",
+      "section": "Record patterns",
+      "source": "use alloc::vec::Vec;\nuse alloc::vec::new;\nuse alloc::vec::try_reserve;\nuse alloc::vec::push_reserved;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::new as make;\nstruct Job { payload: ByteBuf }\nstruct Queue { items: Vec<Job>, total: i32 }\nfn generate() -> Queue {\n    let mut items = new::<Job>();\n    try_reserve(&mut items, 1);\n    push_reserved(&mut items, Job { payload: make() });\n    return Queue { items: items, total: 42 };\n}\nfn main() -> i32 {\n    let Queue { total, .. } = generate();\n    let Queue { .. } = generate();\n    return total;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-drop",
+      "section": "Record patterns",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::try_resize;\nenum Extra { Missing, Present(ByteBuf) }\nstruct Package<T> { left: ByteBuf, value: T, extra: Extra, code: i32 }\nfn data(n: i32) -> ByteBuf {\n    let mut bytes = new();\n    try_resize(&mut bytes, n, 3u8);\n    return bytes;\n}\nfn unpack<T>(item: Package<T>) -> T {\n    let Package { value: kept, .. } = item;\n    let scratch = data(3072);\n    if len(&scratch) != 3072 { let zero = 0; let fail = 1 / zero; }\n    return kept;\n}\nfn main() -> i32 {\n    let x = unpack(Package { left: data(1024), value: data(42), extra: Extra::Present(data(1024)), code: 5 });\n    return len(&x);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "rest-pattern-moved",
+      "section": "Record patterns",
+      "source": "struct Point{x:i32,y:i32}\nfn main()->i32{let p=Point{x:20,y:22};let Point{x,..}=p;return p.y;}\n",
+      "reject": "E0310",
+      "at": "p.y"
+    },
+    {
+      "name": "rest-pattern-unknown",
+      "section": "Record patterns",
+      "source": "struct Point{x:i32,y:i32}\nfn main()->i32{let p=Point{x:20,y:22};let Point{z,..}=p;return 0;}\n",
+      "reject": "E0300",
+      "at": "z,.."
+    },
+    {
+      "name": "rest-pattern-misplaced",
+      "section": "Record patterns",
+      "source": "struct Point{x:i32,y:i32}\nfn main()->i32{let p=Point{x:20,y:22};let Point{..,x}=p;return x;}\n",
+      "reject": "E0100",
+      "at": "x}=p"
+    },
+    {
+      "name": "move-field-fields",
+      "section": "Partial record moves",
+      "source": "struct P { value: i32 }\nstruct Pair { left: P, right: P }\nfn select(p: Pair) -> P { return p.right; }\nfn main() -> i32 {\n    let mut p = Pair { left: P { value: 20 }, right: P { value: 22 } };\n    let right = &p.right;\n    let first = p.left;\n    if right.value != 22 { return -1; }\n    p.left = P { value: 0 };\n    return first.value + right.value + p.left.value;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-arrays",
+      "section": "Partial record moves",
+      "source": "struct Packet { data: [i32; 2], id: i32 }\nfn main() -> i32 {\n    let p = Packet { data: [1, 40], id: 1 };\n    let data = p.data;\n    return data[0] + data[1] + p.id;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-nested",
+      "section": "Partial record moves",
+      "source": "struct P { x: i32 }\nstruct Pair { a: P, b: P }\nstruct Message { head: Pair, body: P }\nfn check(m: Message) -> i32 { return m.head.a.x + m.head.b.x + m.body.x; }\nfn main() -> i32 {\n    let mut m = Message { head: Pair { a: P { x: 18 }, b: P { x: 22 } }, body: P { x: 2 } };\n    for i in 0..30 {\n        let part = m.head.a;\n        m.head.b.x = part.x + 4;\n        if m.head.b.x != 22 { return -1; }\n        m.head.a = part;\n    }\n    let first = m.head.a;\n    let second = m.head.b;\n    m.head = Pair { a: second, b: first };\n    return check(m);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-branch",
+      "section": "Partial record moves",
+      "source": "struct P { value: i32 }\nstruct Pair { left: P, right: P }\nfn sum(p: Pair) -> i32 { return p.left.value + p.right.value; }\nfn compute(flag: bool) -> i32 {\n    let mut p = Pair { left: P { value: 20 }, right: P { value: 22 } };\n    if flag {\n        let original = p.left;\n        if original.value != 20 { return -1; }\n    }\n    p.left = P { value: 20 };\n    if sum(p) != 42 { return -2; }\n    return 21;\n}\nfn main() -> i32 { return compute(false) + compute(true); }\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-generic",
+      "section": "Partial record moves",
+      "source": "struct Pair<T> { first: T, second: T }\nstruct Point { x: i32 }\nfn swap<T>(pair: Pair<T>, flag: bool) -> Pair<T> {\n    let mut p = pair;\n    if flag {\n        let old = p.first;\n        p.first = p.second;\n        p.second = old;\n    }\n    for i in 0..2 {\n        let before = p.second;\n        p.second = p.first;\n        p.first = before;\n    }\n    return p;\n}\nfn main() -> i32 {\n    let pair = Pair { first: Point { x: 20 }, second: Point { x: 22 } };\n    let p = swap(pair,true);\n    let q = swap(Pair { first: 20, second: 22 },false);\n    return p.first.x + q.first;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-reassign",
+      "section": "Partial record moves",
+      "source": "struct Bucket<T> { active: T, other: T }\nstruct Point { x: i32 }\nfn read<T>(b: Bucket<T>, flag: bool, new: T) -> T {\n    let mut tmp = b;\n    if flag {\n        let old = tmp.active;\n    } else {\n        let spare = tmp.other;\n    }\n    tmp.active = new;\n    return tmp.active;\n}\nfn main() -> i32 {\n    let b = Bucket { active: Point { x: 0 }, other: Point { x: 1 } };\n    let r = read(b,true,Point { x: 42 });\n    return r.x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-nested-generic",
+      "section": "Partial record moves",
+      "source": "struct Cell<T> { value: T }\nstruct Pair<T> { a: Cell<T>, b: Cell<T> }\nstruct Point { x: i32 }\nenum Turn { Left, Right }\nfn update<T>(pair: Pair<T>, side: Turn, replacement: T) -> T {\n    let mut p = pair;\n    match side {\n        Turn::Left => { let x = p.a.value; },\n        Turn::Right => { let y = p.b.value; },\n    }\n    p.a = Cell { value: replacement };\n    return p.a.value;\n}\nfn main() -> i32 {\n    let p = Pair { a: Cell { value: Point { x: 1 } }, b: Cell { value: Point { x: 2 } } };\n    let result = update(p, Turn::Left, Point { x: 42 });\n    return result.x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-bytes",
+      "section": "Partial record moves",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::try_resize;\nstruct Inbox { today: ByteBuf, tomorrow: ByteBuf }\nfn data(n: i32) -> ByteBuf {\n    let mut b = new();\n    try_resize(&mut b, n, 7u8);\n    return b;\n}\nfn read(value: Inbox) -> ByteBuf {\n    let buf = value.today;\n    if len(&value.tomorrow) != 512 {return new();}\n    return buf;\n}\nfn main() -> i32 {\n    let mut p = Inbox { today: data(42), tomorrow: data(512) };\n    for i in 0..64 {\n        let current = p.today;\n        p.today = p.tomorrow;\n        if len(&p.today) != 512 || len(&current) != 42 { return -1; }\n        p.tomorrow = p.today;\n        p.today = current;\n    }\n    let buf = read(p);\n    return len(&buf);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-enums",
+      "section": "Partial record moves",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::try_resize;\nenum Choice { Empty, Data(ByteBuf) }\nstruct Packet { item: Choice, code: i32 }\nfn make() -> Packet {\n    let mut data = new();\n    try_resize(&mut data, 40, 7u8);\n    return Packet { item: Choice::Data(data), code: 2 };\n}\nfn main() -> i32 {\n    let mut p = make();\n    let value = p.item;\n    p = make();\n    match value {\n        Choice::Empty => { return -1; },\n        Choice::Data(bytes) => { return len(&bytes) + p.code; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-packet",
+      "section": "Partial record moves",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::try_resize;\nenum Choice { Empty, Data(ByteBuf) }\nstruct Packet { item: Choice, code: i32 }\nstruct Envelope { packet: Packet, id: i32 }\nfn make() -> Envelope {\n    let mut data = new();\n    try_resize(&mut data, 39, 7u8);\n    let value = Packet { item: Choice::Data(data), code: 2 };\n    return Envelope { packet: value, id: 1 };\n}\nfn main() -> i32 {\n    let mut envelope = make();\n    let value = envelope.packet;\n    let id = envelope.id;\n    envelope.packet = Packet { item: Choice::Empty, code: 0 };\n    let payload = value.item;\n    match payload {\n        Choice::Empty => { return -1; },\n        Choice::Data(bytes) => { return len(&bytes) + value.code + id; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-vectors",
+      "section": "Partial record moves",
+      "source": "use alloc::vec::Vec;\nuse alloc::vec::new;\nuse alloc::vec::try_reserve;\nuse alloc::vec::push_reserved;\nuse alloc::vec::pop_last;\nuse alloc::bytes::new as bytes_new;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::try_resize;\nuse alloc::bytes::len;\nstruct Packet { data: ByteBuf, n: i32 }\nfn load(n: i32) -> ByteBuf {\n    let mut b = bytes_new();\n    try_resize(&mut b, n, 3u8);\n    return b;\n}\nenum Choice { Data(ByteBuf), Missing }\nstruct Bag { rows: Vec<Packet>, extras: Vec<Choice> }\nfn packets() -> Vec<Packet> {\n    let mut q = new::<Packet>();\n    try_reserve(&mut q, 2);\n    push_reserved(&mut q, Packet { data: load(256), n: 1 });\n    push_reserved(&mut q, Packet { data: load(20), n: 2 });\n    return q;\n}\nfn extras() -> Vec<Choice> {\n    let mut q = new::<Choice>();\n    try_reserve(&mut q, 2);\n    push_reserved(&mut q, Choice::Data(load(20)));\n    push_reserved(&mut q, Choice::Missing);\n    return q;\n}\nfn main() -> i32 {\n    let mut bag = Bag { rows: packets(), extras: extras() };\n    for i in 0..45 {\n        let mut queue = bag.rows;\n        let top = pop_last(&mut queue);\n        if len(&top.data) != 20 { return -3; }\n        bag.rows = packets();\n    }\n    let mut more = bag.extras;\n    let item = pop_last(&mut bag.rows);\n    let skip = pop_last(&mut more);\n    match pop_last(&mut more) {\n        Choice::Missing => { return -1; },\n        Choice::Data(bytes) => { return len(&bytes) + item.n + len(&item.data); },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-option",
+      "section": "Partial record moves",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::try_resize;\nuse alloc::bytes::new;\nuse alloc::bytes::len;\nenum Option<T> { None, Some(T) }\nstruct Record { value: Option<ByteBuf>, extra: ByteBuf }\nfn data(n: i32) -> ByteBuf {\n    let mut b = new();\n    try_resize(&mut b,n,9u8);\n    return b;\n}\nfn take(r: Record) -> Option<i32> {\n    let bytes = r.value?;\n    return Option::Some(len(&bytes) + len(&r.extra));\n}\nfn main() -> i32 {\n    for i in 0..64 {\n        match take(Record { value: Option::<ByteBuf>::None, extra: data(512) }) {\n            Option::None => {},\n            Option::Some(n) => { return -1; },\n        }\n    }\n    match take(Record { value: Option::Some(data(22)), extra: data(20) }) {\n        Option::None => { return -2; },\n        Option::Some(n) => { return n; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "move-field-unavailable",
+      "section": "Partial record moves",
+      "source": "struct P{x:i32}struct H{p:P,q:P}\nfn main()->i32{let mut h=H{p:P{x:20},q:P{x:22}};let a=h.p;return h.p.x;}\n",
+      "reject": "E0310",
+      "at": "h.p.x"
+    },
+    {
+      "name": "move-field-ancestor",
+      "section": "Partial record moves",
+      "source": "struct P{x:i32}struct H{p:P,q:P}\nfn main()->i32{let mut h=H{p:P{x:20},q:P{x:22}};let a=h.p;let b=h;return b.q.x;}\n",
+      "reject": "E0310",
+      "at": "h;return b"
+    },
+    {
+      "name": "move-field-child-write",
+      "section": "Partial record moves",
+      "source": "struct P{x:i32}struct H{p:P,q:P}\nfn main()->i32{let mut h=H{p:P{x:20},q:P{x:22}};let a=h.p;h.p.x=42;return 0;}\n",
+      "reject": "E0310",
+      "at": "h.p.x"
+    },
+    {
+      "name": "move-field-branch-join",
+      "section": "Partial record moves",
+      "source": "struct P{x:i32}struct H{p:P,q:P}\nfn main()->i32{let mut h=H{p:P{x:20},q:P{x:22}};if true{let a=h.p;}return h.p.x;}\n",
+      "reject": "E0310",
+      "at": "h.p.x"
+    },
+    {
+      "name": "move-field-backedge",
+      "section": "Partial record moves",
+      "source": "struct P{x:i32}struct H{p:P,q:P}\nfn main()->i32{let mut h=H{p:P{x:20},q:P{x:22}};for i in 0..2{let a=h.p;}return 0;}\n",
+      "reject": "E0310",
+      "at": "h.p;"
+    },
+    {
+      "name": "move-field-loan",
+      "section": "Partial record moves",
+      "source": "struct P{x:i32}struct H{p:P,q:P}\nfn main()->i32{let mut h=H{p:P{x:20},q:P{x:22}};let a=&h.p;let b=h.p;return b.x;}\n",
+      "reject": "E0311",
+      "at": "h.p;return"
+    },
+    {
+      "name": "return-borrow-add",
+      "section": "Reference results",
+      "source": "struct Point { x: i32 }\nstruct Pair { left: Point, right: Point }\n\nfn first(pair: &mut Pair) -> &mut Point {\n    return &mut pair.left;\n}\n\nfn add_right(pair: &mut Pair) -> () {\n    let point = first(&mut *pair);\n    point.x = point.x + pair.right.x;\n    return;\n}\n\nfn main() -> i32 {\n    let mut pair = Pair { left: Point { x: 20 }, right: Point { x: 22 } };\n    add_right(&mut pair);\n    return pair.left.x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-bytes",
+      "section": "Reference results",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::try_resize;\nuse alloc::bytes::len;\nstruct Packet { bytes: ByteBuf, code: i32 }\nfn data(p: &mut Packet) -> &mut ByteBuf { return &mut p.bytes; }\nfn main() -> i32 {\n    let mut p = Packet { bytes: new(), code: 2 };\n    if true {\n        let buf = data(&mut p);\n        try_resize(&mut *buf, 40, 7u8);\n    }\n    return len(&p.bytes) + p.code;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-exclusive",
+      "section": "Reference results",
+      "source": "struct Point { x: i32 }\nstruct Pair { a: Point, b: Point }\nfn first(p: &mut Pair) -> &mut Point {\n    return &mut p.a;\n}\nfn bump(p: &mut Point) -> () {\n    p.x = p.x + 1;\n    return;\n}\nfn adjust(pair: &mut Pair) -> () {\n    let left = first(&mut *pair);\n    bump(&mut *left);\n    left.x = left.x + 1;\n    return;\n}\nfn main() -> i32 {\n    let mut pair = Pair { a: Point { x: 1 }, b: Point { x: 20 } };\n    if true {\n        let p: &mut Point = first(&mut pair);\n        p.x = 20;\n        pair.b.x = 20;\n    }\n    adjust(&mut pair);\n    return pair.a.x + pair.b.x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-generic",
+      "section": "Reference results",
+      "source": "struct Holder<T> { item: T, other: i32 }\nstruct Point { x: i32 }\nfn get<T>(v: &Holder<T>) -> &T { return &v.item; }\nfn read(v: &Holder<Point>) -> i32 {\n    let point = get(&*v);\n    return point.x;\n}\nfn main() -> i32 {\n    let h = Holder { item: Point { x: 21 }, other: 0 };\n    let p = get(&h);\n    return p.x + read(&h);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-identity",
+      "section": "Reference results",
+      "source": "struct Value { n: i32 }\nfn same(v: &Value) -> &Value { return &*v; }\nfn same_mut(v: &mut Value) -> &mut Value { return &mut *v; }\nfn main() -> i32 {\n    let mut value = Value { n: 10 };\n    for i in 0..16 {\n        let current = same_mut(&mut value);\n        current.n = current.n + 2;\n    }\n    let a = same(&value);\n    let b = same(&*a);\n    return b.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-nested",
+      "section": "Reference results",
+      "source": "struct Leaf { n: i32 }\nstruct Branch { a: Leaf, b: Leaf }\nstruct Tree { branch: Branch, middle: i32 }\nfn leaf(tree: &Tree) -> &Leaf { return &*tree.branch.a; }\nfn update(tree: &mut Tree) -> &mut Leaf { return &mut *tree.branch.b; }\nfn main() -> i32 {\n    let mut tree = Tree { branch: Branch { a: Leaf { n: 20 }, b: Leaf { n: 0 } }, middle: 1 };\n    let a = leaf(&tree);\n    let b = update(&mut tree);\n    b.n = a.n + tree.middle + 1;\n    return a.n + b.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-shared",
+      "section": "Reference results",
+      "source": "struct Point { n: i32 }\nstruct Pair { left: Point, right: Point }\nfn left(pair: &Pair) -> &Point {\n    return &pair.left;\n}\nfn value(p: &Point) -> i32 {\n    return p.n;\n}\nfn main() -> i32 {\n    let pair = Pair { left: Point { n: 20 }, right: Point { n: 22 } };\n    let a = left(&pair);\n    let b: &Point = left(&pair);\n    if a.n != value(&*b) { return 1; }\n    let other = pair.right;\n    return a.n + other.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-cross-module",
+      "section": "Reference results",
+      "source": "mod helper;\nuse crate::helper::first;\nfn main() -> i32 {\n    let mut r = crate::helper::make();\n    let x = first(&r);\n    let y = crate::helper::second(&mut r);\n    return x.x + y.x;\n}\n",
+      "helper": "pub struct P { pub x: i32 }\npub struct R { a: P, b: P }\npub fn make() -> R { return R { a: P { x: 20 }, b: P { x: 22 } }; }\npub fn first(r: &R) -> &P { return &r.a; }\npub fn second(r: &mut R) -> &mut P { return &mut r.b; }\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-private",
+      "section": "Reference results",
+      "source": "mod helper;\nfn bad(r:&crate::helper::R)->&crate::helper::P{return &r.a;}\nfn main()->i32{return 0;}\n",
+      "helper": "pub struct P { pub x: i32 }\npub struct R { a: P, b: P }\npub fn make() -> R { return R { a: P { x: 20 }, b: P { x: 22 } }; }\npub fn first(r: &R) -> &P { return &r.a; }\npub fn second(r: &mut R) -> &mut P { return &mut r.b; }\n",
+      "reject": "E0206",
+      "at": "a;}"
+    },
+    {
+      "name": "return-borrow-local",
+      "section": "Reference results",
+      "source": "struct P{x:i32}\nfn bad(p:&P)->&P{let temp=P{x:42};return &temp;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0312",
+      "at": "&P{let"
+    },
+    {
+      "name": "return-borrow-generic-unused",
+      "section": "Reference results",
+      "source": "struct H<T>{a:T}\nfn bad<T>(p:&H<T>)->&T{let n=20;return &p.a;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0312",
+      "at": "&T{let"
+    },
+    {
+      "name": "return-borrow-permission",
+      "section": "Reference results",
+      "source": "struct P{x:i32}\nfn bad(p:&P)->&mut P{return &mut *p;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0312",
+      "at": "&mut *p"
+    },
+    {
+      "name": "return-borrow-type",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P}\nfn bad(p:&R)->&Q{return &p.a;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0300",
+      "at": "&p.a"
+    },
+    {
+      "name": "return-borrow-alias-write",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left(&r);r.a.x=3;return x.x;}\n",
+      "reject": "E0311",
+      "at": "r.a.x"
+    },
+    {
+      "name": "return-borrow-alias-replace",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left_mut(&mut r);r.a=P{x:3};return x.x;}\n",
+      "reject": "E0311",
+      "at": "r.a"
+    },
+    {
+      "name": "return-borrow-alias-whole",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left_mut(&mut r);let p=&r;return p.b.x;}\n",
+      "reject": "E0311",
+      "at": "&r"
+    },
+    {
+      "name": "return-borrow-move-first",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let y=r.a;let x=left(&r);return x.x;}\n",
+      "reject": "E0310",
+      "at": "left(&r)"
+    },
+    {
+      "name": "return-borrow-discard",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};left(&r);return 0;}\n",
+      "reject": "E0312",
+      "at": "left(&r)"
+    },
+    {
+      "name": "return-borrow-wrong-mode",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left(&mut r);return x.x;}\n",
+      "reject": "E0300",
+      "at": "left(&mut r)"
     }
   ]
 }

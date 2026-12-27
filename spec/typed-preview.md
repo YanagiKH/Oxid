@@ -832,17 +832,26 @@ later initializer expressions. Constructors require every field exactly once;
 only the completed outer record becomes available. For an empty array field,
 move an explicitly annotated zero-length local; `field: []` does not infer a type.
 
-Paths from a named root may read or write a scalar or Copy record, index a
-contained fixed scalar array, or call its `len()`. Visibility is checked at every intermediate and final
+A named root supports reads of scalars and Copy records, writes to fields,
+indexing a contained fixed scalar array and calling its `len()`.
+Visibility is checked at every intermediate and final
 field. The root must remain available. A helper may borrow a whole record or a
 record field; active field loans permit access to different fields under the
 [field borrowing rules](../rfcs/0067-disjoint-field-borrows.md). Whole-record
 access retains the existing parent-suspension rules.
 
-Individual fields cannot be moved. Only scalars and checked Copy records
-support independent field replacement.
-Use a complete record pattern below to transfer fields into new bindings,
-or replace the complete outer record.
+A field assignment replaces a complete value of the declared field type.
+Evaluate the right-hand side once, then require a live mutable root or an
+exclusive reference and reject any overlapping loan. A non-Copy value moves
+into the field. Validate the incoming value before releasing the previous
+contents, including any resources in the active enum payload or vector
+elements. The root remains initialized. A loan of a disjoint field stays
+valid. A write cannot restore a moved root.
+
+Reading a non-Copy field by value moves that field out of its owner.
+The [partial move rules](#partial-record-moves) apply. A reference only
+permits reads by value of scalars and checked Copy fields.
+
 Call-only field and contained-array slice borrows retain the outer owner's
 lifetime and cleanup authority. Partial initialization, arrays of records,
 nested arrays, stored references and temporary/grouped path roots remain
@@ -1086,8 +1095,9 @@ independent whole-program inventories I and W, each at most 8,192, plus unchange
 1 MiB aggregate/live explicit-byte bounds and its other stricter limits; see
 [RFC 0027](../rfcs/0027-native-admission-inventories.md).
 
-Enum borrows, arrays of enums, recursive payloads,
-partial moves, equality, printing and source-visible tags are unavailable.
+Enum borrows, arrays of enums, recursive payloads, partial moves from an
+enum payload without matching, equality, printing and source-visible tags
+are unavailable.
 A match statement produces no value. Guards, wildcard patterns, alternatives
 and nested patterns are unavailable. An enum-returning `main` may check;
 run and native compile still require an original zero-argument bool/i32/unit
@@ -1459,42 +1469,124 @@ fn main() -> i32 {
 }
 ```
 
-Pass, return or replace the complete struct, or consume it with a complete
-record pattern before matching an enum field. Each payload moves once; owned
-resources are released only for the active variant. Nested structs and enums
-share the existing 64-level depth limit and must have finite, acyclic layouts.
-Borrowing an enum directly, storing references and moving just one field out
-of a struct remain unsupported.
+To match an enum field, bind it with `let value = record.item;` or use a
+record pattern. Each payload moves once. Only the active variant releases
+resources. Nested structs and enums share the 64-level depth limit and
+must have finite, acyclic layouts. Borrowing an enum directly and storing
+references remain unsupported.
 
 The joint layout pass uses a separate 8 MiB temporary storage budget before
 allocating its metadata. Native builds validate each complete incoming value
 before transferring fields; generated helper code follows declarations rather
 than expanding every path through shared nested types.
 
-## Record patterns
+## Reference results
 
-Use a complete record pattern to consume a struct and bind its fields:
+A function with one named aggregate reference parameter can return that
+reference or a reference to one of its fields. The body must consist of
+a single `return` with a borrow of the parameter or a nonempty path
+through its record fields. Both `&p.left` and `&*p.left` name a reborrow
+of the parameter here. For exclusive access use `&mut p.left` or
+`&mut *p.left`. The parameter, return type and returned borrow must have
+the same mode. The selected type must match the result exactly.
 
 ```text
-struct Cell<T> { value: T }
-fn take<T>(cell: Cell<T>) -> T {
-    let Cell { value } = cell;
+struct Point { n: i32 }
+struct Pair { left: Point, right: Point }
+fn left(pair: &Pair) -> &Point {
+    return &pair.left;
+}
+fn value(p: &Point) -> i32 {
+    return p.n;
+}
+fn main() -> i32 {
+    let pair = Pair { left: Point { n: 20 }, right: Point { n: 22 } };
+    let a = left(&pair);
+    let b: &Point = left(&pair);
+    if a.n != value(&*b) { return 1; }
+    let other = pair.right;
+    return a.n + other.n;
+}
+```
+
+The initializer of a local `let` calls the function with a whole borrowed
+owner or an explicit reborrow. The selected path becomes a local loan
+of the caller, with the same lifetime, aliasing and cleanup rules as a
+direct field borrow. The declaration determines the path. Its fields
+are resolved with the declaring module's permissions, and a public
+signature can only expose types visible to its callers. The function
+creates no runtime frame or independent storage for this selection.
+An identity result borrows the whole input. In generic definitions a
+call can conservatively keep the entire argument borrowed.
+
+The result can refer to a record, buffer, file or supported vector.
+It cannot refer to a temporary, a local owner, a scalar, an enum, a
+slice or an indexed element. Multiple inputs, conditional selection,
+other statements in the function body, storing references inside
+records and immediate use as another call's argument are unsupported.
+
+## Partial record moves
+
+A non-Copy field can move out of a named owned record, including an
+immutable binding or a by-value parameter. The field must be visible,
+initialized and free of overlapping loans. A disjoint field remains usable.
+
+```text
+struct Part { n: i32 }
+struct Pair { first: Part, second: Part }
+fn sum(pair: Pair) -> i32 { return pair.first.n + pair.second.n; }
+fn main() -> i32 {
+    let mut p = Pair { first: Part { n: 20 }, second: Part { n: 22 } };
+    let first = p.first;
+    p.first = p.second;
+    p.second = first;
+    return sum(p);
+}
+```
+
+After a move, access to the moved path, any descendant or any enclosing
+value fails with E0310. This includes borrowing the whole record. Assigning
+a complete value to the missing field or an enclosing mutable place restores
+the covered fields. A write inside a missing field cannot restore it. A
+whole-owner move still requires replacement of the entire owner.
+
+A use requires initialization on every path reaching it, including loop
+backedges and early exits. Generic bodies check the same path relationships
+before instantiation. An unconstrained type parameter is treated as move-only.
+A `Copy` bound permits repeated reads. Checking a concrete instantiation
+also enforces field visibility, exact type identity and loan permissions.
+
+The selected value transfers once. Moving a field does not change the
+lifetime of a disjoint loan. Cleanup of the old owner releases only the
+resources it still owns, including on early return and runtime failure.
+References and indexed elements never grant permission to move a field.
+
+## Record patterns
+
+Use a record pattern to bind fields from a struct. A final `..` omits any
+remaining fields. Without it the pattern must name every field.
+
+```text
+struct Pair<A, B> { first: A, second: B }
+fn take<A, B>(pair: Pair<A, B>) -> A {
+    let Pair { first: value, .. } = pair;
     return value;
 }
 ```
 
-Every field must appear exactly once. Fields can appear in any order and can
+Name each selected field once. Fields can appear in any order and can
 be renamed, as in `let Pair { second: right, first: left } = pair;`.
 Bindings are immutable and their types come from the initializer, including
-generic arguments. Qualified struct names and field visibility follow the
-same rules as construction.
+generic arguments. Qualified struct names and named fields require the same
+visibility as in a constructor. Private fields can be omitted.
 
-The initializer runs once. The pattern consumes the complete struct; the old
-binding is unavailable afterward. Owned fields transfer to separate bindings,
-and unused bindings release their resources at the end of their scope. Scalar
-fields retain their concrete scalar behavior. `let Empty {} = value;` consumes
-an empty struct. Reference initializers, partial patterns with `..`, nested
-patterns and `let mut` patterns are not supported.
+The initializer runs once. A non-Copy value moves into the pattern, so the
+previous binding becomes unavailable even with `..`. A Copy value remains
+usable. Selected owned fields transfer to separate bindings. Omitted owned
+fields are released in reverse declaration order before the next statement.
+No name or reference is introduced for them. `let Pair { .. } = pair;`
+selects nothing. `let Empty {} = value;` consumes an empty struct.
+Reference initializers, nested patterns and `let mut` patterns are unsupported.
 
 ## Grammar
 
@@ -1568,7 +1660,8 @@ array_base     := name | field_path
 decimal        := ASCII_DIGIT+
 byte_string    := "b" '"' byte_string_contents '"'
 field_inits    := name ":" expression ("," name ":" expression)* ","?
-record_bindings := record_binding ("," record_binding)* ","?
+record_bindings := ".." ","?
+                 | record_binding ("," record_binding)* ("," (".." ","?)?)?
 record_binding := name (":" name)?
 arguments      := argument ("," argument)*
 argument       := expression | borrow_argument
@@ -1835,8 +1928,9 @@ borrowed independently within the block.
 An annotation must match the borrow mode and either preserve the source type
 or select a compatible [slice view](#local-slice-bindings). Early
 returns and loop exits release references in reverse declaration order before
-ending owner storage. This does not add reference returns, references stored
-inside values or lifetimes shortened to the last use.
+ending owner storage. A [reference result](#reference-results) creates
+a local borrow in the caller. References cannot be stored inside values.
+Their lifetimes do not shorten to the last use.
 
 The owned contract is [RFC 0014](../rfcs/0014-owned-structs-call-borrows.md).
 Type names have a separate namespace from functions/locals; fields belong to
@@ -1851,7 +1945,8 @@ defaults, shorthand fields, spread/update syntax or implicit conversions.
 | Form | Contract |
 | --- | --- |
 | `let b = a;`, `consume(a)`, `return a;`, discarded `a;` | Move the complete owned value; the source becomes unavailable |
-| `a.field` or reference parameter `p.field` | Copy a scalar or a checked Copy record without moving the owner |
+| `a.field` from an owner | Copy a scalar or checked Copy record, or move a non-Copy field |
+| `p.field` from a reference | Copy a scalar or a checked Copy record |
 | `a.field = rhs;` | Evaluate RHS first, then require an available mutable owner or exclusive reference permission |
 | `let mut a = expr; a = replacement;` | Evaluate replacement fully, then replace the complete value of the same nominal type |
 | Reinitialize a moved mutable owner | Allowed by whole replacement; field writes cannot restore a moved owner |
@@ -1893,9 +1988,9 @@ whereas `a.field = consume(a);` fails when the final target is unavailable.
 Earlier moves and writes are not rolled back if a later operation fails; an
 unpaid store performs no write.
 
-Partial moves, individual aggregate-field extraction/replacement, aggregate
-equality, stored or returned references, scalar/field/temporary borrows, general dereference,
-reference coercions, mutable parameter bindings, heap resources and user
+Moving out through a reference, aggregate equality, stored or returned
+references, scalar or temporary borrows, general
+dereference, reference coercions, mutable parameter bindings and user
 destructors remain unavailable.
 
 The [Batch pilot](../fixtures/owned_source/batch.ox) combines nested loops,
@@ -2294,12 +2389,15 @@ as defined above, and r be the call's number of borrowed arguments:
 | Array/slice length | `1` before consumer validation and result |
 | Bounded stdin core, capacity C and A attempted reads | `4 + C + A`; result construction and commit prepaid |
 | Bounded stdout core, capacity C and A attempted writes | `4 + C + A`; validation/staging and infallible result commit prepaid |
-| Whole replacement or checked Copy record read/write | `1 + 2w` |
-| Complete record pattern with K owned fields | `1 + 2w + K`, after scalar field reads |
+| Whole replacement, non-Copy field move or replacement (field width), or checked Copy record read/write | `1 + 2w` |
+| Record pattern with K owned fields, including omitted fields | `1 + 2w + K`, after scalar field reads |
 | OpenCall | `1 + owned_argument_count` |
 | Invoke | `1 + argc + X(callee) + sum(owned_argument_widths) + r(r-1)/2` |
 | Scalar return | `1 + P + L + C + R` |
 | Owned return | `scalar_return_charge + w(returned_owner)` |
+
+Omitted owned fields incur the same storage and cleanup charges as named
+owned fields. Omitted scalars need no field read.
 
 Array literal operands retain their own left-to-right evaluation costs before
 construction. Indexed writes evaluate the complete RHS before the index;
@@ -2464,8 +2562,8 @@ identities, resource gates and source-free native execution. The historical
 [raw-consumer report](../docs/architecture/owned-consumers-validation.md) remains
 evidence for its own raw fixtures and frozen snapshot. Its counts, fuel and
 artifact hashes are not source-integration results. Ownership foundations are
-one experimental capability; stored-reference lifetimes, partial moves,
-field-disjoint loans, heap/drop semantics, unsafe/FFI contracts and complete
+an experimental capability. Stored-reference lifetimes, user-defined
+destructors, unsafe/FFI contracts and complete
 static-core or v1.0 qualification remain open.
 
 ## Experimental source-scale lexical provider
