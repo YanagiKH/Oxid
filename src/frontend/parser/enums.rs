@@ -397,7 +397,7 @@ impl Parser<'_> {
     pub(super) fn match_statement(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
-        return_application: Option<GenericApplicationId>,
+        return_context: ReturnContext,
         depth: usize,
         start: usize,
     ) -> Result<Stmt, Box<Diagnostic>> {
@@ -478,7 +478,7 @@ impl Parser<'_> {
             }
             let body = self.block(
                 blocks,
-                return_application,
+                return_context,
                 depth,
                 "match arm requires a braced block",
             )?;
@@ -513,13 +513,13 @@ impl Parser<'_> {
     pub(super) fn propagation(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
-        return_application: Option<GenericApplicationId>,
+        return_context: ReturnContext,
         depth: usize,
         span: Span,
         operator: Span,
         mut statement: StmtKind,
     ) -> Result<Stmt, Box<Diagnostic>> {
-        let Some(application) = return_application else {
+        let ReturnContext::Application(application) = return_context else {
             return Err(self.diagnostic(
                 "E0300",
                 "parse",

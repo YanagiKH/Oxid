@@ -1,4 +1,4 @@
-//! Resolve a closed set of private Rust modules before emitting any Oxid.
+//! Resolve a closed set of Rust modules and library paths before emitting any Oxid.
 use super::{emit_function, name, read_file, Unsupported};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,7 +28,11 @@ struct Graph {
     symbols: BTreeMap<Key, Symbol>,
     functions: Vec<(Key, ItemFn)>,
     reserved: BTreeSet<String>,
+    local_names: BTreeMap<String, String>,
     modules: usize,
+    // A Cargo key begins with its owning crate. A standalone module has
+    // no such component. Only the selected crate exports root functions.
+    dependencies: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 // Include locals, even those defined in later files. Flattening a private
@@ -92,6 +96,18 @@ fn import(item: syn::ItemUse) -> Unsupported<(String, Key)> {
 }
 
 impl Graph {
+    fn root_depth(&self) -> usize {
+        usize::from(!self.dependencies.is_empty())
+    }
+
+    fn entry_root(&self, module: &[String]) -> bool {
+        module.is_empty() || (module.len() == 1 && self.entry_crate(module))
+    }
+
+    fn entry_crate(&self, key: &[String]) -> bool {
+        !self.dependencies.is_empty() && key.first().is_some_and(|s| s == super::libraries::ENTRY)
+    }
+
     fn define(&mut self, key: &Key, public: bool, kind: Kind) -> Result<(), String> {
         if self
             .symbols
@@ -120,13 +136,13 @@ impl Graph {
                 Item::Mod(m) => {
                     let key = child(parent, &m.ident)?;
                     let public = public(&m.vis)?;
-                    if m.unsafety.is_some() || (public && parent.is_empty()) {
+                    if m.unsafety.is_some() || (public && self.entry_root(parent)) {
                         return Err(
                             "unsafe modules and public root modules require manual review".into(),
                         );
                     }
                     self.modules += 1;
-                    if self.modules > MAX_MODULES || key.len() > MAX_DEPTH {
+                    if self.modules > MAX_MODULES || key.len() > MAX_DEPTH + self.root_depth() {
                         return Err("use at most 32 modules and 8 levels of nesting".into());
                     }
                     self.define(&key, public, Kind::Module)?;
@@ -177,11 +193,11 @@ impl Graph {
         }
         let mut signatures = BTreeMap::new();
         for (key, function) in &self.functions {
-            let mut emitted = key.join("_");
+            let mut emitted = key[usize::from(self.entry_crate(key))..].join("_");
             if emitted.len() > 256 {
                 return Err("shorten the module or function name".into());
             }
-            if key.len() > 1 {
+            if !self.entry_root(&key[..key.len() - 1]) {
                 let base = emitted.clone();
                 let mut suffix = 0;
                 while !self.reserved.insert(emitted.clone()) {
@@ -192,6 +208,24 @@ impl Graph {
             signatures.insert(emitted.clone(), function.sig.inputs.len());
             self.symbols.get_mut(key).unwrap().kind = Kind::Function(emitted);
         }
+        // A dependency's locals can have the same name as a root function.
+        // Oxid checks both in one namespace, so reserve fresh spellings for
+        // those locals after choosing every flattened function name.
+        if !self.dependencies.is_empty() {
+            let mut suffix = 0;
+            for (key, _) in &self.functions {
+                if self.entry_root(&key[..key.len() - 1]) {
+                    let local = loop {
+                        suffix += 1;
+                        let candidate = format!("local_{suffix}");
+                        if self.reserved.insert(candidate.clone()) {
+                            break candidate;
+                        }
+                    };
+                    self.local_names.insert(key[key.len() - 1].clone(), local);
+                }
+            }
+        }
         Ok(signatures)
     }
 
@@ -200,13 +234,30 @@ impl Graph {
         let mut parts = path;
         match parts.first().map(String::as_str) {
             Some("crate") => {
-                prefix.clear();
+                prefix.truncate(self.root_depth());
                 parts = &parts[1..];
             }
             Some("self") => parts = &parts[1..],
             Some("super") => {
                 while parts.first().is_some_and(|s| s == "super") {
-                    prefix.pop().ok_or("super refers above the crate root")?;
+                    if prefix.len() == self.root_depth() {
+                        return Err("super refers above the crate root");
+                    }
+                    prefix.pop();
+                    parts = &parts[1..];
+                }
+            }
+            Some(first) if parts.len() > 1 && self.root_depth() != 0 => {
+                if let Some(target) = self.dependencies[&caller[0]].get(first) {
+                    // A local module with the same spelling changes how a bare
+                    // path resolves. Never pick the dependency by accident.
+                    prefix.push(first.to_owned());
+                    if self.symbols.contains_key(&prefix) {
+                        return Err(
+                            "qualify the local module with self:: or rename the dependency",
+                        );
+                    }
+                    prefix = vec![target.clone()];
                     parts = &parts[1..];
                 }
             }
@@ -243,9 +294,13 @@ pub(super) struct Context<'a> {
     graph: &'a Graph,
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    pub(super) fn local_name(self, id: &str) -> Option<&'a str> {
+        self.graph.local_names.get(id).map(String::as_str)
+    }
+
     pub(super) fn private_helper(self) -> bool {
-        !self.parent.is_empty()
+        !self.graph.entry_root(self.parent)
     }
 
     pub(super) fn callee(self, path: &syn::ExprPath) -> Unsupported<String> {
@@ -269,6 +324,28 @@ pub(super) fn convert(path: &Path, checked: bool) -> Result<String, String> {
     let mut graph = Graph::default();
     exists(path, false)?;
     graph.load(path, path.parent().unwrap_or(Path::new(".")), &[])?;
+    emit(graph, checked)
+}
+
+pub(super) fn libraries(
+    sources: Vec<super::libraries::Library>,
+    checked: bool,
+) -> Result<String, String> {
+    let mut graph = Graph::default();
+    for source in sources {
+        graph
+            .dependencies
+            .insert(source.key.clone(), source.dependencies);
+        let dir = source
+            .path
+            .parent()
+            .ok_or("missing library source directory")?;
+        graph.load(&source.path, dir, &[source.key])?;
+    }
+    emit(graph, checked)
+}
+
+fn emit(mut graph: Graph, checked: bool) -> Result<String, String> {
     let signatures = graph.assign_names()?;
     // Check unused imports too. Resolve the target in the importing module.
     for (key, symbol) in &graph.symbols {
