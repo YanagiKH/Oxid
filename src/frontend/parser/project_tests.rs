@@ -558,7 +558,6 @@ fn checked_segment_count_overflow_precedes_all_admission_and_reserves() {
         tokens: super::super::lexer::lex(file).unwrap(),
         cursor: 0,
         pending_equal: None,
-        return_application: None,
         expressions: Vec::new(),
         paths: Vec::new(),
         path_segments: Vec::new(),
