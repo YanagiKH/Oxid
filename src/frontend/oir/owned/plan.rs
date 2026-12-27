@@ -534,7 +534,12 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             | OwnedInstruction::ConstructComposite { destination, .. } => {
                 1 + self.owner_width(f, *destination)
             }
-            OwnedInstruction::CopyInitialize { source, .. } => 1 + 2 * self.owner_width(f, *source),
+            OwnedInstruction::CopyInitialize { destination, .. }
+            | OwnedInstruction::CopyFieldInitialize { destination, .. }
+            | OwnedInstruction::CopyFieldWrite {
+                source: destination,
+                ..
+            } => 1 + 2 * self.owner_width(f, *destination),
             OwnedInstruction::CopyIndexWrite { source, .. } => {
                 1 + (2 * MAX_CONTAINMENT_DEPTH + 3) * self.owner_width(f, *source)
             }
@@ -970,7 +975,12 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             for statement in f.blocks.iter().flat_map(|block| &block.statements) {
                 // The existing complete operation-cost walk also derives the
                 // final closed policy bit. No second discovery scan or carrier.
-                if matches!(statement.kind, OwnedInstruction::CopyInitialize { .. }) {
+                if matches!(
+                    statement.kind,
+                    OwnedInstruction::CopyInitialize { .. }
+                        | OwnedInstruction::CopyFieldInitialize { .. }
+                        | OwnedInstruction::CopyFieldWrite { .. }
+                ) {
                     result.integer_extension |= 128;
                 }
                 if matches!(

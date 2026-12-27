@@ -384,6 +384,18 @@ enum OwnedInstruction {
         field: FieldId,
         value: Operand,
     },
+    /// Read a nonempty path to a Copy record without moving its parent.
+    CopyFieldInitialize {
+        destination: OwnerPlaceId,
+        base: AccessBase,
+        path: Vec<FieldId>,
+    },
+    /// Replace one Copy field through a writable path. Retain the source.
+    CopyFieldWrite {
+        base: AccessBase,
+        path: Vec<FieldId>,
+        source: OwnerPlaceId,
+    },
     /// A finite checked record copied from a vector element into a new owner.
     CopyIndexInitialize {
         destination: OwnerPlaceId,

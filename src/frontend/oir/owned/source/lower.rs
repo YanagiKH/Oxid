@@ -1653,7 +1653,8 @@ impl<'a, 'b> Walk<'a, 'b> {
                 source::ExprKind::ArrayLiteral { .. } | source::ExprKind::ArrayLength { .. } => {
                     return Err(invariant(span))
                 }
-                source::ExprKind::IndexRead { base, index, .. } => {
+                source::ExprKind::FieldRead { base, .. }
+                | source::ExprKind::IndexRead { base, .. } => {
                     if !self.view.is_copy(record) {
                         return Err(invariant(span));
                     }
@@ -1668,11 +1669,21 @@ impl<'a, 'b> Walk<'a, 'b> {
                         Some(projection) => self.projection_path(projection, span)?,
                         None => Vec::new(),
                     };
-                    let instruction = OwnedInstruction::CopyIndexInitialize {
-                        destination,
-                        base: self.base(base, span)?,
-                        path,
-                        index: self.operand(index)?,
+                    let base = self.base(base, span)?;
+                    let instruction = match expression.kind {
+                        source::ExprKind::IndexRead { index, .. } => {
+                            OwnedInstruction::CopyIndexInitialize {
+                                destination,
+                                base,
+                                path,
+                                index: self.operand(index)?,
+                            }
+                        }
+                        _ => OwnedInstruction::CopyFieldInitialize {
+                            destination,
+                            base,
+                            path,
+                        },
                     };
                     self.statement(instruction, span, span, cause)?;
                     self.set_owned(id, destination);
@@ -2873,7 +2884,13 @@ impl<'a, 'b> Walk<'a, 'b> {
                         .view
                         .statement_projection(block, index)
                         .ok_or_else(|| invariant(s))?;
-                    let kind = if projection.path.len() == 1 {
+                    let kind = if let EvaluatedValue::Owned(source) = self.value(value)? {
+                        OwnedInstruction::CopyFieldWrite {
+                            base: self.base(base, target_span)?,
+                            path: self.projection_path(projection, target_span)?,
+                            source,
+                        }
+                    } else if projection.path.len() == 1 {
                         OwnedInstruction::WriteField {
                             base: self.base(base, target_span)?,
                             field: projection.field,
@@ -2888,6 +2905,9 @@ impl<'a, 'b> Walk<'a, 'b> {
                         }
                     };
                     self.statement(kind, s, target_span, s)?;
+                    if let EvaluatedValue::Owned(source) = self.value(value)? {
+                        self.end_value(source, s, f.expressions[value.0].span, s)?;
+                    }
                 }
                 source::StmtKind::Expr(id) => {
                     if let EvaluatedValue::Owned(owner) = self.value(id)? {

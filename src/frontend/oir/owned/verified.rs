@@ -415,6 +415,7 @@ fn projection_permission<'a, W: PlanWitness>(
         ) if *base == requested && *field == target => (*base, ProjectionAccess::Write),
         (
             OwnedInstruction::ReadProjection { base, path, .. }
+            | OwnedInstruction::CopyFieldInitialize { base, path, .. }
             | OwnedInstruction::CopyIndexInitialize { base, path, .. }
             | OwnedInstruction::ProjectionLength { base, path, .. },
             ProjectionRequest::Path {
@@ -427,6 +428,7 @@ fn projection_permission<'a, W: PlanWitness>(
         }
         (
             OwnedInstruction::WriteProjection { base, path, .. }
+            | OwnedInstruction::CopyFieldWrite { base, path, .. }
             | OwnedInstruction::CopyIndexWrite { base, path, .. },
             ProjectionRequest::Path {
                 base: requested,

@@ -3116,12 +3116,7 @@ impl<'a, 's> Walker<'a, 's> {
             ));
         }
         let ty = self.fields(self.bindings[position].ty, fields)?;
-        // Copy records do not add an aggregate field-extraction producer.
-        // Keep opaque Copy parameters admissible until concrete substitution.
-        if self.abstract_body
-            && matches!(ty, Type::Value(value) if !matches!(value,
-                Value::Concrete(ValueTy::Scalar(_)) | Value::Parameter { copy: true, .. }))
-        {
+        if self.abstract_body && matches!(ty, Type::Value(value) if !self.copy(value)) {
             return Err(error(
                 "cannot move an owned record field in a generic function",
                 fields,
