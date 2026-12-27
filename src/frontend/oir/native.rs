@@ -47,8 +47,8 @@ pub(super) const MAX_HOSTED_FUNCTIONS: usize = 1_024;
 pub(super) const MAX_HOSTED_LOCALS: usize = 32_768;
 pub(super) const MAX_HOSTED_FUNCTION_LOCALS: usize = 2_048;
 pub(super) const MAX_HOSTED_BLOCKS: usize = 16_384;
-const MAX_HOSTED_PROJECT_LOCALS: usize = 6 * MAX_HOSTED_LOCALS;
-const MAX_HOSTED_PROJECT_BLOCKS: usize = 6 * MAX_HOSTED_BLOCKS;
+pub(super) const MAX_HOSTED_PROJECT_LOCALS: usize = 6 * MAX_HOSTED_LOCALS;
+pub(super) const MAX_HOSTED_PROJECT_BLOCKS: usize = 6 * MAX_HOSTED_BLOCKS;
 const MAX_DEPTH: usize = 32;
 const MAX_COST: usize = 100_000;
 

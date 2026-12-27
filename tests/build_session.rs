@@ -577,3 +577,89 @@ fn large_graph_edits_replace_only_the_changed_module() {
     assert_eq!(project.run(), b"260861\n");
     session.finish(false);
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn with_receipt(main: &str) -> String {
+    let imports = r#"use alloc::bytes::ByteBuf;
+use alloc::bytes::new as bytes_new;
+use alloc::vec::new;
+use alloc::vec::try_reserve;
+use alloc::vec::push_reserved;
+use alloc::vec::GrowStatus;
+struct Receipt { cost: i32, bytes: ByteBuf }
+"#;
+    let finish = r#"let mut receipts = new::<Receipt>();
+    let status = try_reserve(&mut receipts, 1);
+    match status {
+        GrowStatus::Ok => {},
+        GrowStatus::CapacityOverflow => { return -1; },
+        GrowStatus::AllocationFailed => { return -2; },
+        GrowStatus::MemoryLimit => { return -3; },
+    }
+    push_reserved(&mut receipts, Receipt { cost: sum, bytes: bytes_new() });
+    let item = &receipts[0];
+    return item.cost;"#;
+    let input = main.replace("return sum;", finish);
+    format!("{imports}{input}")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn hosted_record_vector_does_not_charge_scalar_modules_for_resource_diagnostics() {
+    let project = tariff_project();
+    let main = fs::read_to_string(project.0.join("app/main.ox")).unwrap();
+    project.write("app/main.ox", &with_receipt(&main));
+    let reference = project.command().arg("run").output().unwrap();
+    assert!(reference.status.success(), "{reference:?}");
+    assert_eq!(reference.stdout, b"260860\n");
+    let mut session = project.start(&["--profile=release"]);
+    session.response(true, 89, 0);
+    assert_eq!(project.run(), reference.stdout);
+    session.finish(true);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn hosted_scalar_traps_keep_their_locations_next_to_owned_vectors() {
+    let project = Project::new();
+    project.write(
+        "app/oxid.toml",
+        &format!("{MANIFEST}[execution]\npolicy=\"hosted\"\n"),
+    );
+    let main = with_receipt(
+        "mod math;\nfn main() -> i32 {\n    let sum = crate::math::rate();\n    return sum;\n}\n",
+    );
+    for (expression, code, location) in [
+        ("2147483647 + 1", "E0604", "math.ox:2:23"),
+        ("1 / 0", "E0607", "math.ox:2:14"),
+        ("42", "E0606", "main.ox:20:16"),
+    ] {
+        project.write(
+            "app/math.ox",
+            &format!("pub fn rate() -> i32 {{\n    return {expression};\n}}\n"),
+        );
+        project.write("app/main.ox", &main.replace("receipts[0]", "receipts[1]"));
+        let reference = project.command().arg("run").output().unwrap();
+        assert_eq!(reference.status.code(), Some(1), "{reference:?}");
+        let stderr = String::from_utf8(reference.stderr).unwrap();
+        assert!(
+            stderr.contains(code) && stderr.trim_end().ends_with(location),
+            "{stderr}"
+        );
+        for profile in ["dev", "release"] {
+            let mut session = project.start(&["--profile", profile, "--reproducible"]);
+            session.response(true, 2, 0);
+            session.finish(true);
+            let output = Command::new(project.0.join("app/.oxid/bin/sample"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert_eq!(output.stdout, reference.stdout);
+            let native = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(native.lines().next(), stderr.lines().next());
+            assert!(native.trim_end().ends_with(location), "{native}");
+        }
+    }
+}

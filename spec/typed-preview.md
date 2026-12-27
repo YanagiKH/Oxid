@@ -2337,8 +2337,9 @@ Owned source additionally applies the following inclusive preflight limits:
 | Record fields and enum variants combined | 65,536 |
 | Fixed array length / elements per literal | 1,024 / 1,024 |
 | Checked declaration-table payload / sum of padded declaration layouts | 8 MiB / 1 MiB |
-| Aggregate scalar value/place plus owner slots | 100,000 |
-| Aggregate statements plus merges / expanded ownership events | 100,000 / 100,000 |
+| Scalar value/place plus owner slots | 100,000 per module, 200,000 per program |
+| Statements plus merges | 100,000 per module, 200,000 per program |
+| Expanded ownership events | 100,000 per program |
 | Aggregate blocks | 300,000 |
 | Counted ownership-analysis work | 100,000,000 |
 | Ownership metadata / peak ownership-flow scratch | 32 MiB / 32 MiB |
@@ -2468,12 +2469,13 @@ callee. Limits and runtime errors are specified in
 [hosted native recursion](../rfcs/0058-hosted-native-recursion.md). The bounded
 native policy retains its acyclic call-graph and depth requirements.
 
-Hosted native projects permit up to 2,048 scalar and owner slots per function.
-The program as a whole permits up to 1,024 functions. For scalar programs the
-compiler allows 32,768 slots and 16,384 basic blocks per declaring module, with
-a combined maximum of 196,608 slots and 98,304 blocks. Programs that use owned
-values retain the whole-program limits of 32,768 scalar slots, 16,384 blocks,
-65,536 compiler inventory items and 65,536 owner width cells.
+Hosted native projects permit up to 2,048 scalar and owner slots per function
+and up to 1,024 functions. Each module can use up to 32,768 scalar slots and
+16,384 basic blocks, with a combined limit of 196,608 slots and 98,304 blocks.
+For programs using owned values, compiler inventory items are capped at 65,536
+per module and 393,216 per program. Owner width remains limited to 65,536 cells
+across the program. A call path can still use at most 1 MiB of planned native
+storage, including shared runtime storage.
 All declarations count, including dependencies and unused functions. Per-function,
 verification, metadata, native storage and output limits also apply. See
 [hosted native program sizes](../rfcs/0062-hosted-native-program-size.md).

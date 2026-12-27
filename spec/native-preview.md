@@ -244,17 +244,17 @@ owned return values are permitted only in helpers. Native admission additionally
 requires:
 
 Hosted projects use the larger [program-size limits](../rfcs/0062-hosted-native-program-size.md).
-The remaining storage, verification and output limits below apply to both policies.
+The following limits include every function, even when unused.
 
 | Owned resource | Inclusive maximum |
 | --- | ---: |
 | Scalar slots plus all owner slots per function, `S + O` | 256 bounded, 2,048 hosted |
-| Whole-program compiler inventory items, `I` | 8,192 |
-| Whole-program logical owner-width cells, `W` | 8,192 |
-| Sum of explicit native arena bytes, including any wrapper fuel cell | 1 MiB |
+| Compiler inventory items, `I` | 8,192 bounded. Hosted builds allow 65,536 per module and 393,216 per program |
+| Whole-program logical owner-width cells, `W` | 8,192 bounded, 65,536 hosted |
+| Sum of explicit native arena bytes, including runtime storage | 1 MiB bounded. Hosted builds allow 1 MiB per module and 6 MiB per program |
 | Maximum call-path explicit arena bytes, including any wrapper fuel cell | 1 MiB |
 | Owned diagnostic data, including acyclic overflow diagnostics | 16 MiB |
-| Owned emitted LLVM text, acyclic or guarded | 64 MiB |
+| Owned emitted LLVM text, acyclic or guarded | 64 MiB bounded, 128 MiB hosted |
 
 For each function let S be scalar locals plus mutable places, A all call argument
 descriptors, O all owners, R incoming references, L loans, C calls, and
@@ -288,11 +288,11 @@ through retries and unreachable through ordinary owner extents. Its result,
 scratch, reference pointer and length total 1,044 native bytes; ordinary
 functions reserve no builtin scratch.
 
-Aggregate bytes are `sum_functions(Dnative) + Fwrapper`; live bytes are the
-maximum acyclic call-path sum of Dnative plus Fwrapper. Fwrapper is 8 bytes for
-Process entry or when any function has cyclic or I/O-dependent cost, otherwise
-0. It is added once to each whole-module/path bound, not once per function.
-Both limits remain 1 MiB.
+Aggregate storage counts each function's planned native frame once. For hosted
+builds the compiler also computes a subtotal for each declaring module. Shared
+runtime storage counts once against each applicable total and once per live
+call path. The live limit stays at 1 MiB under both policies. Hosted recursive
+calls reserve their frames before entering a callee.
 The immutable NativeStoragePlan independently reconciles these allocations with
 the verified execution plan before LLVM counting/rendering. Scalar field layout
 is declaration order, bool and unit 1-byte size/alignment, i32 4-byte
