@@ -129,13 +129,13 @@ fn record_composition_exclusions_remain_explicit() {
             "type",
         ),
         (
-            "struct C{} struct R{c:C} fn f()->(){let mut r=R{c:C{}};r.c=C{};return;}",
-            "E0305",
+            "struct C{} struct D{} struct R{c:C} fn f()->(){let mut r=R{c:C{}};r.c=D{};return;}",
+            "E0300",
             "type",
         ),
         (
-            "struct R{a:[i32;1]} fn f()->(){let mut r=R{a:[1]};r.a=[2];return;}",
-            "E0305",
+            "struct R{a:[i32;1]} fn f()->(){let mut r=R{a:[1]};r.a=[2,3];return;}",
+            "E0300",
             "type",
         ),
         (
@@ -327,4 +327,327 @@ fn record_composition_documented_three_module_sample_produces_324() {
     )
     .unwrap();
     project.run("324\n");
+}
+
+#[test]
+fn replacement_respects_availability_nominal_types_and_active_borrows() {
+    let types = "struct P{x:i32}struct H{p:P}";
+    for (body, code, stage) in [
+        ("fn f(h:H)->(){h.p=P{x:2};return;}", "E0304", "type"),
+        ("fn f(h:&H)->(){h.p=P{x:2};return;}", "E0313", "ownership"),
+        (
+            "fn f(h:&mut H,p:P)->(){h.p=p;h.p=p;return;}",
+            "E0310",
+            "ownership",
+        ),
+        ("fn f(h:&mut H)->(){h.p=h.p;return;}", "E0305", "type"),
+        (
+            "fn f()->i32{let mut h=H{p:P{x:0}};let held=&h.p;h.p=P{x:2};return held.x;}",
+            "E0311",
+            "ownership",
+        ),
+        (
+            "fn f()->i32{let mut h=H{p:P{x:0}};let held=&mut h.p;h.p=P{x:2};return held.x;}",
+            "E0311",
+            "ownership",
+        ),
+        (
+            "fn f()->i32{let mut h=H{p:P{x:0}};let moved=h;h.p=P{x:2};return moved.p.x;}",
+            "E0310",
+            "ownership",
+        ),
+    ] {
+        Project::new(&format!("{types}{body}")).reject(code, stage);
+    }
+    Project::new("struct C{} struct R{c:C} fn f()->(){let mut r=R{c:C{}};r.c=C{};return;}fn main()->i32{f();return 42;}").run("42\n");
+    Project::new("struct R{a:[i32;1]} fn f()->(){let mut r=R{a:[1]};r.a=[2];return;}fn main()->i32{f();return 42;}").run("42\n");
+}
+
+const REPLACE_ARRAY: &str = r#"
+struct Packet { data: [i32; 2] }
+fn main() -> i32 {
+    let mut p = Packet { data: [0, 0] };
+    let array = [20,22];
+    p.data = array;
+    return p.data[0] + p.data[1];
+}
+"#;
+
+const REPLACE_RECORD: &str = r#"
+struct Point { x: i32, y: i32 }
+struct Size { n: i32 }
+struct Picture { origin: Point, size: Size }
+fn reset(picture: &mut Picture, point: Point) -> () {
+    picture.origin = point;
+    return;
+}
+fn main() -> i32 {
+    let mut picture = Picture { origin: Point { x: 9, y: 2 }, size: Size { n: 2 } };
+    reset(&mut picture, Point { x: 10, y: 12 });
+    let size = &picture.size;
+    picture.origin = Point { x: picture.origin.x + picture.origin.y, y: 18 };
+    return picture.origin.x + picture.origin.y + size.n;
+}
+"#;
+
+const REPLACE_ORDER: &str = r#"
+struct P { x: i32 }
+struct R { p: P, total: i32 }
+fn update(r: &mut R) -> P {
+    r.p.x = r.p.x + 1;
+    r.total = r.total + r.p.x;
+    return P { x: r.p.x + 2 };
+}
+fn main() -> i32 {
+    let mut r = R { p: P { x: 19 }, total: 0 };
+    r.p = update(&mut r);
+    return r.p.x + r.total;
+}
+"#;
+
+const REPLACE_BYTES: &str = r#"
+use alloc::bytes::new;
+use alloc::bytes::len;
+use alloc::bytes::ByteBuf;
+use alloc::bytes::try_resize;
+struct Packet { data: ByteBuf, mark: i32 }
+struct Inbox { live: Packet, pending: Packet }
+fn load(n: i32) -> ByteBuf {
+    let mut b = new();
+    try_resize(&mut b, n, 7u8);
+    return b;
+}
+fn reset(packet: &mut Packet, data: ByteBuf) -> () {
+    packet.data = data;
+    return;
+}
+fn main() -> i32 {
+    let mut inbox = Inbox { live: Packet { data: load(64), mark: 20 }, pending: Packet { data: load(1), mark: 1 } };
+    for i in 0..64 {
+        inbox.live.data = load(512);
+        if len(&inbox.live.data) != 512 { return -1; }
+        reset(&mut inbox.live, load(20));
+        if len(&inbox.live.data) != 20 { return -2; }
+    }
+    let pending = &inbox.pending;
+    inbox.live = Packet { data: load(20), mark: 20 };
+    return len(&inbox.live.data) + inbox.live.mark + pending.mark + len(&*pending.data);
+}
+"#;
+
+const REPLACE_GENERIC: &str = r#"
+use alloc::bytes::new;
+use alloc::bytes::len;
+use alloc::bytes::ByteBuf;
+use alloc::bytes::try_push;
+struct Cell<T> { value: T }
+enum State<T> { Full(T), Missing }
+fn set<T>(cell: &mut Cell<T>, value: T) -> () {
+    cell.value = value;
+    return;
+}
+fn main() -> i32 {
+    let mut a = Cell { value: 41 };
+    set(&mut a, 40);
+    let mut b = Cell::<State<ByteBuf>> { value: State::Full(new()) };
+    set(&mut b, State::<ByteBuf>::Missing);
+    let mut data = new();
+    try_push(&mut data, 42u8);
+    set(&mut b, State::Full(data));
+    let Cell { value } = b;
+    match value {
+        State::Missing => { return -2; },
+        State::Full(bytes) => { return a.value + len(&bytes) + 1; },
+    }
+}
+"#;
+
+const REPLACE_VECTOR: &str = r#"
+use alloc::vec::new;
+use alloc::vec::try_reserve;
+use alloc::vec::push_reserved;
+use alloc::vec::pop_last;
+use alloc::bytes::new as bytes_new;
+use alloc::bytes::ByteBuf;
+use alloc::bytes::try_resize;
+use alloc::bytes::len;
+struct Packet { data: ByteBuf, n: i32 }
+fn load(n: i32) -> ByteBuf {
+    let mut b = bytes_new();
+    try_resize(&mut b, n, 3u8);
+    return b;
+}
+fn reset(packet: &mut Packet) -> () {
+    packet.data = load(20);
+    return;
+}
+fn main() -> i32 {
+    let mut queue = new::<Packet>();
+    try_reserve(&mut queue, 1);
+    push_reserved(&mut queue, Packet { data: load(3), n: 22 });
+    for i in 0..64 {
+        let entry = &mut queue[0];
+        entry.data = load(512);
+        if len(&*entry.data) != 512 { return -1; }
+        reset(&mut *entry);
+    }
+    let result = pop_last(&mut queue);
+    return result.n + len(&result.data);
+}
+"#;
+
+const REPLACE_ROWS: &str = r#"
+use alloc::vec::Vec;
+use alloc::vec::new;
+use alloc::vec::try_reserve;
+use alloc::vec::push_reserved;
+use alloc::vec::pop_last;
+use alloc::bytes::new as bytes_new;
+use alloc::bytes::ByteBuf;
+use alloc::bytes::try_resize;
+use alloc::bytes::len;
+struct Packet { data: ByteBuf, n: i32 }
+fn load(n: i32) -> ByteBuf {
+    let mut b = bytes_new();
+    try_resize(&mut b, n, 3u8);
+    return b;
+}
+enum Choice { Data(ByteBuf), Missing }
+struct Bag { rows: Vec<Packet>, extras: Vec<Choice> }
+fn packets() -> Vec<Packet> {
+    let mut q = new::<Packet>();
+    try_reserve(&mut q, 2);
+    push_reserved(&mut q, Packet { data: load(256), n: 1 });
+    push_reserved(&mut q, Packet { data: load(20), n: 2 });
+    return q;
+}
+fn extras() -> Vec<Choice> {
+    let mut q = new::<Choice>();
+    try_reserve(&mut q, 2);
+    push_reserved(&mut q, Choice::Data(load(20)));
+    push_reserved(&mut q, Choice::Missing);
+    return q;
+}
+fn main() -> i32 {
+    let mut bag = Bag { rows: packets(), extras: extras() };
+    for i in 0..64 {
+        bag.rows = packets();
+        bag.extras = extras();
+    }
+    let item = pop_last(&mut bag.rows);
+    let skip = pop_last(&mut bag.extras);
+    match pop_last(&mut bag.extras) {
+        Choice::Missing => { return -1; },
+        Choice::Data(bytes) => { return len(&bytes) + item.n + len(&item.data); },
+    }
+}
+"#;
+
+#[cfg(target_os = "linux")]
+const REPLACE_LOCKED: &str = r#"
+use std::fs::try_open_locked;
+use std::fs::OpenResult;
+use std::fs::File;
+struct Guard { file: File }
+fn available(path: &[u8]) -> bool {
+    match try_open_locked(&*path) {
+        OpenResult::Opened(handle) => { return true; },
+        OpenResult::Error(code) => { return false; },
+        OpenResult::MemoryLimit => { return false; },
+        OpenResult::AllocationFailed => { return false; },
+    }
+}
+fn main() -> i32 {
+    let a = b"a.bin";
+    let b = b"b.bin";
+    match try_open_locked(&a) {
+        OpenResult::Opened(first) => {
+            let mut active = Guard { file: first };
+            match try_open_locked(&b) {
+                OpenResult::Opened(second) => {
+                    if available(&a) { return -1; }
+                    active.file = second;
+                    if !available(&a) { return -2; }
+                    if available(&b) { return -3; }
+                    return 42;
+                },
+                OpenResult::Error(code) => { return -4; },
+                OpenResult::MemoryLimit => { return -5; },
+                OpenResult::AllocationFailed => { return -6; },
+            }
+        },
+        OpenResult::Error(code) => { return -7; },
+        OpenResult::MemoryLimit => { return -8; },
+        OpenResult::AllocationFailed => { return -9; },
+    }
+}
+"#;
+
+const REPLACEMENTS: &[(&str, &str)] = &[
+    ("array", REPLACE_ARRAY),
+    ("nested", REPLACE_RECORD),
+    ("evaluation order", REPLACE_ORDER),
+    ("buffers", REPLACE_BYTES),
+    ("generic", REPLACE_GENERIC),
+    ("pinned element", REPLACE_VECTOR),
+    ("vectors", REPLACE_ROWS),
+    #[cfg(target_os = "linux")]
+    ("file lock", REPLACE_LOCKED),
+];
+
+fn run_replacements(profiles: &[&str]) {
+    for &(name, source) in REPLACEMENTS {
+        for policy in ["bounded", "hosted"] {
+            let p = Project::new(source);
+            let limit = if policy == "hosted" {
+                "heap-limit = 4096\n"
+            } else {
+                ""
+            };
+            fs::write(p.0.join("oxid.toml"), format!(
+                "[project]\nname = \"replacement\"\nedition = \"typed-preview\"\nentry = \"main.ox\"\n\
+                [build]\nentry-mode = \"result\"\n[execution]\npolicy = \"{policy}\"\n{limit}"
+            )).unwrap();
+            let invoke = |args: &[&str]| {
+                Command::new(env!("CARGO_BIN_EXE_oxid"))
+                    .current_dir(&p.0)
+                    .env_remove("OXID_PATH")
+                    .env("OXID_CACHE_DIR", p.0.join("cache"))
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            for &profile in profiles {
+                let context = format!("{name} {policy} {profile}");
+                let output = if profile == "interpreter" {
+                    invoke(&["run"])
+                } else {
+                    let compiled = invoke(&["build", "--profile", profile]);
+                    assert!(compiled.status.success(), "{context} {compiled:?}");
+                    let directory = p.0.join(profile);
+                    fs::create_dir(&directory).unwrap();
+                    let executable = format!("replacement{}", std::env::consts::EXE_SUFFIX);
+                    Command::new(p.0.join(".oxid/bin").join(executable))
+                        .current_dir(directory)
+                        .env_clear()
+                        .output()
+                        .unwrap()
+                };
+                assert!(output.status.success(), "{context} {output:?}");
+                assert_eq!(output.stdout, b"42\n", "{context} {output:?}");
+                assert!(output.stderr.is_empty(), "{context} {output:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn replacement_releases_previous_contents_and_preserves_sibling_borrows() {
+    run_replacements(&["interpreter"]);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn replacement_native_profiles_release_previous_contents_and_preserve_siblings() {
+    run_replacements(&["dev", "release"]);
 }
