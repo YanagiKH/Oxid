@@ -22,14 +22,26 @@ pub(super) struct LoopFrame {
 }
 
 impl Walker<'_, '_> {
+    fn missing(&self, index: usize) -> Result<Missing, Box<Diagnostic>> {
+        let WalkMode::Definition { moved } = &self.mode else {
+            return Err(bad(self.function.name));
+        };
+        moved
+            .get(index)
+            .copied()
+            .ok_or_else(|| bad(self.function.name))
+    }
     pub(super) fn add_move(
         &mut self,
         previous: Moved,
         path: Span,
     ) -> Result<Moved, Box<Diagnostic>> {
-        let index = self.moved_paths.len();
+        let WalkMode::Definition { moved } = &mut self.mode else {
+            return Err(bad(path));
+        };
+        let index = moved.len();
         self.storage.push(
-            &mut self.moved_paths,
+            moved,
             Missing { path, previous },
             self.allocator,
             self.work,
@@ -45,7 +57,7 @@ impl Walker<'_, '_> {
         replacing: bool,
     ) -> Result<bool, Box<Diagnostic>> {
         while let Moved::Partial(index) = moved {
-            let missing = self.moved_paths[index];
+            let missing = self.missing(index)?;
             if let Some(depth) = self.path_order(missing.path, path)? {
                 if !replacing || depth == Ordering::Less {
                     return Ok(true);
@@ -67,7 +79,7 @@ impl Walker<'_, '_> {
         }
         let mut restored = Moved::Available;
         while let Moved::Partial(index) = moved {
-            let missing = self.moved_paths[index];
+            let missing = self.missing(index)?;
             if !self.paths_overlap(missing.path, path)? {
                 restored = self.add_move(restored, missing.path)?;
             }
@@ -90,11 +102,11 @@ impl Walker<'_, '_> {
         // Keep the left index stable when the right-hand set contributes
         // no new unavailable path. Loop saturation relies on this property.
         while let Moved::Partial(index) = right {
-            let missing = self.moved_paths[index];
+            let missing = self.missing(index)?;
             let mut prior = left;
             let mut covered = false;
             while let Moved::Partial(old) = prior {
-                let candidate = self.moved_paths[old];
+                let candidate = self.missing(old)?;
                 if matches!(
                     self.path_order(candidate.path, missing.path)?,
                     Some(Ordering::Less | Ordering::Equal)
@@ -121,7 +133,7 @@ impl Walker<'_, '_> {
         breaks: bool,
         at: Span,
     ) -> Result<(), Box<Diagnostic>> {
-        if !self.abstract_body || !self.reachable {
+        if !self.abstract_body() || !self.reachable {
             return Ok(());
         }
         let index = self
@@ -203,7 +215,7 @@ impl Walker<'_, '_> {
                 exit[position].moved =
                     self.join_moves(exit[position].moved, frame.breaks[position])?;
             }
-            if self.abstract_body && reachable && changed {
+            if self.abstract_body() && reachable && changed {
                 // Availability only decreases at a join. Recheck the next
                 // iteration, allowing assignments to restore values before use.
                 head = next_head;

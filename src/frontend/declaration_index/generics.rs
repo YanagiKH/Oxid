@@ -1834,29 +1834,38 @@ struct Checked {
     constructors: Vec<(ExprId, Value)>,
     matches: Vec<(Span, Value)>,
 }
+// Definitions need the moved paths for abstract ownership checks. Concrete
+// instances need the selected calls for lowering. Their storage is disjoint
+// in time and each vector grows through the same metered allocator.
+enum WalkMode<'a> {
+    Definition {
+        moved: Vec<flow::Missing>,
+    },
+    Instance {
+        plan: &'a mut Plan,
+        id: DefId,
+        calls: Vec<Call>,
+    },
+}
 struct Walker<'a, 's> {
     index: &'a DeclarationIndex<'s>,
     work: &'a WorkMeter,
     allocator: &'a mut Allocator,
     storage: &'a mut Storage,
     nominals: &'a mut Nominals,
-    plan: Option<&'a mut Plan>,
-    instance: Option<DefId>,
+    mode: WalkMode<'a>,
     definition: DefId,
     program: &'s ast::Program,
     function: &'s ast::Function,
     module: ModuleId,
     arguments: Vec<Value>,
     bindings: Vec<Binding>,
-    calls: Vec<Call>,
     types: Vec<(Span, Type)>,
     constructors: Vec<(ExprId, Value)>,
     matches: Vec<(Span, Value)>,
     loans: Vec<Loan>,
-    abstract_body: bool,
     reachable: bool,
     loop_frames: Vec<flow::LoopFrame>,
-    moved_paths: Vec<flow::Missing>,
 }
 
 #[derive(Clone, Copy)]
@@ -1902,25 +1911,32 @@ impl<'a, 's> Walker<'a, 's> {
             work,
             allocator,
             storage,
-            abstract_body: plan.is_none(),
             nominals,
-            plan,
-            instance,
+            mode: match (plan, instance) {
+                (None, None) => WalkMode::Definition { moved: Vec::new() },
+                (Some(plan), Some(id)) => WalkMode::Instance {
+                    plan,
+                    id,
+                    calls: Vec::new(),
+                },
+                _ => return Err(bad(program.functions[key.index].name)),
+            },
             definition,
             program,
             function: &program.functions[key.index],
             module,
             arguments,
             bindings: Vec::new(),
-            calls: Vec::new(),
             types: Vec::new(),
             constructors: Vec::new(),
             matches: Vec::new(),
             loans: Vec::new(),
             reachable: true,
             loop_frames: Vec::new(),
-            moved_paths: Vec::new(),
         })
+    }
+    fn abstract_body(&self) -> bool {
+        matches!(self.mode, WalkMode::Definition { .. })
     }
     fn check(mut self) -> Result<Checked, Box<Diagnostic>> {
         for parameter in &self.function.params {
@@ -1942,16 +1958,19 @@ impl<'a, 's> Walker<'a, 's> {
         if flow.falls && self.ty(self.function.result)? != Type::scalar(Ty::Unit) {
             return Err(error("not all paths return a value", self.function.end));
         }
-        self.calls.sort_unstable_by_key(|call| call.expression.0);
-        if self
-            .calls
+        let mut calls = match self.mode {
+            WalkMode::Definition { .. } => Vec::new(),
+            WalkMode::Instance { calls, .. } => calls,
+        };
+        calls.sort_unstable_by_key(|call| call.expression.0);
+        if calls
             .windows(2)
             .any(|pair| pair[0].expression == pair[1].expression)
         {
             return Err(bad(self.function.name));
         }
         Ok(Checked {
-            calls: self.calls,
+            calls,
             types: self.types,
             constructors: self.constructors,
             matches: self.matches,
@@ -2022,7 +2041,7 @@ impl<'a, 's> Walker<'a, 's> {
         Ok(ty)
     }
     fn exposure(&self, ty: Type, at: Span) -> Result<(), Box<Diagnostic>> {
-        if !self.abstract_body
+        if !self.abstract_body()
             && !self
                 .program
                 .generic_parameters(self.function.name)
@@ -2105,7 +2124,7 @@ impl<'a, 's> Walker<'a, 's> {
             if self.index.sources().text(binding.name)? == spelling
                 && (spelling != "?" || binding.name == name)
             {
-                if self.abstract_body
+                if self.abstract_body()
                     && self.reachable
                     && self.unavailable(binding.moved, path, replacing)?
                 {
@@ -2512,7 +2531,7 @@ impl<'a, 's> Walker<'a, 's> {
                     let expected = self.fields(self.bindings[position].ty, *field)?;
                     let actual = self.expression(*value)?;
                     self.expect(actual, expected, statement.span)?;
-                    if self.abstract_body && self.reachable {
+                    if self.abstract_body() && self.reachable {
                         // The right-hand side may itself have moved this
                         // field, one of its ancestors or the entire owner.
                         let moved = self.bindings[position].moved;
@@ -2539,7 +2558,7 @@ impl<'a, 's> Walker<'a, 's> {
                         ast::MatchInput::Binding(name) => {
                             let position = self.local(name)?;
                             let value = self.bindings[position].ty.value(name)?;
-                            if self.abstract_body && self.reachable {
+                            if self.abstract_body() && self.reachable {
                                 self.bindings[position].moved = flow::Moved::Whole;
                             }
                             (value, name)
@@ -2805,7 +2824,7 @@ impl<'a, 's> Walker<'a, 's> {
                 let position = self.local(*name)?;
                 let ty = self.bindings[position].ty;
                 if let Type::Value(value) = ty {
-                    if self.abstract_body && self.reachable {
+                    if self.abstract_body() && self.reachable {
                         if self.borrow_conflict(position, !self.copy(value), *name)? {
                             return Err(error("value is borrowed", *name));
                         }
@@ -3272,7 +3291,7 @@ impl<'a, 's> Walker<'a, 's> {
         let position = self.local_path(base, read, false)?;
         let root = self.bindings[position];
         let ty = self.fields(root.ty, fields)?;
-        let moving = self.abstract_body && matches!(ty,Type::Value(value) if !self.copy(value));
+        let moving = self.abstract_body() && matches!(ty,Type::Value(value) if !self.copy(value));
         if moving && !matches!(root.ty, Type::Value(_)) {
             return Err(error(
                 "cannot move a field out of a borrowed record",
@@ -3530,7 +3549,7 @@ impl<'a, 's> Walker<'a, 's> {
         write: bool,
         at: Span,
     ) -> Result<bool, Box<Diagnostic>> {
-        if self.abstract_body && self.reachable {
+        if self.abstract_body() && self.reachable {
             for loan in &self.loans {
                 self.work
                     .debit(1, at, "generic active reference comparison")?;
@@ -3617,7 +3636,7 @@ impl<'a, 's> Walker<'a, 's> {
         }
     }
     fn loan(&mut self, name: Span, kind: BorrowKind, at: Span) -> Result<(), Box<Diagnostic>> {
-        if !self.abstract_body || !self.reachable {
+        if !self.abstract_body() || !self.reachable {
             return Ok(());
         }
         let binding = self.place(name)?.0;
@@ -3688,9 +3707,9 @@ impl<'a, 's> Walker<'a, 's> {
                 let actual = self.argument(argument)?;
                 self.expect(actual, Type::concrete(expected), at)?;
             }
-            if self.plan.is_some() {
+            if let WalkMode::Instance { calls, .. } = &mut self.mode {
                 self.storage.push(
-                    &mut self.calls,
+                    calls,
                     Call {
                         expression,
                         template: definition,
@@ -3767,7 +3786,7 @@ impl<'a, 's> Walker<'a, 's> {
                 return Err(error("type argument does not satisfy Copy", at));
             }
             formal_arguments[position] = value;
-            if self.plan.is_some() {
+            if !self.abstract_body() {
                 if !self.nominals.concrete(value) {
                     return Err(bad(at));
                 }
@@ -3799,14 +3818,11 @@ impl<'a, 's> Walker<'a, 's> {
                 0,
             )?
         };
-        if let Some(plan) = self.plan.as_deref_mut() {
+        if let WalkMode::Instance { plan, id, calls } = &mut self.mode {
             let target = if type_parameters.is_empty() {
                 plan.non_generic(definition).ok_or_else(|| bad(at))?
             } else {
-                let depth = self
-                    .instance
-                    .and_then(|id| plan.instances.get(id.0))
-                    .map_or(1, |instance| instance.depth + 1);
+                let depth = plan.instances.get(id.0).ok_or_else(|| bad(at))?.depth + 1;
                 plan.instantiate(
                     definition,
                     concrete,
@@ -3818,7 +3834,7 @@ impl<'a, 's> Walker<'a, 's> {
                 )?
             };
             self.storage.push(
-                &mut self.calls,
+                calls,
                 Call {
                     expression,
                     template: definition,
@@ -3928,7 +3944,7 @@ impl<'a, 's> Walker<'a, 's> {
             };
             self.expect(actual, parameters[position], at)?;
         }
-        if let Some(plan) = self.plan.as_deref_mut() {
+        if let WalkMode::Instance { plan, calls, .. } = &mut self.mode {
             let value = element.value();
             let key = match value {
                 Value::Concrete(ValueTy::Scalar(ty)) => vector::Function::new(operation, ty),
@@ -3944,7 +3960,7 @@ impl<'a, 's> Walker<'a, 's> {
             .ok_or_else(|| bad(at))?;
             plan.register_vector(key, self.storage, self.allocator, self.work, at)?;
             self.storage.push(
-                &mut self.calls,
+                calls,
                 Call {
                     expression,
                     template,

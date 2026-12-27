@@ -1290,7 +1290,7 @@ impl<'a, 's> Walker<'a, 's> {
             };
             self.expect(actual, parameters[position], at)?;
         }
-        if self.plan.is_some() {
+        if let WalkMode::Instance { id, calls, .. } = &mut self.mode {
             let mut builtin = 0u8;
             let root = match element {
                 Element::OwnedRecordApplication(id) => {
@@ -1351,7 +1351,7 @@ impl<'a, 's> Walker<'a, 's> {
             }
             .ok_or_else(|| exhausted(at))?;
             self.index.register_owned_call_for_builtin(
-                self.instance.ok_or_else(|| bad(at))?,
+                *id,
                 expression,
                 template,
                 key,
@@ -1362,7 +1362,7 @@ impl<'a, 's> Walker<'a, 's> {
                 at,
             )?;
             self.storage.push(
-                &mut self.calls,
+                calls,
                 Call {
                     expression,
                     template,
