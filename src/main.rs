@@ -3236,6 +3236,7 @@ fn help() {
     println!("  oxid test --list                 List declared tests without running them");
     println!("  oxid build --profile dev          Build without optimization");
     println!("  oxid build --profile release      Build with optimization");
+    println!("  oxid library --export crate::name --output dist  Build a native library");
     println!("  oxid build --reproducible         Use relative runtime error locations");
     #[cfg(target_os = "linux")]
     println!("  oxid build --instrument-functions  Enable per-function timings in a Linux build");
@@ -3255,6 +3256,7 @@ fn help() {
     println!("  oxid migrate rust [path]          Inspect a Cargo project before porting it");
     println!("  oxid migrate rust --emit-oxid file.rs  Convert standalone i32 and bool functions");
     println!("  oxid migrate rust --emit-oxid --modules lib.rs  Include private Rust modules");
+    println!("  oxid migrate rust --emit-oxid --cargo-lib Cargo.toml  Convert local Cargo libraries");
     println!("  oxid check --workspace            Check all workspace members");
     println!("  oxid run --package <name-or-path>  Run one workspace member");
     println!("  oxid lock                        Record dependency inputs");

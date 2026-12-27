@@ -7,7 +7,7 @@ use crate::frontend::{
         Delivery, Linkage, Options, ScalarResult, Signature, BATCH_SYMBOL, CALLBACK_SYMBOL,
         OWNED_BATCH_SYMBOL, RELEASE_SYMBOL,
     },
-    project::ProjectSources,
+    project::{packages::PackageSpec, ProjectSources},
 };
 use serde::ser::{Serialize, SerializeSeq, SerializeStruct, Serializer};
 use sha2::{Digest, Sha256};
@@ -96,6 +96,7 @@ struct PublicationBank {
         Signature,
         &'static Options,
     ); 2],
+    package_inputs: [Option<&'static [PackageSpec]>; 2],
     version_arguments: [&'static OsStr; 1],
     verify_arguments: [&'static OsStr; 3],
     compile_arguments: [&'static OsStr; 11],
@@ -117,6 +118,9 @@ struct PublicationBank {
     source_sequence: Sources<'static>,
     source_files: [&'static crate::frontend::source::SourceFile; 2],
     source_paths: [&'static str; 2],
+    package_paths: [&'static Path; 4],
+    package: [Option<usize>; 2],
+    components: std::str::Split<'static, char>,
     status: Statuses,
     status_values: [i32; 6],
     counts: [usize; 8],
@@ -253,33 +257,89 @@ impl Serialize for Statuses {
     }
 }
 struct SourceRow<'a> {
+    package: Option<usize>,
     path: &'a str,
     sha256: &'a str,
 }
 impl Serialize for SourceRow<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut row = serializer.serialize_struct("Source", 2)?;
-        row.serialize_field("path", self.path)?;
+        let mut row =
+            serializer.serialize_struct("Source", 2 + usize::from(self.package.is_some()))?;
+        if let Some(package) = self.package {
+            row.serialize_field("package", &package)?;
+            row.serialize_field("path", &PortablePath(self.path))?;
+        } else {
+            row.serialize_field("path", self.path)?;
+        }
         row.serialize_field("sha256", self.sha256)?;
         row.end()
     }
 }
-struct Sources<'a>(&'a ProjectSources);
+struct PortablePath<'a>(&'a str);
+impl std::fmt::Display for PortablePath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, component) in self.0.split(std::path::MAIN_SEPARATOR).enumerate() {
+            if i != 0 {
+                f.write_str("/")?;
+            }
+            f.write_str(component)?;
+        }
+        Ok(())
+    }
+}
+impl Serialize for PortablePath<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+struct Sources<'a>(&'a ProjectSources, Option<&'a [PackageSpec]>);
 impl Serialize for Sources<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut sequence = serializer.serialize_seq(Some(self.0.modules().len()))?;
+        // Loaded modules are grouped by package in graph order. Each group
+        // starts with a root and keeps paths relative to that package only.
+        let mut roots = 0usize;
         for module in self.0.modules() {
             let file = self.0.sources().get(module.file);
             let bytes = file.text().as_bytes();
             let hash = hex(&Sha256::digest(bytes).into());
+            let (package, path) = if let Some(specs) = self.1 {
+                if module.parent.is_none() {
+                    roots += 1;
+                }
+                let index = roots
+                    .checked_sub(1)
+                    .ok_or_else(|| serde::ser::Error::custom("missing source package"))?;
+                let spec = specs
+                    .get(index)
+                    .ok_or_else(|| serde::ser::Error::custom("unknown source package"))?;
+                let canonical = module
+                    .canonical_path
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new(file.path()));
+                let path = canonical
+                    .strip_prefix(&spec.root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| serde::ser::Error::custom("source path outside package"))?;
+                (Some(index), path)
+            } else if module.relative_path.is_empty() {
+                (None, file.path())
+            } else {
+                (None, module.relative_path.as_str())
+            };
             sequence.serialize_element(&SourceRow {
-                path: if module.relative_path.is_empty() {
-                    file.path()
-                } else {
-                    &module.relative_path
-                },
+                package,
+                path,
                 sha256: ascii(&hash),
             })?;
+        }
+        if self.1.is_some_and(|s| roots != s.len()) {
+            return Err(serde::ser::Error::custom(
+                "incomplete source package inventory",
+            ));
         }
         sequence.end()
     }
@@ -287,6 +347,7 @@ impl Serialize for Sources<'_> {
 struct Metadata<'a> {
     options: &'a Options,
     project: &'a ProjectSources,
+    packages: Option<&'a [PackageSpec]>,
     signature: Signature,
     target: &'a str,
     library_sha256: &'a str,
@@ -348,7 +409,7 @@ impl Serialize for Metadata<'_> {
         row.serialize_field("compiler_package_version", env!("CARGO_PKG_VERSION"))?;
         row.serialize_field("compiler_sha256", self.compiler_sha256)?;
         row.serialize_field("ir_sha256", self.ir_sha256)?;
-        row.serialize_field("sources", &Sources(self.project))?;
+        row.serialize_field("sources", &Sources(self.project, self.packages))?;
         row.end()
     }
 }
@@ -484,6 +545,7 @@ pub(in crate::frontend) fn compile(
     module: &str,
     header: &str,
     project: &ProjectSources,
+    packages: Option<&[PackageSpec]>,
     signature: Signature,
     options: &Options,
 ) -> Result<(), Box<Diagnostic>> {
@@ -741,6 +803,7 @@ pub(in crate::frontend) fn compile(
     let metadata = Metadata {
         options,
         project,
+        packages,
         signature,
         target: NativeBuildSettings::new(false).target_triple(),
         library_sha256: ascii(&library_hash),

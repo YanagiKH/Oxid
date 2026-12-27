@@ -101,6 +101,7 @@ impl ScalarResult {
 struct DriverBank {
     options_owner: Box<[Options; 1]>,
     options_transports: [&'static Options; 3],
+    source_inputs: [super::declaration_index::SourceOwner<'static>; 3],
     checked_owners: [super::oir::CheckedScalarLibrary<'static>; 3],
     meter: super::declaration_index::WorkMeter,
     allocator: Allocator,
@@ -230,6 +231,24 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
             return invalid(format!("{key} requires an adjacent nonempty value"), json);
         }
     }
+    parse(arguments, json, None)
+}
+
+/// A manifest supplies the source graph and default profile. Keep the same
+/// export, fuel, linkage, output and binding rules as the file command.
+pub(crate) fn project_options(
+    words: &[String],
+    json: bool,
+    default_profile: &str,
+) -> Result<Box<[Options; 1]>, String> {
+    match parse(words.to_vec(), json, Some(default_profile)) {
+        Route::TypedLibrary { request } => Ok(request),
+        Route::Error { message, .. } => Err(message),
+        _ => unreachable!("library parser produced a non-library operation"),
+    }
+}
+
+fn parse(arguments: Vec<String>, json: bool, project: Option<&str>) -> Route {
     let mut path = None;
     let mut output = None;
     let mut export = None;
@@ -298,6 +317,11 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
                 );
             }
             *slot = value;
+        } else if project.is_some() {
+            return invalid(
+                "project library uses the package entry and takes no source path",
+                json,
+            );
         } else if path.replace(word).is_some() {
             return invalid(
                 "typed-preview library requires exactly one source path",
@@ -305,11 +329,15 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
             );
         }
     }
-    let Some(path) = path else {
-        return invalid(
-            "typed-preview library requires exactly one source path",
-            json,
-        );
+    let path = match path {
+        Some(path) => path,
+        None if project.is_some() => String::new(),
+        None => {
+            return invalid(
+                "typed-preview library requires exactly one source path",
+                json,
+            )
+        }
     };
     let Some(output) = output else {
         return invalid(
@@ -339,7 +367,7 @@ pub(super) fn route(arguments: Vec<String>, json: bool, raw_arguments: &[String]
     if backend.as_deref().is_some_and(|v| v != "llvm") {
         return invalid("library supports only --backend llvm", json);
     }
-    let release = match profile.as_deref() {
+    let release = match profile.as_deref().or(project) {
         None | Some("dev" | "bounded") => false,
         Some("release") => true,
         Some(_) => {

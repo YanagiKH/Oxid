@@ -35,6 +35,7 @@ pub(crate) use driver::{
 };
 pub(crate) use driver::{process_package_project, PackageCommand};
 pub(crate) use native::doctor::{run as native_doctor, Report as NativeDoctorReport};
+pub(crate) use native_library::{project_options as library_options, Options as LibraryOptions};
 pub(crate) use project::packages::{PackageDependency, PackageSpec};
 #[cfg(windows)]
 pub(crate) use project::{verify_windows_workspace_member, with_windows_regular_file};

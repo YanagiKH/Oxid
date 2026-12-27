@@ -1775,12 +1775,38 @@ fn process_library(options: &super::native_library::Options) -> i32 {
             )
         }
     };
+    compile_library(
+        super::declaration_index::SourceOwner::project(&project),
+        options,
+        None,
+    )
+}
+
+impl PreparedPackageProject<'_> {
+    pub(crate) fn compile_library(
+        &self,
+        options: &super::native_library::Options,
+        packages: &[PackageSpec],
+    ) -> i32 {
+        // Use the exact parsed modules that paid for registry and lock checks.
+        // Reopening paths here would lose package identity and the input lock.
+        compile_library(self.source_owner(), options, Some(packages))
+    }
+}
+
+fn compile_library(
+    owner: super::declaration_index::SourceOwner<'_>,
+    options: &super::native_library::Options,
+    packages: Option<&[PackageSpec]>,
+) -> i32 {
+    let project = owner.as_project().expect("library source has a project");
     let result = (|| {
+        super::native_library::require_host().map_err(|e| vec![*e])?;
         let limits = super::native_library::limits(options).map_err(|e| vec![*e])?;
         let work = WorkMeter::new(limits.work);
         let mut allocator = Allocator::default();
         let library =
-            oir::check_scalar_library(&project, &options.export, limits, &work, &mut allocator)?;
+            oir::check_scalar_library(owner, &options.export, limits, &work, &mut allocator)?;
         let module = library
             .native_module(
                 super::native_library::Invocation {
@@ -1794,7 +1820,7 @@ fn process_library(options: &super::native_library::Options) -> i32 {
         let signature = library.signature();
         let header = super::native_library::header(signature, options.delivery, &mut allocator)
             .map_err(|e| vec![*e])?;
-        super::native::library::compile(&module, &header, &project, signature, options)
+        super::native::library::compile(&module, &header, project, packages, signature, options)
             .map_err(|e| vec![*e])?;
         Ok(Summary::Compile(Some(options.output.clone())))
     })();
