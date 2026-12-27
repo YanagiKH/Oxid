@@ -18,11 +18,21 @@ fn horizontal(point: &Point) -> i32 {
 }
 ```
 
-The first supported receivers are simple identifiers bound as:
+The editor recognizes these bindings.
 
-- a parameter of a record type, `&Record`, or `&mut Record`;
-- a preceding local initialized with a complete direct record constructor;
-- that same local with an explicit annotation naming the identical record.
+- A parameter of a record type, `&Record`, or `&mut Record`.
+- A preceding local initialized with a complete direct record constructor.
+- A local initialized by a direct call to a function with a declared record
+  or record reference result.
+
+For a call such as `let point = first(&pair);`, the editor resolves `first`
+where it is called and the type of its result where the function is declared.
+Both the result type and its suggested fields must be visible to the caller.
+Argument count and reference modes must agree with the declaration. A returned
+borrow requires one whole binding or a forwarded parameter. While entering
+`return &pair.` or `return &mut pair.`, the editor uses the matching reference
+parameter. Checking argument types and the function body remains the job of
+ordinary diagnostics.
 
 Type names can refer to the current module, an import or alias, or an explicit
 `crate::...` path, including a direct dependency. Generic record declarations
@@ -42,7 +52,7 @@ statements may precede the query; the query can be a bare expression, a return
 expression or the start of another local's initializer. A duplicate binding,
 preceding reference to the receiver, control-flow statement or unsupported
 expression context produces no field suggestions. This conservative rule does
-not infer liveness or borrow permissions. The editor skips calls, indexing,
+not infer liveness or borrow permissions. The editor skips receivers such as `make().`, indexing,
 enum variants and names inside comments or literals in this query.
 Recognizing a member query never falls back to unrelated lexical names.
 
@@ -62,7 +72,8 @@ Different records are never combined, even if their names or field lists match.
 ## Floating-point methods
 
 For a by-value `f32` or `f64` parameter, a visible field of that type or a local
-initialized with a single floating-point literal, typing a dot offers these
+initialized by a floating-point literal or direct call returning that type,
+typing a dot offers these
 methods in name order.
 
 | Method | Result on `f32` | Result on `f64` |

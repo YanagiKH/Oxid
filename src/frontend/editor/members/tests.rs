@@ -418,3 +418,9 @@ fn member_graph_merge_never_unions_distinct_or_unresolved_records() {
         assert_eq!(merge.finish().unwrap().entries.len(), 2);
     });
 }
+
+#[test]
+fn call_results_charge_both_token_streams_and_all_field_reservations() {
+    verify_member_budget("struct Point{x:i32,y:i32}struct Pair{left:Point}fn first(p:&Pair)->&Point{return &p.left;}fn f(p:&Pair)->i32{let point=first(&*p);return point.;}", 8);
+    verify_member_budget("fn temperature()->f64{return 32.0;}fn f()->f64{let point=crate::temperature();return point.;}", 9);
+}

@@ -229,6 +229,12 @@ Type `point.` to complete fields of a record parameter (`Point`, `&Point`, or
 follow unsaved declarations and module visibility. Partial names replace the
 whole identifier, including when the cursor is in its middle.
 
+A local can also take its type from a function. If `first` returns `&Point`,
+type `point.` after `let point = first(&pair);` to see the visible fields.
+Inside `first`, type `return &pair.` to choose the field to borrow. This
+also works with mutable borrows. A call returning `f32` or `f64` gives
+the local the corresponding floating-point methods.
+
 For a record inside another record, type `row.place.point.` to list the
 fields of `point`. Each field must be visible where you type. Type aliases
 introduced by `use ... as ...` are resolved in the module that declares the

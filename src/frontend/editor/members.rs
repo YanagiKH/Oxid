@@ -518,7 +518,12 @@ fn complete_limited(
             .ok_or_else(|| failure("editor namespace size overflow", at))?,
     )?;
     let requester = ModuleId(ordinal);
-    let (members, identity) = match query.receiver() {
+    let Some((origin, receiver, mut arity)) =
+        namespace.member_receiver(requester, query.receiver())?
+    else {
+        return Ok(empty(map, true, budget.used));
+    };
+    let (members, identity) = match receiver {
         Receiver::Float(kind) => {
             if !query.projections().is_empty() {
                 return Ok(empty(map, true, budget.used));
@@ -529,7 +534,7 @@ fn complete_limited(
             )
         }
         Receiver::Record(path) => {
-            let Some(mut record) = namespace.member_record(requester, path)? else {
+            let Some(mut record) = namespace.returned_record(requester, origin, path)? else {
                 return Ok(empty(map, true, budget.used));
             };
             if let Some(annotation) = query.annotation() {
@@ -542,7 +547,6 @@ fn complete_limited(
             }
             let mut projections = query.projections().iter();
             let mut parent = None;
-            let mut arity = query.arity();
             loop {
                 let Some(mut reader) = namespace.member_fields(record, arity)? else {
                     return Ok(empty(map, true, budget.used));
