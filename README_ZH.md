@@ -100,7 +100,7 @@ oxid test
 
 用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。不可複製的值移動後，請透過新的擁有者存取。詳見[所有權與借用](spec/typed-preview.md)。
 
-在 `oxid.toml` 設定程式入口、相依套件與測試名稱。程式變大時可拆成模組，只公開呼叫端需要的函式。詳見[專案設定](docs/TYPED_PROJECTS.md)。
+在 `oxid.toml` 設定程式入口、相依套件與測試名稱。程式變大時可[拆成模組](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)，只公開呼叫端需要的函式。詳見[專案設定](docs/TYPED_PROJECTS.md)。
 
 已知元素個數時使用固定長度陣列。需要動態增加元素時，請看[向量範例](examples/typed-vectors/)。用 [Box](packages/boxed/README.md) 把單一值存放在堆積上，並將所有權移交給其他函式。
 

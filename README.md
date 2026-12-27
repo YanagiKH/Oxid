@@ -100,7 +100,7 @@ Check the operating system and CPU before distributing a program. See the guides
 
 Use `&T` to read a borrowed value and `&mut T` to change it. After moving a value that cannot be copied, use its new owner. See [ownership and borrowing](spec/typed-preview.md).
 
-Set the entry file, dependencies and tests in `oxid.toml`. Split larger programs into modules and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
+Set the entry file, dependencies and tests in `oxid.toml`. [Split larger programs into modules](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules) and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
 
 Use a fixed array for a known number of values. If the collection grows, see the [vector examples](examples/typed-vectors/). Use a [box](packages/boxed/README.md) to keep one value on the heap and pass ownership to another function.
 

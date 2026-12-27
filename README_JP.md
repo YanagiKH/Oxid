@@ -100,7 +100,7 @@ oxid test
 
 値を借用して読むには `&T`、変更するには `&mut T` を使います。コピーできない値を移動した後は、新しい所有者からアクセスします。[所有権と借用](spec/typed-preview.md)もご覧ください。
 
-エントリーファイル、依存関係、テストは `oxid.toml` に設定します。規模が大きくなったらモジュールに分け、必要な関数だけを公開します。[プロジェクト設定](docs/TYPED_PROJECTS.md)を参照してください。
+エントリーファイル、依存関係、テストは `oxid.toml` に設定します。規模が大きくなったら[モジュールに分け](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)、必要な関数だけを公開します。[プロジェクト設定](docs/TYPED_PROJECTS.md)を参照してください。
 
 要素数が決まっている場合は固定長配列を使います。要素が増える場合は[ベクターの例](examples/typed-vectors/)をご覧ください。1 つの値をヒープに置き、別の関数に所有権を渡すには [Box](packages/boxed/README.md) を使います。
 
