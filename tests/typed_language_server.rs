@@ -3414,3 +3414,200 @@ fn main() -> i32 {
     c.finish();
     p.unchanged();
 }
+
+#[test]
+fn call_result_completion_uses_borrowed_fields_and_direct_return_types() {
+    let p = Project::new();
+    let disk = "fn main()->i32{return 0;}";
+    p.write("main.ox", disk);
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    let model = "struct Point{x:i32,y:i32}struct Pair{left:Point,right:Point}
+fn first(p:&Pair)->&Point{return &p.left;}
+fn second(p:&mut Pair)->&mut Point{return &mut p.right;}
+fn make(x:i32,y:i32)->Point{return Point{x:x,y:y};}
+struct Cup<T>{value:T}
+fn get()->Cup<i32>{return Cup::<i32>{value:12};}
+fn unit()->f64{return 1.0;}
+fn next(x:i32)->i32{return x+1;}";
+    for (i, (body, word, prefix, expected)) in [
+        (
+            "fn f(p:&Pair)->i32{let q=first(&*p);return q.;}",
+            "q.",
+            2,
+            &["x", "y"][..],
+        ),
+        (
+            "fn f(p:&mut Pair)->(){let q=second(&mut *p);q.x=2;return;}",
+            "q.x",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f(p:Pair)->i32{let q=first(&p);/*🦀*/return q.x_old;}",
+            "x_old",
+            1,
+            &["x"],
+        ),
+        (
+            "fn f(p:&mut Pair)->&mut Point{return &mut p.;}",
+            "p.;",
+            2,
+            &["left", "right"],
+        ),
+        (
+            "fn f(p:&Pair)->&Point{return &*p.;}",
+            "p.;",
+            2,
+            &["left", "right"],
+        ),
+        (
+            "fn f()->i32{let q=make(next(1),next(next(2)));return q.;}",
+            "q.",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f()->i32{let mut q=crate::make(1,2);q.;}",
+            "q.",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f()->i32{let q:crate::Point=make(1,2);return q.;}",
+            "q.",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f()->i32{let q:Cup<i32> = get();return q.;}",
+            "q.",
+            2,
+            &["value"],
+        ),
+        (
+            "fn f()->f64{let q:f64=unit();return q.sq;}",
+            "q.sq",
+            4,
+            &["sqrt"],
+        ),
+        (
+            "fn f()->f64{let q=unit();return q.sq;}",
+            "q.sq",
+            4,
+            &["sqrt"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{model}{body}");
+        if i == 0 {
+            c.open(&path, &text);
+        } else {
+            c.change(&path, (i + 1) as i32, json!([{"text":text}]));
+        }
+        let result = completion_at(&mut c, &path, &text, word, prefix);
+        assert_eq!(completion_labels(&result), expected, "{text}");
+        if word == "x_old" {
+            let start = position_at(&text, word);
+            let mut end = start.clone();
+            end["character"] = json!(end["character"].as_u64().unwrap() + 5);
+            assert_eq!(
+                result["items"][0]["textEdit"]["range"],
+                json!({"start":start,"end":end})
+            );
+        }
+        if word == "q.sq" {
+            assert_eq!(result["items"][0]["detail"], "sqrt() -> f64");
+        }
+    }
+    for (i, body) in [
+        "let q:Pair=make(1,2);",
+        "let q:Point=first(&p);",
+        "let q:Point<f32> =make(1,2);",
+        "let q:Cup<bool> =get();",
+        "let q:f32=unit();",
+        "let q=missing(&p);",
+        "let q=first(p);",
+        "let q=first(&mut p);",
+        "let q=second(&p);",
+        "let q=first(&p.left);",
+        "let mut q=first(&p);",
+        "let q=first(&p)+first(&p);",
+        "let q=make(1);",
+        "let q=make(1,2,3);",
+        "let q=make(1,,2);",
+        "let q=make(1,2).x;",
+        "let q=make(1,2);let moved=q;",
+        "let q=unit(42);",
+        "let q=next(42);",
+        "let q=make(1,2);let q=make(3,4);",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{model}fn inspect(p:Pair)->i32{{{body}return q.;}}");
+        c.change(&path, (i + 20) as i32, json!([{"text":text}]));
+        let result = completion_at(&mut c, &path, &text, "q.;", 2);
+        assert_eq!(result["items"], json!([]), "{body}");
+    }
+    c.finish();
+    assert_eq!(fs::read_to_string(p.0.join("main.ox")).unwrap(), disk);
+    p.unchanged();
+}
+
+#[test]
+fn call_result_completion_resolves_aliases_in_both_files_and_limits_visibility() {
+    let p = Project::new();
+    let text = "mod api;mod data;use crate::api::find as get;
+struct Point{unrelated:i32}
+fn inspect(row:&crate::api::Row)->i32{let q=get(&*row);return q.;}
+fn main()->i32{return 0;}";
+    p.package("", "parcels", "", text);
+    let api = "use crate::data::Point as Position;
+pub struct Row{cell:Position}
+pub fn find(row:&Row)->&Position{return &row.cell;}";
+    let data = "pub struct Point{pub weight:i32,secret:i32}";
+    p.write("src/api.ox", api);
+    p.write("src/data.ox", data);
+    let main = p.uri("src/main.ox");
+    let api_uri = p.uri("src/api.ox");
+    let data_uri = p.uri("src/data.ox");
+    let mut c = Client::spawn(&p, false);
+    c.initialize(&p);
+    c.open(&main, text);
+    let labels = |c: &mut Client| {
+        completion_labels(&completion_at(c, &main, text, "q.", 2))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut c), ["weight"]);
+    c.open(&data_uri, &data.replace("weight", "adjusted"));
+    assert_eq!(labels(&mut c), ["adjusted"]);
+    c.open(&api_uri, &api.replace("pub fn find", "fn find"));
+    assert!(labels(&mut c).is_empty());
+    c.change(&api_uri, 2, json!([{"text":api}]));
+    c.change(
+        &data_uri,
+        2,
+        json!([{"text":data.replace("pub struct","struct")}]),
+    );
+    assert!(labels(&mut c).is_empty());
+    c.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":data_uri}}),
+    );
+    assert_eq!(labels(&mut c), ["weight"]);
+    let qualified = text.replace("get(&*row)", "crate::api::find(&*row)");
+    c.change(&main, 2, json!([{"text":qualified}]));
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, &qualified, "q.", 2)),
+        ["weight"]
+    );
+    c.finish();
+    assert_eq!(fs::read_to_string(p.0.join("src/data.ox")).unwrap(), data);
+    p.unchanged();
+}

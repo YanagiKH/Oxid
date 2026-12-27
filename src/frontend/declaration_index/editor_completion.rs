@@ -264,7 +264,8 @@ impl<'a, 's> Namespace<'a, 's> {
         for row in &self.rows {
             self.work.debit(1, name, "editor local type lookup")?;
             if row.module == requester
-                && row.declaration.kind != DeclarationKind::Function
+                && (row.declaration.kind == DeclarationKind::Function)
+                    == (kind == DeclarationKind::Function)
                 && compare_bytes(map.text(row.declaration.name), spelling, self.work, name)?
                     == Ordering::Equal
             {

@@ -21,7 +21,7 @@ pub(in crate::frontend) struct TypePath {
 
 /// Only spans and token positions from this editor file are retained. The
 /// arguments identify scalar spellings without instantiating compiler types.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(in crate::frontend) struct RecordType {
     path: TypePath,
     first_argument: usize,
@@ -42,9 +42,22 @@ pub(in crate::frontend) enum Receiver {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) struct Call {
+    pub(in crate::frontend) callee: TypePath,
+    arguments: [usize; 2],
+    mutable_binding: bool,
+    annotation: Option<RecordType>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) enum Binding {
+    Direct(Receiver, usize),
+    Call(Call),
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(in crate::frontend) struct MemberQuery {
-    arity: usize,
-    receiver: Receiver,
+    receiver: Binding,
     pub(in crate::frontend) followed_by_call: bool,
     annotation: Option<TypePath>,
     constructor: Option<Span>,
@@ -54,10 +67,7 @@ pub(in crate::frontend) struct MemberQuery {
     cursor: usize,
 }
 impl MemberQuery {
-    pub(in crate::frontend) fn arity(&self) -> usize {
-        self.arity
-    }
-    pub(in crate::frontend) fn receiver(&self) -> Receiver {
+    pub(in crate::frontend) fn receiver(&self) -> Binding {
         self.receiver
     }
     pub(in crate::frontend) fn annotation(&self) -> Option<TypePath> {
@@ -173,11 +183,20 @@ impl<'a> Reader<'a> {
     /// Delimiters are inspected from canonical tokens. The fixed stack is
     /// bounded by the existing parser block nesting cap, not by input length.
     fn value_end(&mut self, terminator: Kind, type_syntax: bool) -> Answer<Option<usize>> {
+        self.delimited_end(terminator, Kind::RBrace, type_syntax)
+    }
+
+    fn delimited_end(
+        &mut self,
+        terminator: Kind,
+        close: Kind,
+        type_syntax: bool,
+    ) -> Answer<Option<usize>> {
         let mut closes = [Kind::Eof; MAX_BLOCK_NESTING];
         let mut depth = 0usize;
         let mut any = false;
         while let Some(token) = self.peek()? {
-            if depth == 0 && (token.kind == terminator || token.kind == Kind::RBrace) {
+            if depth == 0 && (token.kind == terminator || token.kind == close) {
                 return Ok(any.then_some(self.position));
             }
             let text = self.source.text_at(token.span);
@@ -218,6 +237,40 @@ impl<'a> Reader<'a> {
                 return Ok(None);
             }
             any = true;
+            self.position += 1;
+        }
+        Ok(None)
+    }
+
+    fn borrow_mode(&mut self) -> Answer<Option<bool>> {
+        if self.take(Kind::Ampersand)? {
+            Ok(Some(self.take(Kind::Mut)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn call_initializer(
+        mut self,
+        mutable_binding: bool,
+        annotation: Option<RecordType>,
+    ) -> Answer<Option<Call>> {
+        let start = self.position;
+        while let Some(token) = self.peek()? {
+            if token.kind == Kind::LParen {
+                let Some(callee) = self.between(start, self.position).type_path(false)? else {
+                    return Ok(None);
+                };
+                return Ok(Some(Call {
+                    callee,
+                    arguments: [self.position, self.end],
+                    mutable_binding,
+                    annotation,
+                }));
+            }
+            if !matches!(token.kind, Kind::Ident | Kind::Colon) {
+                return Ok(None);
+            }
             self.position += 1;
         }
         Ok(None)
@@ -326,19 +379,26 @@ impl<'a> Reader<'a> {
         }))
     }
 
-    fn same_arguments(&self, a: RecordType, b: RecordType) -> Answer<bool> {
+    fn same_arguments(&self, a: RecordType, other: Self, b: RecordType) -> Answer<bool> {
         if a.arity != b.arity {
             return Ok(false);
         }
         let mut left = self.between(a.first_argument, self.end);
-        let mut right = self.between(b.first_argument, self.end);
+        let mut right = other.between(b.first_argument, other.end);
         for index in 0..a.arity {
             if index > 0 && (!left.take(Kind::Comma)? || !right.take(Kind::Comma)?) {
                 return Err(invalid());
             }
             let a = left.next()?.ok_or_else(invalid)?;
             let b = right.next()?.ok_or_else(invalid)?;
-            if !self.same_name(a.span, b.span)? {
+            let left = self.source.text_at(a.span);
+            let right = other.source.text_at(b.span);
+            self.work.debit(
+                (left.len().min(right.len()) + 1) as u64,
+                a.span,
+                "editor type argument",
+            )?;
+            if left != right {
                 return Ok(false);
             }
         }
@@ -644,6 +704,117 @@ impl EditorFile {
         })
     }
 
+    pub(in crate::frontend) fn arguments<'a>(
+        &'a self,
+        source: &'a SourceFile,
+        call: Call,
+        work: &'a WorkMeter,
+    ) -> Answer<Reader<'a>> {
+        let [start, end] = call.arguments;
+        if !call.callee.belongs_to(source) || start >= end || end > self.tokens.len() {
+            return Err(invalid());
+        }
+        Ok(self.member_reader(source, work)?.between(start, end))
+    }
+
+    /// Match a complete direct call to a parsed header. Bodies may still be
+    /// incomplete. Neither the call nor the declaration is executed.
+    pub(in crate::frontend) fn call_result(
+        &self,
+        source: &SourceFile,
+        name: Span,
+        mut args: Reader<'_>,
+        call: Call,
+        work: &WorkMeter,
+    ) -> Answer<Option<(Receiver, usize)>> {
+        let mut header = self.member_reader(source, work)?;
+        header.position = self.token_at(name, work)?.ok_or_else(invalid)? + 1;
+        if !header.take(Kind::LParen)? || !args.take(Kind::LParen)? {
+            return Ok(None);
+        }
+        let mut count = 0;
+        let mut mode = None;
+        let mut whole = false;
+        loop {
+            let header_end = header.take(Kind::RParen)?;
+            let call_end = args.take(Kind::RParen)?;
+            if header_end || call_end {
+                if !header_end || !call_end {
+                    return Ok(None);
+                }
+                break;
+            }
+            if count == MAX_PARAMS || !header.take(Kind::Ident)? || !header.take(Kind::Colon)? {
+                return Ok(None);
+            }
+            count += 1;
+            mode = header.borrow_mode()?;
+            if mode != args.borrow_mode()? {
+                return Ok(None);
+            }
+            if mode.is_some() {
+                args.take(Kind::Star)?;
+            }
+            let mut single = args;
+            if header
+                .delimited_end(Kind::Comma, Kind::RParen, true)?
+                .is_none()
+                || args
+                    .delimited_end(Kind::Comma, Kind::RParen, false)?
+                    .is_none()
+            {
+                return Ok(None);
+            }
+            whole = single.take(Kind::Ident)?
+                && single
+                    .peek()?
+                    .is_some_and(|t| matches!(t.kind, Kind::Comma | Kind::RParen));
+            header.take(Kind::Comma)?;
+            args.take(Kind::Comma)?;
+        }
+        if args.peek()?.is_some() || !header.take(Kind::Arrow)? {
+            return Ok(None);
+        }
+        let start = header.position;
+        if let Some(mutable) = header.borrow_mode()? {
+            if count != 1
+                || mode != Some(mutable)
+                || !whole
+                || call.mutable_binding
+                || call.annotation.is_some()
+            {
+                return Ok(None);
+            }
+        }
+        let Some(end) = header.delimited_end(Kind::LBrace, Kind::Eof, true)? else {
+            return Ok(None);
+        };
+        if !header.take(Kind::LBrace)? {
+            return Ok(None);
+        }
+        let Some(ty) = header
+            .between(start, end)
+            .record_type(TypeSite::Parameter)?
+        else {
+            return Ok(None);
+        };
+        if let Some(annotation) = call.annotation {
+            if !header.same_arguments(ty, args, annotation)? {
+                return Ok(None);
+            }
+        }
+        if let Some(kind) = FloatTypeSyntax::from_spelling(source.text_at(ty.path.span())) {
+            if call
+                .annotation
+                .is_some_and(|a| args.source.text_at(a.path.span()) != kind.spelling())
+            {
+                return Ok(None);
+            }
+            return Ok((ty.arity == 0).then_some((Receiver::Float(kind), 0)));
+        }
+        Ok(Some((Receiver::Record(ty.path), ty.arity)))
+    }
+
     pub(in crate::frontend) fn member_query(
         &self,
         source: &SourceFile,
@@ -748,6 +919,8 @@ impl EditorFile {
         }
         let mut bound = false;
         let mut path = None;
+        let mut reference = None;
+        let mut call = None;
         while !header.take(Kind::RParen)? {
             let Some(name) = header.next()? else {
                 return Ok(None);
@@ -777,6 +950,7 @@ impl EditorFile {
                     return Ok(None);
                 }
                 bound = true;
+                reference = all.between(start, header.position).borrow_mode()?;
                 path = all
                     .between(start, header.position)
                     .record_type(TypeSite::Parameter)?;
@@ -795,6 +969,15 @@ impl EditorFile {
         while let Some(token) = body.peek()? {
             if token.kind == Kind::Return {
                 body.position += 1;
+                if let Some(mode) = body.borrow_mode()? {
+                    if reference != Some(mode)
+                        || !header.take(Kind::Arrow)?
+                        || header.borrow_mode()? != reference
+                    {
+                        return Ok(None);
+                    }
+                    body.take(Kind::Star)?;
+                }
                 if body.peek()?.is_some() {
                     return Ok(None);
                 }
@@ -803,7 +986,7 @@ impl EditorFile {
             if !body.take(Kind::Let)? {
                 return Ok(None);
             }
-            body.take(Kind::Mut)?;
+            let mutable_binding = body.take(Kind::Mut)?;
             let Some(name) = body.next()? else {
                 return Ok(None);
             };
@@ -866,6 +1049,14 @@ impl EditorFile {
                     }
                     continue;
                 }
+                if let Some(callee) = value.call_initializer(mutable_binding, declared)? {
+                    annotation = declared;
+                    call = Some(callee);
+                    if !body.take(Kind::Semi)? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
                 let path_start = value.position;
                 while let Some(token) = value.peek()? {
                     if token.kind == Kind::LBrace {
@@ -906,14 +1097,16 @@ impl EditorFile {
                 return Ok(None);
             }
         }
-        let (receiver, arity) = if let Some(kind) = literal {
-            (Receiver::Float(kind), 0)
+        let receiver = if let Some(call) = call {
+            Binding::Call(call)
+        } else if let Some(kind) = literal {
+            Binding::Direct(Receiver::Float(kind), 0)
         } else {
             let Some(path) = path else {
                 return Ok(None);
             };
             if let Some(declared) = annotation {
-                if !all.same_arguments(path, declared)? {
+                if !all.same_arguments(path, all, declared)? {
                     return Ok(None);
                 }
             }
@@ -921,13 +1114,12 @@ impl EditorFile {
                 if path.arity != 0 || constructor.is_some() {
                     return Ok(None);
                 }
-                (Receiver::Float(kind), 0)
+                Binding::Direct(Receiver::Float(kind), 0)
             } else {
-                (Receiver::Record(path.path), path.arity)
+                Binding::Direct(Receiver::Record(path.path), path.arity)
             }
         };
         Ok(Some(MemberQuery {
-            arity,
             receiver,
             followed_by_call,
             annotation: annotation.map(|ty| ty.path),
@@ -961,7 +1153,7 @@ mod tests {
         let offset = text.find("point.").unwrap() + 6;
         let work = WorkMeter::default();
         let query = file.member_query(source, offset, &work).unwrap().unwrap();
-        let Receiver::Record(path) = query.receiver() else {
+        let Binding::Direct(Receiver::Record(path), _) = query.receiver() else {
             panic!("expected record")
         };
         let mut second = SourceMap::new();
