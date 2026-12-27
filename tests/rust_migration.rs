@@ -184,7 +184,7 @@ impl Functions {
 
     fn run(&self, output: std::process::Output, main: &str) -> String {
         assert!(output.status.success(), "{output:?}");
-        assert!(output.stderr.is_empty());
+        assert!(output.stderr.is_empty(), "{output:?}");
         let module = String::from_utf8(output.stdout).unwrap();
         fs::write(self.0.join("generated.ox"), format!("{module}\n{main}\n")).unwrap();
         let run = Command::new(env!("CARGO_BIN_EXE_oxid"))
@@ -836,6 +836,59 @@ mod libraries {
             String::from_utf8_lossy(&result.stderr).contains(reason),
             "{reason}: {result:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_progress_is_quiet_and_metadata_errors_are_preserved() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = workspace("library metadata output");
+        let tools = project.0.join("tools");
+        fs::create_dir(&tools).unwrap();
+        let shim = tools.join("cargo");
+        fs::write(
+            &shim,
+            r#"#!/bin/sh
+case " $* " in
+  *" --quiet "*) ;;
+  *) echo 'waiting for package cache' >&2 ;;
+esac
+if test -n "$FAIL_METADATA"; then
+  echo 'metadata failure detail' >&2
+  exit 1
+fi
+PATH="$ORIGINAL_PATH"
+export PATH
+exec cargo "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oxid"));
+        command
+            .current_dir(&project.0)
+            .args([
+                "migrate",
+                "rust",
+                "--emit-oxid",
+                "--cargo-lib",
+                "driver",
+                "--checked-arithmetic",
+            ])
+            .env("ORIGINAL_PATH", std::env::var_os("PATH").unwrap())
+            .env("PATH", &tools)
+            .env_remove("FAIL_METADATA");
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success() && !result.stdout.is_empty() && result.stderr.is_empty(),
+            "{result:?}"
+        );
+        let failure = command.env("FAIL_METADATA", "1").output().unwrap();
+        assert!(
+            String::from_utf8_lossy(&failure.stderr).contains("metadata failure detail"),
+            "{failure:?}"
+        );
+        reject(failure, "Cargo could not read");
     }
 
     #[test]

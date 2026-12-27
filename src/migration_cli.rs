@@ -127,7 +127,15 @@ fn cargo_metadata(manifest: &Path, resolve: bool) -> Result<Value, String> {
                 .ok_or("Cargo.toml must be in a directory")?,
         )
         .env("RUSTUP_AUTO_INSTALL", "0")
-        .args(["metadata", "--format-version=1", "--offline", "--locked"]);
+        // Cargo can print progress while waiting for another process to
+        // release its package cache. Keep Cargo's errors on stderr.
+        .args([
+            "metadata",
+            "--quiet",
+            "--format-version=1",
+            "--offline",
+            "--locked",
+        ]);
     if !resolve {
         command.arg("--no-deps");
     }
