@@ -740,6 +740,39 @@
       "at": "Side::Left=>{return 2;"
     },
     {
+      "name": "match-call-once",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "struct Count { value: i32 }\nenum Read { Empty, Hit(i32) }\nfn next(c: &mut Count) -> Read { c.value = c.value + 1; return Read::Hit(41); }\nfn main() -> i32 { let mut c = Count { value: 0 }; match next(&mut c) { Read::Empty => { return -1; }, Read::Hit(x) => { return x + c.value; } } }\n",
+      "value": "42"
+    },
+    {
+      "name": "match-generic-constructor",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Reply<T> { Missing, Data(T) }\nfn main() -> i32 { match Reply::<i32>::Data(8) { Reply::Data(x) => { return x; }, Reply::Missing => { return 0; } } }\n",
+      "value": "8"
+    },
+    {
+      "name": "match-non-enum",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Side { Left }\nfn read() -> i32 { return 42; }\nfn main() -> i32 { match read() { Side::Left => { return 1; } } }\n",
+      "reject": "E0300",
+      "at": "read() {"
+    },
+    {
+      "name": "match-consumed-input",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "struct Reading { value: i32 }\nenum Reply { Data(Reading) }\nfn main() -> i32 { let r = Reading { value: 8 }; match Reply::Data(r) { Reply::Data(x) => { return r.value; } } }\n",
+      "reject": "E0310",
+      "at": "r.value"
+    },
+    {
+      "name": "match-failing-input",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Read { Hit(i32) }\nfn next(n: i32) -> Read { return Read::Hit(42 / n); }\nfn main() -> i32 { match next(0) { Read::Hit(n) => { return n; } } }\n",
+      "runtime": "E0607",
+      "at": "/ n"
+    },
+    {
       "name": "module-divide-zero",
       "section": "Source and diagnostic contract",
       "source": "mod helper;\nuse crate::helper::compute as f;\nfn main()->i32 { return f(1); }\n",

@@ -2113,22 +2113,55 @@ impl<'a, 'b> Walk<'a, 'b> {
         &mut self,
         block: source::BodyBlockId,
         statement: usize,
-        scrutinee: source::BindingId,
+        scrutinee: source::MatchInput,
         arms: &[source::MatchArm],
         span: Span,
     ) -> Result<MatchCursor> {
         require(!arms.is_empty(), span)?;
         budget::cap(arms.len(), 256, "match arms")?;
-        let BindingLocation::Owner(owner) = self.location(scrutinee, span)? else {
-            return Err(invariant(span));
+        let owner = match scrutinee {
+            source::MatchInput::Binding(binding) => {
+                require(
+                    matches!(
+                        self.view.binding_ty(binding),
+                        ParameterTy::Value(ValueTy::Owned(AggregateTy::Enum(_)))
+                    ),
+                    span,
+                )?;
+                let BindingLocation::Owner(owner) = self.location(binding, span)? else {
+                    return Err(invariant(span));
+                };
+                owner
+            }
+            source::MatchInput::Value(input) => {
+                // Dispatch always consumes a local or parameter. Move the
+                // result into an unnamed local once, before testing any arm.
+                self.expression(input, span)?;
+                let EvaluatedValue::Owned(source) = self.value(input)? else {
+                    return Err(invariant(span));
+                };
+                let ValueTy::Owned(aggregate @ AggregateTy::Enum(_)) =
+                    self.view.expression_ty(input)
+                else {
+                    return Err(invariant(span));
+                };
+                let at = self.view.hir().expressions[input.0].span;
+                let destination = self.owner(aggregate, OwnerKind::Local { mutable: false }, at)?;
+                self.statement(OwnedInstruction::StorageLive(destination), span, at, span)?;
+                self.statement(
+                    OwnedInstruction::MoveInitialize {
+                        destination,
+                        source,
+                    },
+                    span,
+                    at,
+                    span,
+                )?;
+                self.end_value(source, span, at, span)?;
+                self.register(destination, span)?;
+                destination
+            }
         };
-        require(
-            matches!(
-                self.view.binding_ty(scrutinee),
-                ParameterTy::Value(ValueTy::Owned(AggregateTy::Enum(_)))
-            ),
-            span,
-        )?;
         let match_id = MatchId(self.counts.matches);
         self.counts.matches = budget::add(self.counts.matches, 1)?;
         self.counts.match_arms = budget::add(self.counts.match_arms, arms.len())?;

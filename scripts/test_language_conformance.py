@@ -14,7 +14,7 @@ class ConformanceTests(unittest.TestCase):
         cases = checks.load_cases()
         self.assertEqual(len({row["section"] for row in cases}), 36)
         self.assertEqual({key: sum(key in row for row in cases) for key in checks.OUTCOMES},
-                         {"value": 69, "reject": 27, "runtime": 23, "process": 11})
+                         {"value": 71, "reject": 29, "runtime": 24, "process": 11})
         self.assertTrue(any("helper" in row and "value" in row for row in cases))
         self.assertTrue(any("helper" in row and "reject" in row for row in cases))
 

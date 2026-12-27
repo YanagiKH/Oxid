@@ -858,7 +858,8 @@ fn local_uses<'a>(
                 ast::StmtKind::Assign { name, .. }
                 | ast::StmtKind::FieldAssign { base: name, .. }
                 | ast::StmtKind::Match {
-                    scrutinee: name, ..
+                    scrutinee: ast::MatchInput::Binding(name),
+                    ..
                 } => *name,
                 _ => return None,
             };

@@ -32,17 +32,21 @@ fn unused_vector_fields_still_admit_the_composed_resource_helpers() {
     let plan = ExecutionPlan::build(&checked.witness).unwrap();
     assert!(plan.uses_vectors());
     assert_eq!(checked.witness.functions().len(), 1);
-    let module = native_module_with_execution(
-        &checked.witness,
-        Some(checked.entry),
-        checked.project.sources(),
-        false,
-        ExecutionPolicy::Hosted,
-        None,
-    )
-    .unwrap();
-    assert!(module.contains("declare i32 @__oxid_vector_valid"));
-    assert!(module.contains("declare void @__oxid_vector_drop"));
+    for policy in [ExecutionPolicy::Bounded, ExecutionPolicy::Hosted] {
+        let module = native_module_with_execution(
+            &checked.witness,
+            Some(checked.entry),
+            checked.project.sources(),
+            false,
+            policy,
+            None,
+        )
+        .unwrap();
+        assert!(module.contains("declare i32 @__oxid_vector_valid"));
+        assert!(module.contains("declare void @__oxid_vector_drop"));
+        assert!(module.contains("call i32 @__oxid_bytebuf_finish()"));
+        assert!(module.contains("resources_error:"));
+    }
 }
 
 #[test]

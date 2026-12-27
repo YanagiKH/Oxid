@@ -79,7 +79,11 @@ fn enum_candidate_retains_declarations_match_paths_and_origins() {
     ));
     assert_eq!(file.text_at(variants[3].payload.unwrap().span), "()");
     let function = &program.functions[0];
-    let StmtKind::Match { scrutinee, arms } = &function.blocks[0].body[0].kind else {
+    let StmtKind::Match {
+        scrutinee: MatchInput::Binding(scrutinee),
+        arms,
+    } = &function.blocks[0].body[0].kind
+    else {
         panic!("match")
     };
     assert_eq!(file.text_at(*scrutinee), "e");
@@ -618,7 +622,10 @@ fn enum_candidate_contextual_binders_and_named_underscore_keep_identifier_rules(
         let sources = source(&format!("fn f()->(){{match _{{E::V({name})=>{{}}}}}}"));
         let file = sources.get(SourceFileId(0));
         let program = candidate(&sources);
-        let StmtKind::Match { scrutinee, arms } = &program.functions[0].blocks[0].body[0].kind
+        let StmtKind::Match {
+            scrutinee: MatchInput::Binding(scrutinee),
+            arms,
+        } = &program.functions[0].blocks[0].body[0].kind
         else {
             panic!("match")
         };

@@ -1538,6 +1538,15 @@ pub(super) mod semantic_carriers {
     };
 
     type ArrayProjection = (Option<Projection>, AccessBase, Option<ValueTy>);
+    type MatchValidationInputs = (
+        &'static ResolvedOwnedProgram<'static>,
+        &'static Function,
+        MatchInput,
+        &'static [MatchArm],
+        &'static [Option<ParameterTy>],
+        &'static [Option<ValueTy>],
+        Span,
+    );
     type FrameState = (BodyBlockId, usize, FlowSummary, Option<LoopId>);
     type CallComparison =
         Enumerate<Zip<vec::IntoIter<(ParameterTy, Span)>, slice::Iter<'static, ParameterTy>>>;
@@ -1754,14 +1763,7 @@ pub(super) mod semantic_carriers {
     // Actual new enum branch controls. Coverage's [u64;4] is already paid per
     // source match in T0, so it is deliberately not duplicated in this bank.
     pub(in crate::frontend::oir::owned::source) struct EnumMatchCarriers {
-        validation_inputs: (
-            &'static ResolvedOwnedProgram<'static>,
-            &'static Function,
-            BindingId,
-            &'static [MatchArm],
-            &'static [Option<ParameterTy>],
-            Span,
-        ),
+        validation_inputs: MatchValidationInputs,
         scrutinee_option: Option<ParameterTy>,
         enumeration: crate::frontend::oir::owned_types::EnumId,
         declaration_result:
@@ -1799,7 +1801,7 @@ pub(super) mod semantic_carriers {
         scheduled: &'static MatchArm,
         resumed_statement: &'static Stmt,
         resumed_arms: &'static Vec<MatchArm>,
-        statement_scrutinee: BindingId,
+        statement_scrutinee: MatchInput,
         statement_arms: &'static Vec<MatchArm>,
     }
     pub(in crate::frontend::oir::owned::source) struct EnumConstructorCarriers {
@@ -2101,7 +2103,8 @@ pub(super) mod semantic_carriers {
         );
         roles!(EnumMatchCarriers, 33, true;
             validation_inputs: (&'static ResolvedOwnedProgram<'static>, &'static Function,
-                BindingId, &'static [MatchArm], &'static [Option<ParameterTy>], Span),
+                MatchInput, &'static [MatchArm], &'static [Option<ParameterTy>],
+                &'static [Option<ValueTy>], Span),
             scrutinee_option: Option<ParameterTy>,
             enumeration: crate::frontend::oir::owned_types::EnumId,
             declaration_result: Result<crate::frontend::declaration_index::EnumView<'static>, Box<Diagnostic>>,
@@ -2119,7 +2122,7 @@ pub(super) mod semantic_carriers {
             helper_returns_and_callers: [Result<(), Box<Diagnostic>>; 4], next_arm: usize,
             combined: FlowSummary, previous: &'static MatchArm, scheduled: &'static MatchArm,
             resumed_statement: &'static Stmt, resumed_arms: &'static Vec<MatchArm>,
-            statement_scrutinee: BindingId, statement_arms: &'static Vec<MatchArm>,
+            statement_scrutinee: MatchInput, statement_arms: &'static Vec<MatchArm>,
         );
         roles!(ProjectionSemanticCarriers, 61, true;
             programs: [&'static ResolvedOwnedProgram<'static>; 2],
@@ -3579,20 +3582,36 @@ fn initializer_type(
 fn check_enum_match(
     program: &ResolvedOwnedProgram<'_>,
     function: &Function,
-    scrutinee: BindingId,
+    scrutinee: MatchInput,
     arms: &[MatchArm],
     bindings: &[Option<ParameterTy>],
+    expressions: &[Option<ValueTy>],
     span: Span,
 ) -> Result<(), Box<Diagnostic>> {
     program.work().debit(1, span, "enum match type")?;
-    let Some(ParameterTy::Value(ValueTy::Owned(AggregateTy::Enum(enumeration)))) =
-        bindings.get(scrutinee.0).copied().flatten()
-    else {
-        return Err(error(
-            "E0300",
-            "match requires a by-value enum binding",
-            span,
-        ));
+    let input = match scrutinee {
+        MatchInput::Binding(binding) => bindings.get(binding.0).copied().flatten(),
+        MatchInput::Value(value) => expressions
+            .get(value.0)
+            .copied()
+            .flatten()
+            .map(ParameterTy::Value),
+    };
+    let Some(ParameterTy::Value(ValueTy::Owned(AggregateTy::Enum(enumeration)))) = input else {
+        return Err(match scrutinee {
+            MatchInput::Binding(_) => {
+                error("E0300", "match requires a by-value enum binding", span)
+            }
+            MatchInput::Value(value) => error(
+                "E0300",
+                "match requires an enum value",
+                function
+                    .expressions
+                    .get(value.0)
+                    .ok_or_else(|| paid_state(span))?
+                    .span,
+            ),
+        });
     };
     let declared = program.index().enum_view(enumeration)?;
     let variants = declared.variant_count();
@@ -4030,7 +4049,10 @@ fn check_body(
                 }
                 None
             }
-            StmtKind::Match { .. } => None,
+            StmtKind::Match { scrutinee, .. } => match scrutinee {
+                MatchInput::Binding(_) => None,
+                MatchInput::Value(input) => Some(input),
+            },
             StmtKind::ForRange { start, end, .. } => {
                 for root in start.into_iter().chain([end]) {
                     expression_type(
@@ -4173,6 +4195,7 @@ fn check_body(
                     scrutinee,
                     arms,
                     &bindings,
+                    &expressions,
                     statement.span,
                 )?;
                 if let Some(paid) = paid.as_deref() {

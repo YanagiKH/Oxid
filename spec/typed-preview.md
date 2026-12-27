@@ -1019,9 +1019,14 @@ absolute paths and visibility resolve the type prefix. Variants have their
 enum's visibility and no separate `pub` modifier.
 
 Enum values are whole-value move-only locals, mutable replacement destinations,
-by-value parameters and by-value results. `match` is a statement over one bare,
-available named local or parameter. Its arms have braced blocks, comma separators
-and an optional trailing comma. Every variant of that exact enum must occur once,
+by-value parameters and by-value results. A `match` statement accepts an
+available enum local or parameter, a call returning an enum, a variant
+constructor or a parenthesized enum expression. The input is evaluated once,
+before testing any arm. A call's temporary argument borrows end when it returns.
+A named input is consumed in place. An expression result moves into an unnamed
+local with the same cleanup rules as an explicit `let` immediately before the
+match. The arms have braced blocks, comma separators and an optional trailing
+comma. Every variant of that exact enum must occur once,
 including arms that will not run. The selected arm consumes the scrutinee once
 and, for a payload variant, creates one immutable binding of its exact payload
 type scoped to that arm. Owned payloads move into the variant and out to the
@@ -1055,8 +1060,8 @@ independent whole-program inventories I and W, each at most 8,192, plus unchange
 
 Enum borrows, arrays of enums, recursive payloads,
 partial moves, equality, printing and source-visible tags are unavailable.
-Match expressions, guards, wildcard/alternative/nested patterns and arbitrary
-scrutinee expressions are also unavailable. An enum-returning `main` may check;
+A match statement produces no value. Guards, wildcard patterns, alternatives
+and nested patterns are unavailable. An enum-returning `main` may check;
 run and native compile still require an original zero-argument bool/i32/unit
 root `main`.
 
@@ -1508,7 +1513,11 @@ statement      := "let" "mut"? name (":" value_type)? "=" expression ";"
                 | "break" ";" | "continue" ";"
                 | if_statement
                 | "while" expression block
-                | "match" name "{" match_arm ("," match_arm)* ","? "}"
+                | "match" match_input "{" match_arm ("," match_arm)* ","? "}"
+match_input    := name | item_path type_arguments? "(" arguments? ")"
+                | variant_path ("(" expression ")")?
+                | item_path type_arguments "::" name ("(" expression ")")?
+                | "(" expression ")"
 if_statement   := "if" expression block ("else" (block | if_statement))?
 expression     := logical_or
 logical_or     := logical_and ("||" logical_and)*

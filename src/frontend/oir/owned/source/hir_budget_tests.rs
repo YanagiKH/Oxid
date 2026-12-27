@@ -992,7 +992,8 @@ fn c3_t1_passive_checker_components_have_independent_measured_slopes() {
     let components = checker_only_components();
     #[cfg(target_pointer_width = "64")]
     // Stage C's observation borrow remains. The measured enum constructor bank
-    // adds 152 per supported expression depth; Match adds 472 per function.
+    // adds 152 per supported expression depth; Match adds 504 per function.
+    // Two input discriminants and a slice of expression types add 32 bytes.
     assert_eq!(
         components,
         (
@@ -1000,7 +1001,7 @@ fn c3_t1_passive_checker_components_have_independent_measured_slopes() {
                 + 64 * 152
                 + file_projection_successor_bytes()
                 + record_vector_projection_successor_bytes(),
-            1920 + size_of::<&mut type_storage::TypedObserved>() + 472,
+            1920 + size_of::<&mut type_storage::TypedObserved>() + 504,
             24,
             784,
             88
@@ -1396,7 +1397,7 @@ fn c3_t1_inhabited_denied_selector_grows_only_the_existing_fixed_return_charge()
                     + 64 * 152
                     + file_projection_successor_bytes()
                     + record_vector_projection_successor_bytes(),
-                1928 + 472,
+                1928 + 504,
                 24,
                 784,
                 88
@@ -1410,7 +1411,7 @@ fn c3_t1_inhabited_denied_selector_grows_only_the_existing_fixed_return_charge()
         );
         assert_eq!(
             size_of::<typeck::semantic_carriers::EnumMatchCarriers>(),
-            472
+            504
         );
     }
     let remaining = MAX_HIR_BYTES - plan.total;

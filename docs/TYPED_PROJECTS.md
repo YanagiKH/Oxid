@@ -1421,13 +1421,16 @@ fn wrap<T>(value: T) -> Option<Cell<T>> {
 }
 
 fn main() -> i32 {
-    let value = wrap(42);
-    match value {
+    match wrap(42) {
         Option::None => { return 0; },
         Option::Some(cell) => { return cell.value; },
     }
 }
 ```
+
+You can match a function result directly. Oxid calls `wrap` once and moves
+the returned cell into the `Some` arm. Each arm can use any data borrowed
+only for the call.
 
 Write `Cell<i32>` in a type annotation. Constructors infer type arguments from
 field values or the selected enum payload: `Cell { value: 42 }` and

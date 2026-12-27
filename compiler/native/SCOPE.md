@@ -296,11 +296,11 @@ entire struct overlaps any borrow of its fields.
 Declare `enum Value { Empty, Count(i64) }` and construct `Value::Count(42i64)`.
 A variant can carry one scalar, fixed array, struct or another enum.
 Match the outer variant first, then match the value it contains.
-Match a binding and give one arm for each variant.
+Match a variable, a constructor or the result of a function call. The input is
+evaluated once. Provide one arm for each variant.
 
 ```rust
-let value = Value::Count(42i64);
-match value {
+match Value::Count(42i64) {
     Value::Empty => { return 0i64; },
     Value::Count(count) => { return count; },
 }

@@ -2393,9 +2393,21 @@ impl<'a, 's> Walker<'a, 's> {
                     Flow::FALL
                 }
                 StmtKind::Match { scrutinee, arms } => {
-                    let position = self.local(*scrutinee)?;
-                    let value = self.bindings[position].ty.value(*scrutinee)?;
-                    let enumeration = self.nominals.enum_template(value, *scrutinee)?;
+                    let (value, at) = match *scrutinee {
+                        ast::MatchInput::Binding(name) => {
+                            let position = self.local(name)?;
+                            let value = self.bindings[position].ty.value(name)?;
+                            if self.abstract_body && self.reachable {
+                                self.bindings[position].moved = true;
+                            }
+                            (value, name)
+                        }
+                        ast::MatchInput::Value(input) => {
+                            let at = self.program.expressions[input.0].span;
+                            (self.expression(input)?.value(at)?, at)
+                        }
+                    };
+                    let enumeration = self.nominals.enum_template(value, at)?;
                     if !self.matches.iter().any(|(span, _)| *span == statement.span) {
                         self.storage.push(
                             &mut self.matches,
@@ -2404,9 +2416,6 @@ impl<'a, 's> Walker<'a, 's> {
                             self.work,
                             statement.span,
                         )?;
-                    }
-                    if self.abstract_body && self.reachable {
-                        self.bindings[position].moved = true;
                     }
                     let before = self.snapshot()?;
                     let mut merged = self.snapshot()?;

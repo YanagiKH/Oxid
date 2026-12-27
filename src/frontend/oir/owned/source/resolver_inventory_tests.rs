@@ -282,7 +282,7 @@ fn c3a_inventory_counts_enum_fields_but_keeps_enum_references_and_empty_matches_
             }
             1 => {
                 parts.2[0].blocks[0].body[0].kind = StmtKind::Match {
-                    scrutinee: BindingId(0),
+                    scrutinee: crate::frontend::ast::MatchInput::Binding(BindingId(0)),
                     arms: Vec::new(),
                 }
             }
