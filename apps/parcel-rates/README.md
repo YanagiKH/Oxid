@@ -66,6 +66,10 @@ Both commands print `623`. On Linux, macOS or Windows, run
 copy, move it and check all 180,000 valid combinations in all three clients.
 See [native libraries](../../docs/NATIVE_LIBRARIES.md) for platform requirements.
 
+To compare the library with a Rust implementation, run the
+[parcel benchmark](../../docs/BENCHMARKS.md#compare-parcel-prices-with-rust)
+from the repository root.
+
 ## Distribute a version
 
 Create the source archive with
