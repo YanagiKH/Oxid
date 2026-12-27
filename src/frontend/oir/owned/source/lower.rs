@@ -2885,10 +2885,15 @@ impl<'a, 'b> Walk<'a, 'b> {
                         .statement_projection(block, index)
                         .ok_or_else(|| invariant(s))?;
                     let kind = if let EvaluatedValue::Owned(source) = self.value(value)? {
-                        OwnedInstruction::CopyFieldWrite {
-                            base: self.base(base, target_span)?,
-                            path: self.projection_path(projection, target_span)?,
-                            source,
+                        let ValueTy::Owned(aggregate) = self.view.expression_ty(value) else {
+                            return Err(invariant(s));
+                        };
+                        let base = self.base(base, target_span)?;
+                        let path = self.projection_path(projection, target_span)?;
+                        if self.view.is_copy(aggregate) {
+                            OwnedInstruction::CopyFieldWrite { base, path, source }
+                        } else {
+                            OwnedInstruction::ReplaceField { base, path, source }
                         }
                     } else if projection.path.len() == 1 {
                         OwnedInstruction::WriteField {

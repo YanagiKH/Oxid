@@ -429,6 +429,7 @@ fn projection_permission<'a, W: PlanWitness>(
         (
             OwnedInstruction::WriteProjection { base, path, .. }
             | OwnedInstruction::CopyFieldWrite { base, path, .. }
+            | OwnedInstruction::ReplaceField { base, path, .. }
             | OwnedInstruction::CopyIndexWrite { base, path, .. },
             ProjectionRequest::Path {
                 base: requested,

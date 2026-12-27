@@ -493,6 +493,7 @@ fn function(
                 | OwnedInstruction::StorageEnd(_)
                 | OwnedInstruction::CopyFieldInitialize { .. }
                 | OwnedInstruction::CopyFieldWrite { .. }
+                | OwnedInstruction::ReplaceField { .. }
                 | OwnedInstruction::CopyInitialize { .. }
                 | OwnedInstruction::MoveInitialize { .. }
                 | OwnedInstruction::Replace { .. }

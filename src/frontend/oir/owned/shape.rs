@@ -1225,6 +1225,11 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                     source: value,
                     base: authority,
                     path,
+                }
+                | OwnedInstruction::ReplaceField {
+                    source: value,
+                    base: authority,
+                    path,
                 } => {
                     let (BorrowedTy::Exact(root), _) = base(f, *authority, s)? else {
                         return Err(bad(Malformed::Type, s));
@@ -1235,10 +1240,20 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                     let (ValueTy::Owned(selected), _) = d.projection(root, path)? else {
                         return Err(bad(Malformed::Type, s));
                     };
-                    if !d.core().is_copy(selected) {
+                    let replacing =
+                        matches!(instruction.kind, OwnedInstruction::ReplaceField { .. });
+                    if path.is_empty() || d.core().is_copy(selected) == replacing {
                         return Err(bad(Malformed::Type, s));
                     }
                     let owner = ordinary(f, *value, s)?;
+                    if replacing
+                        && !matches!(
+                            owner.kind,
+                            OwnerKind::Temporary | OwnerKind::CallResult { .. }
+                        )
+                    {
+                        return Err(bad(Malformed::OwnerClass, s));
+                    }
                     if *authority == AccessBase::Owner(*value) {
                         return Err(bad(Malformed::OwnerClass, s));
                     }

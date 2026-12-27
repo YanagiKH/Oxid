@@ -161,10 +161,37 @@ fn owned_vector_source_execution_conversion_authority_requires_the_consumed_sour
 
 #[test]
 fn owned_vector_source_execution_native_fuel_matches_the_reference_boundary() {
+    native_fuel_boundary(BODY);
+}
+
+#[test]
+fn owned_field_replacement_native_fuel_includes_vector_validation_and_drop() {
+    native_fuel_boundary(
+        r#"
+        struct Inbox { entries: Vec<Message> }
+        fn messages(n: i32) -> Vec<Message> {
+            let mut bytes = bytes_new();
+            bytes_push(&mut bytes, 7u8);
+            let mut queue = new::<Message>();
+            try_reserve(&mut queue, 1);
+            push_reserved(&mut queue, Message { value: n, bytes: bytes });
+            return queue;
+        }
+        fn main() -> i32 {
+            let mut inbox = Inbox { entries: messages(1) };
+            inbox.entries = messages(58);
+            let m = pop_last(&mut inbox.entries);
+            return m.value;
+        }
+    "#,
+    );
+}
+
+fn native_fuel_boundary(body: &str) {
     if std::env::var_os("OXID_TEST_LLVM_BIN").is_none() {
         return;
     }
-    with_typed(&format!("{IMPORTS}{BODY}"), |typed, sources, fixture| {
+    with_typed(&format!("{IMPORTS}{body}"), |typed, sources, fixture| {
         let associated =
             super::super::association::lower_and_associate_owned_vector(typed).unwrap();
         let witness = verified::VerifiedOwnedVectorProgram::verify_associated(

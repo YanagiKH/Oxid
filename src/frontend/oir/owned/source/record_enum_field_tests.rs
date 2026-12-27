@@ -42,7 +42,21 @@ fn record_enum_fields_require_exact_source_nominals_even_with_identical_unused_l
 
 #[test]
 fn record_enum_fields_release_active_resources_at_every_fuel_boundary() {
-    let checked = super::resource_fixtures::checked_enum_project(RESOURCES);
+    check_all_fuel_limits(RESOURCES);
+}
+
+#[test]
+fn owned_field_replacement_releases_active_resources_at_every_fuel_boundary() {
+    let program = RESOURCES.replace(
+        "pair=Pair{first:Option::<ByteBuf>::Some(make(42u8)),second:Option::<ByteBuf>::None};",
+        "pair.first=Option::<ByteBuf>::Some(make(42u8));pair.second=Option::<ByteBuf>::None;",
+    );
+    assert_ne!(program, RESOURCES);
+    check_all_fuel_limits(&program);
+}
+
+fn check_all_fuel_limits(text: &str) {
+    let checked = super::resource_fixtures::checked_enum_project(text);
     for policy in [ExecutionPolicy::Bounded, ExecutionPolicy::Hosted] {
         let mut completed = false;
         for fuel in 0..1600 {
@@ -85,6 +99,8 @@ fn record_enum_fields_release_active_resources_at_every_fuel_boundary() {
 fn record_enum_fields_drop_resources_after_partial_construction_and_later_traps() {
     let declarations = RESOURCES.split("fn main").next().unwrap();
     for body in [
+        "let mut pair=Pair{first:Option::<ByteBuf>::Some(make(7u8)),second:Option::<ByteBuf>::None};pair.first=Option::<ByteBuf>::Some(fail());return 0;",
+        "let mut pair=Pair{first:Option::<ByteBuf>::Some(make(7u8)),second:Option::<ByteBuf>::None};pair.first=Option::<ByteBuf>::Some(make(8u8));let zero=0;return 1/zero;",
         "let pair=Pair{first:Option::<ByteBuf>::Some(make(7u8)),second:Option::<ByteBuf>::Some(fail())};return 0;",
         "let pair=Pair{first:Option::<ByteBuf>::Some(make(7u8)),second:Option::<ByteBuf>::Some(make(9u8))};let zero=0;return 1/zero;",
     ] {

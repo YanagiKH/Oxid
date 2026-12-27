@@ -4450,13 +4450,6 @@ fn check_body(
                 }
                 let expected =
                     program.records()[projection.field.record.0].fields[projection.field.index].ty;
-                if !copy_field(program, expected) {
-                    return Err(error(
-                        "E0305",
-                        "field assignment requires a scalar or Copy record; replace the whole root",
-                        target_span,
-                    ));
-                }
                 let actual = expressions[value.0].expect("typed field assignment");
                 if expected != actual {
                     return Err(mismatch(

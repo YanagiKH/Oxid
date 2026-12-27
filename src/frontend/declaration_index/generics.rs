@@ -2486,14 +2486,17 @@ impl<'a, 's> Walker<'a, 's> {
                 StmtKind::FieldAssign {
                     base, field, value, ..
                 } => {
+                    let position = self.local(*base)?;
                     self.mutable_place(
-                        self.local(*base)?,
+                        position,
                         Span {
                             start: base.start,
                             ..*field
                         },
                     )?;
-                    let expected = self.field(*base, *field)?;
+                    // Reading a field may require Copy. Replacing one consumes
+                    // the incoming value without reading the old value by name.
+                    let expected = self.fields(self.bindings[position].ty, *field)?;
                     let actual = self.expression(*value)?;
                     self.expect(actual, expected, statement.span)?;
                     Flow::FALL

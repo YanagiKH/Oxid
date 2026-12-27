@@ -1057,6 +1057,7 @@ impl fmt::Display for Instruction<'_> {
             I::ReleaseLocalBorrow(id) => write!(f, "[\"release-local-borrow\",{}]", id.0),
             I::CopyFieldInitialize { .. }
             | I::CopyFieldWrite { .. }
+            | I::ReplaceField { .. }
             | I::CopyInitialize { .. }
             | I::CopyIndexInitialize { .. }
             | I::CopyIndexWrite { .. } => {

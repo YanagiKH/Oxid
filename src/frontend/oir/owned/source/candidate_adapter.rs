@@ -342,6 +342,7 @@ fn instruction(value: &OwnedInstruction) -> String {
         // This frozen scalar-record observer is not the composition qualification path.
         OwnedInstruction::CopyFieldInitialize { .. }
         | OwnedInstruction::CopyFieldWrite { .. }
+        | OwnedInstruction::ReplaceField { .. }
         | OwnedInstruction::CopyInitialize { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. }
