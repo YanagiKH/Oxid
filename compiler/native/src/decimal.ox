@@ -140,8 +140,8 @@ pub fn bits(source: &[u8], start: i32, end: i32, single: bool) -> i64 {
         let sign = code(&*source, offset);
         if sign == 43 || sign == 45 { offset = offset + 1; }
         let mut magnitude = 0;
-        // An exponent this large dominates even a full 512 KiB mantissa.
-        while offset < end && magnitude < 1000000 {
+        // An exponent this large dominates even a full 2 MiB mantissa.
+        while offset < end && magnitude < 10000000 {
             magnitude = magnitude * 10 + (code(&*source, offset) - 48);
             offset = offset + 1;
         }

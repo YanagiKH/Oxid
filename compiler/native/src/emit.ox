@@ -40,7 +40,7 @@ pub fn append(c: &mut Compiler, destination: i32, bytes: &[u8]) -> () {
     let mut size = len(&*c.body);
     if destination == 0 { size = len(&*c.module); }
     if destination == 1 { size = len(&*c.slots); }
-    if bytes.len() > 8388608 - size { c.error = 68; return; }
+    if bytes.len() > 16777216 - size { c.error = 68; return; }
     let mut ok = false;
     if destination == 0 { ok = grown(try_extend(&mut *c.module, &*bytes)); }
     else {
@@ -1175,7 +1175,7 @@ pub fn returned(c: &mut Compiler, value: Value) -> () {
     return;
 }
 fn emit_depth_guard(c: &mut Compiler) -> () {
-    // The 128-function declaration limit also bounds every acyclic call path.
+    // The call depth limit is independent of the number of declarations.
     let test = b"  %depth_ok = icmp ult i32 %depth, 128\n  br i1 %depth_ok, label %start, label %depth_error\n";
     let exceeded = b"depth_error:\n  call void @__oxid_overflow(ptr @depth_error_text, i64 26)\n  unreachable\n";
     let admitted = b"start:\n  %next_depth = add nuw nsw i32 %depth, 1\n";

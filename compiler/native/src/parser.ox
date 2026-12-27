@@ -950,7 +950,7 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
     let start = c.cursor;
     let first = kind(&*c);
     let mut value = primary(&mut *c, depth);
-    if first != 1 && first != 20 && first != 44 && first != 79 && first != 81 { return value; }
+    if first != 1 && first != 20 && first != 44 { return value; }
     let mut steps = depth;
     while c.error == 0 && kind(&*c) == 43 {
         if steps >= 64 { c.error = 68; return invalid(); }
@@ -999,10 +999,11 @@ fn primary(c: &mut Compiler, depth: i32) -> Value {
         if t.kind == 80 { return constant(&mut *c, 12, t.value); }
         return constant(&mut *c, 13, t.value);
     }
-    if t.kind == 79 || t.kind == 81 {
+    let next_token = token(&*c, c.cursor + 1);
+    if t.kind == 1 && (t.value == 12i64 || t.value == 13i64) && next_token.kind == 45 {
         let from_bits = b"from_bits";
-        let mut ty = 12;
-        if t.kind == 81 { ty = 13; }
+        let scalar = t.value;
+        let ty = scalar.to_i32_checked();
         c.cursor = c.cursor + 1;
         expect(&mut *c, 45);
         let constructor = token(&*c, c.cursor);

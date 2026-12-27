@@ -53,7 +53,7 @@ modules used by each library under its `src/` directory. An extra source
 there also changes the checksum. The driver never rewrites the lockfile.
 
 The driver accepts up to 128 regular Oxid source files across the selected
-source directories, including entry files, with a total limit of 512 KiB.
+source directories, including entry files, with a total limit of 2 MiB.
 Keep module names distinct from dependency aliases, even on a
 case-insensitive file system. Links to files and directories are refused.
 
@@ -344,10 +344,10 @@ Use `pub fn` to expose a function and call it with
 Source files share the input and function limits. The compiler accepts up to
 128 source files including the entry file and up to 32 levels of modules.
 
-Input is limited to 512 KiB, 131072 tokens, 512 functions and 16 parameters per
+Input is limited to 2 MiB, 524288 tokens, 1024 functions and 16 parameters per
 function. A project can declare up to 128 structs and enums and use up to 16384
 call sites. Each function has a 32 KiB local storage budget. Expression/block/comment nesting
-is limited to 64 and LLVM output to 8 MiB. Each function also has checked budgets
+is limited to 64 and LLVM output to 16 MiB. Each function also has checked budgets
 of 4096 active bindings, 131072 temporary values and 65536 labels.
 Compiler status 64 means usage, 65 rejected
 source, 66 input failure, 68 resource refusal and 74 output/I/O failure. Rejected

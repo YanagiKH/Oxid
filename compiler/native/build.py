@@ -31,7 +31,7 @@ TARGETS = {
 }
 MACOS_TARGETS = (MACOS_X64_TARGET, MACOS_ARM64_TARGET)
 SUFFIX = b'; Oxid scalar compiler end\n'
-MAX_MODULE_BYTES = 8 * 1024 * 1024
+MAX_MODULE_BYTES = 16 * 1024 * 1024
 DEFAULT_RUNTIME = Path(__file__).resolve().with_name("runtime.c")
 
 
@@ -237,7 +237,7 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             "self_hosting": False}
 
 
-PROJECT_SOURCE_LIMIT = 512 * 1024
+PROJECT_SOURCE_LIMIT = 2 * 1024 * 1024
 RESERVED = frozenset("""
     crate std alloc self super bool i32 u8 fn struct mod use pub let mut return break continue if
     while else true false import macro macro_rules const for loop match async await move ref unsafe

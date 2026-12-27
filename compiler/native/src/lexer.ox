@@ -29,10 +29,6 @@ fn keyword(source: &[u8], start: i32, end: i32) -> i32 {
     let literal_bytes_8 = b"continue";
     let literal_bytes_9 = b"true";
     let literal_bytes_10 = b"false";
-    let literal_bytes_11 = b"i32";
-    let literal_bytes_12 = b"bool";
-    let byte_type = b"u8";
-    let long_type = b"i64";
     let module_word = b"mod";
     let public_word = b"pub";
     let crate_word = b"crate";
@@ -41,8 +37,6 @@ fn keyword(source: &[u8], start: i32, end: i32) -> i32 {
     let struct_word = b"struct";
     let for_word = b"for";
     let in_word = b"in";
-    let char_word = b"char";
-    let unsigned_word = b"u32";
 
     if word(&*source, start, end, &literal_bytes_0) { return 3; }
     if word(&*source, start, end, &literal_bytes_1) { return 4; }
@@ -55,40 +49,50 @@ fn keyword(source: &[u8], start: i32, end: i32) -> i32 {
     if word(&*source, start, end, &literal_bytes_8) { return 11; }
     if word(&*source, start, end, &literal_bytes_9) { return 12; }
     if word(&*source, start, end, &literal_bytes_10) { return 13; }
-    if word(&*source, start, end, &literal_bytes_11) { return 14; }
-    if word(&*source, start, end, &literal_bytes_12) { return 15; }
-    if word(&*source, start, end, &byte_type) { return 16; }
     if word(&*source, start, end, &module_word) { return 18; }
     if word(&*source, start, end, &public_word) { return 19; }
     if word(&*source, start, end, &crate_word) { return 44; }
     if word(&*source, start, end, &use_word) { return 46; }
     if word(&*source, start, end, &as_word) { return 47; }
-    if word(&*source, start, end, &long_type) { return 48; }
     if word(&*source, start, end, &struct_word) { return 54; }
     if word(&*source, start, end, &for_word) { return 55; }
     if word(&*source, start, end, &in_word) { return 56; }
-    if word(&*source, start, end, &char_word) { return 58; }
-    if word(&*source, start, end, &unsigned_word) { return 60; }
-    return pattern_keyword(&*source, start, end);
-}
-fn pattern_keyword(source: &[u8], start: i32, end: i32) -> i32 {
-    let unsigned_long = b"u64";
-    if word(&*source, start, end, &unsigned_long) { return 71; }
-    let signed_byte = b"i8";
-    let signed_short = b"i16";
-    let unsigned_short = b"u16";
-    if word(&*source, start, end, &signed_byte) { return 73; }
-    if word(&*source, start, end, &signed_short) { return 75; }
-    if word(&*source, start, end, &unsigned_short) { return 77; }
-    let single = b"f32";
-    let double = b"f64";
-    if word(&*source, start, end, &single) { return 79; }
-    if word(&*source, start, end, &double) { return 81; }
     let enum_word = b"enum";
     let match_word = b"match";
     if word(&*source, start, end, &enum_word) { return 62; }
     if word(&*source, start, end, &match_word) { return 63; }
     return 1;
+}
+
+// Primitive spellings are still valid function, field and local names.
+// Store their type on the identifier for the type parser to consult.
+fn primitive(source: &[u8], start: i32, end: i32) -> i64 {
+    if end - start < 2 || end - start > 4 { return 0i64; }
+    let int = b"i32";
+    if word(&*source, start, end, &int) { return 1i64; }
+    let boolean = b"bool";
+    if word(&*source, start, end, &boolean) { return 2i64; }
+    let byte_type = b"u8";
+    if word(&*source, start, end, &byte_type) { return 4i64; }
+    let long_type = b"i64";
+    if word(&*source, start, end, &long_type) { return 5i64; }
+    let char_name = b"char";
+    if word(&*source, start, end, &char_name) { return 6i64; }
+    let unsigned = b"u32";
+    if word(&*source, start, end, &unsigned) { return 7i64; }
+    let unsigned_long = b"u64";
+    if word(&*source, start, end, &unsigned_long) { return 8i64; }
+    let signed_byte = b"i8";
+    if word(&*source, start, end, &signed_byte) { return 9i64; }
+    let signed_short = b"i16";
+    if word(&*source, start, end, &signed_short) { return 10i64; }
+    let unsigned_short = b"u16";
+    if word(&*source, start, end, &unsigned_short) { return 11i64; }
+    let single = b"f32";
+    if word(&*source, start, end, &single) { return 12i64; }
+    let double = b"f64";
+    if word(&*source, start, end, &double) { return 13i64; }
+    return 0i64;
 }
 fn push(c: &mut Compiler, kind: i32, start: i32, end: i32, value: i64) -> () {
     if len(&*c.tokens) >= source_token_limit() { c.error = 68; return; }
@@ -120,7 +124,9 @@ fn identifier(c: &mut Compiler, start: i32, size: i32) -> i32 {
     let mut i = start + 1;
     while i < size && (letter(code(&*c.source, i)) || digit(code(&*c.source, i))) { i = i + 1; }
     let keyword_kind = keyword(&*c.source, start, i);
-    push(&mut *c, keyword_kind, start, i, 0i64);
+    let mut scalar = 0i64;
+    if keyword_kind == 1 { scalar = primitive(&*c.source, start, i); }
+    push(&mut *c, keyword_kind, start, i, scalar);
     return i;
 }
 fn suffix_end(c: &mut Compiler, start: i32, end: i32, size: i32) -> bool {
