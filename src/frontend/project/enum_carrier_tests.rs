@@ -127,7 +127,7 @@ fn matching(project: &mut ProjectSources, path: ast::PathId) {
         end: at,
     });
     function.blocks[0].body[0].kind = ast::StmtKind::Match {
-        scrutinee: at,
+        scrutinee: ast::MatchInput::Binding(at),
         arms: vec![ast::MatchArmSyntax {
             variant: path,
             binding: Some(at),

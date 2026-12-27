@@ -17,6 +17,7 @@ pub(super) struct ExprId(pub(super) usize);
 pub(super) struct BodyBlockId(pub(super) usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LoopId(pub(super) usize);
+pub(super) type MatchInput = crate::frontend::ast::MatchInput<BindingId, ExprId>;
 
 #[derive(Debug)]
 pub(super) struct Record {
@@ -202,7 +203,7 @@ pub(super) enum StmtKind {
     /// A named owner, never an expression that would move it before dispatch.
     #[allow(dead_code)]
     Match {
-        scrutinee: BindingId,
+        scrutinee: MatchInput,
         arms: Vec<MatchArm>,
     },
     Let {

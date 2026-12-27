@@ -694,7 +694,10 @@ impl<'a> Fingerprint<'a> {
             StmtKind::Continue => self.tag("continue"),
             StmtKind::Match { scrutinee, arms } => {
                 self.tag("match");
-                self.spelling(*scrutinee);
+                match scrutinee {
+                    MatchInput::Binding(name) => self.spelling(*name),
+                    MatchInput::Value(expr) => self.expression(*expr),
+                }
                 self.count(arms.len());
                 for arm in arms {
                     self.absolute(arm.variant);

@@ -2205,7 +2205,7 @@ fn append_builtin_signature(
 // Real construction-local state, never retained in the returned program.
 // The vector backing is separately admitted by Kind::MatchArms.
 struct MatchBuilder {
-    scrutinee: BindingId,
+    scrutinee: MatchInput,
     enumeration: Option<crate::frontend::oir::owned_types::EnumId>,
     variant_count: usize,
     coverage: [u64; 4],
@@ -2908,7 +2908,10 @@ impl<'a> Resolver<'_, 'a> {
                 }
                 ast::StmtKind::Expr(expr) => StmtKind::Expr(self.expression(*expr)?),
                 ast::StmtKind::Match { scrutinee, arms } => {
-                    let scrutinee = self.lookup(*scrutinee)?;
+                    let scrutinee = match *scrutinee {
+                        ast::MatchInput::Binding(name) => MatchInput::Binding(self.lookup(name)?),
+                        ast::MatchInput::Value(input) => MatchInput::Value(self.expression(input)?),
+                    };
                     if arms.is_empty() || arms.len() > 256 {
                         return Err(error(
                             "E0300",
@@ -4139,7 +4142,7 @@ pub(super) const fn enum_match_carrier_bytes() -> usize {
         // Row construction and the local scrutinee copy precede their moves
         // into admitted retained carriers; do not assume compiler slot reuse.
         + size_of::<MatchArm>()
-        + size_of::<BindingId>()
+        + size_of::<MatchInput>()
         + size_of::<crate::frontend::oir::owned_types::EnumId>()
         + size_of::<Span>()
         + size_of::<&Vec<ast::MatchArmSyntax>>()

@@ -1452,7 +1452,7 @@ fn c3_t0_enum_values_and_fields_are_counted_but_enum_references_and_empty_matche
     )
     .is_ok());
     functions[0].blocks[0].body[0].kind = StmtKind::Match {
-        scrutinee: BindingId(0),
+        scrutinee: crate::frontend::ast::MatchInput::Binding(BindingId(0)),
         arms: Vec::new(),
     };
     assert_eq!(

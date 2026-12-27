@@ -583,6 +583,13 @@ pub struct RecordPatternField {
     pub binding: Span,
     pub span: Span,
 }
+/// A named enum is consumed in place. An expression is evaluated once before
+/// dispatch and has no name in the surrounding scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchInput<B, E> {
+    Binding(B),
+    Value(E),
+}
 #[derive(Debug, PartialEq, Eq)]
 pub enum StmtKind {
     DestructureRecord {
@@ -637,7 +644,7 @@ pub enum StmtKind {
     },
     #[cfg_attr(not(test), allow(dead_code))] // No match parser production yet.
     Match {
-        scrutinee: Span,
+        scrutinee: MatchInput<Span, ExprId>,
         arms: Vec<MatchArmSyntax>,
     },
 }
@@ -1721,7 +1728,11 @@ impl Program {
                         }
                         StmtKind::Match { scrutinee, arms } => {
                             enum_syntax.get_or_insert(statement.span);
-                            valid(*scrutinee)
+                            let input_valid = match scrutinee {
+                                MatchInput::Binding(name) => valid(*name),
+                                MatchInput::Value(expr) => expr_valid(*expr),
+                            };
+                            input_valid
                                 && (1..=super::parser::MAX_ENUM_VARIANTS).contains(&arms.len())
                                 && arms.iter().all(|arm| {
                                     visit()

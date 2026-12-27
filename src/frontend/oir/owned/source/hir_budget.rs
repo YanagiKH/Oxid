@@ -1612,7 +1612,10 @@ fn count_statement(
         ast::StmtKind::If { condition, .. } | ast::StmtKind::While { condition, .. } => {
             count_expression(ast, *condition, at, work, c)?
         }
-        ast::StmtKind::Match { arms, .. } => {
+        ast::StmtKind::Match { scrutinee, arms } => {
+            if let ast::MatchInput::Value(input) = scrutinee {
+                count_expression(ast, *input, at, work, c)?;
+            }
             visit(work, arms.len(), at)?;
             increment(&mut c.matches, 1, at)?;
             increment(&mut c.match_arms, arms.len(), at)?;
