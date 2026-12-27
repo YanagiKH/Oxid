@@ -1,7 +1,10 @@
 //! Complete source typing, deliberately without an ownership/loan checker.
 use super::{
     hir::*,
-    resolve::{ResolvedOwnedProgram, SourceAdmission},
+    resolve::{
+        borrowed_results::{selection, Selection},
+        ResolvedOwnedProgram, SourceAdmission,
+    },
     type_storage::{self as storage, Kind},
 };
 use crate::frontend::{
@@ -346,7 +349,19 @@ impl TypedOwnedProgram<'_> {
                             continue;
                         }
                         StmtKind::FieldAssign { field_span, .. } => (*field_span, false),
-                        StmtKind::BorrowLet { borrow_span, .. } => (*borrow_span, true),
+                        StmtKind::BorrowLet {
+                            selector: None,
+                            borrow_span,
+                            ..
+                        } => (*borrow_span, true),
+                        StmtKind::Return(None) => {
+                            let Some(selected) =
+                                selection(self.program.index(), self.work(), hir.id)?
+                            else {
+                                continue;
+                            };
+                            (selected.path, true)
+                        }
                         _ => continue,
                     };
                     if let Some(projection) =
@@ -2557,6 +2572,65 @@ fn projection(
     Ok(Projection { base, field, path })
 }
 
+/// Look up fields with the declaring module's visibility. The caller
+/// receives the selected authority, never direct access to the other fields.
+fn checked_selection(
+    program: &ResolvedOwnedProgram<'_>,
+    target: DefId,
+    selected: &Selection,
+    paid: Option<&mut BodyPaid<'_>>,
+) -> Result<Option<Projection>, Box<Diagnostic>> {
+    let function = &program.functions()[target.0];
+    let [receiver @ ParameterTy::Reference { kind, .. }] =
+        program.signatures()[target.0].params.as_slice()
+    else {
+        return Err(error(
+            "E0312",
+            "a returned path requires one reference parameter",
+            selected.path,
+        ));
+    };
+    let path = local_borrow_projection(
+        program,
+        function,
+        BindingId(0),
+        selected.path,
+        &[Some(*receiver)],
+        paid,
+    )?;
+    let actual = if let Some(projection) = &path {
+        let field = projection.field;
+        let ValueTy::Owned(value) = program.records()[field.record.0].fields[field.index].ty else {
+            return Err(error(
+                "E0300",
+                "a returned field reference requires an aggregate",
+                selected.path,
+            ));
+        };
+        if !value.supports_local_field_borrow() {
+            return Err(error(
+                "E0300",
+                "this field cannot be returned by reference",
+                selected.path,
+            ));
+        }
+        ParameterTy::Reference {
+            referent: BorrowedTy::Exact(value),
+            kind: *kind,
+        }
+    } else {
+        *receiver
+    };
+    if actual != selected.result {
+        return Err(error(
+            "E0300",
+            "returned path does not match the declared reference type",
+            selected.path,
+        ));
+    }
+    Ok(path)
+}
+
 fn local_borrow_projection(
     program: &ResolvedOwnedProgram<'_>,
     function: &Function,
@@ -3106,6 +3180,13 @@ fn expression_type(
         }
         ExprKind::Call { target, args } => {
             let called = &program.signatures()[target.0];
+            if selection(program.index(), program.work(), *target)?.is_some() {
+                return Err(error(
+                    "E0312",
+                    "bind a returned reference with let before using it",
+                    expr.span,
+                ));
+            }
             // Visit all well-formed argument values in source order, including
             // statically skipped logical branches and ignored helper results.
             let mut actuals = match paid.as_deref_mut() {
@@ -4307,19 +4388,53 @@ fn check_body(
                 place,
                 borrow_span,
                 annotation,
+                selector,
             } => {
                 let mut actual = borrow_type(function, kind, place, borrow_span, &bindings)?;
                 let root = match place {
                     BorrowPlace::Owner(id) | BorrowPlace::Forwarded(id) => id,
                 };
-                if let Some(projection) = local_borrow_projection(
-                    program,
-                    function,
-                    root,
-                    borrow_span,
-                    &bindings,
-                    paid.as_deref_mut(),
-                )? {
+                let projection = if let Some(target) = selector {
+                    if program.signatures()[target.0].params.as_slice() != [actual] {
+                        return Err(error(
+                            "E0300",
+                            "borrowed argument must match the reference parameter exactly",
+                            borrow_span,
+                        ));
+                    }
+                    let selected = selection(program.index(), program.work(), target)?
+                        .ok_or_else(|| error("E0500", "missing reference result", borrow_span))?;
+                    let mut projection =
+                        checked_selection(program, target, &selected, paid.as_deref_mut())?;
+                    if let Some(path) = projection.as_mut() {
+                        path.base = match place {
+                            BorrowPlace::Owner(binding) => AccessBase::Owner(binding),
+                            BorrowPlace::Forwarded(binding) => {
+                                let Some(ParameterTy::Reference { kind, .. }) = bindings[binding.0]
+                                else {
+                                    return Err(error(
+                                        "E0312",
+                                        "reborrow requires a reference",
+                                        borrow_span,
+                                    ));
+                                };
+                                AccessBase::Reference { binding, kind }
+                            }
+                        };
+                    }
+                    actual = selected.result;
+                    projection
+                } else {
+                    local_borrow_projection(
+                        program,
+                        function,
+                        root,
+                        borrow_span,
+                        &bindings,
+                        paid.as_deref_mut(),
+                    )?
+                };
+                if let Some(projection) = projection {
                     let selected = projection.field;
                     let ValueTy::Owned(field) =
                         program.records()[selected.record.0].fields[selected.index].ty
@@ -4532,6 +4647,10 @@ fn check_body(
             }
             StmtKind::Expr(_) => {}
             StmtKind::Return(value) => {
+                if let Some(selected) = selection(program.index(), program.work(), function.id)? {
+                    statement_projections[block.0][index] =
+                        checked_selection(program, function.id, &selected, paid.as_deref_mut())?;
+                }
                 let actual = value.map_or(
                     ValueTy::Scalar(Ty::Unit),
                     returned_value_lookup(&expressions),

@@ -169,6 +169,73 @@ fn diagnostic(
 ) -> Box<Diagnostic> {
     owned_diagnostic::diagnostic(code, stage, format_args!("{message}"), Some(at))
 }
+/// Check the origin before specialization. Even unused generic declarations
+/// may only reborrow the named parameter or a path through its fields.
+pub(super) fn returned_path(
+    sources: SourceOwner<'_>,
+    ast: &ast::Program,
+    f: &ast::Function,
+    work: &WorkMeter,
+) -> Result<Span, Box<Diagnostic>> {
+    work.debit(
+        4 + u64::from(usize::BITS),
+        f.result.span,
+        "reference result",
+    )?;
+    let invalid = || {
+        diagnostic(
+            "E0312",
+            "resolve",
+            "a reference result must return the parameter or one of its fields directly",
+            f.result.span,
+        )
+    };
+    let [param] = f.params.as_slice() else {
+        return Err(invalid());
+    };
+    let [body] = f.blocks.as_slice() else {
+        return Err(invalid());
+    };
+    let [stmt] = body.body.as_slice() else {
+        return Err(invalid());
+    };
+    let ast::StmtKind::Return(Some(value)) = stmt.kind else {
+        return Err(invalid());
+    };
+    let expression = ast.expressions.get(value.0).ok_or_else(invalid)?;
+    let ast::ExprKind::Borrow {
+        name,
+        forwarded: true,
+        mutable,
+    } = expression.kind
+    else {
+        return Err(invalid());
+    };
+    let start = ast
+        .tokens
+        .partition_point(|token| token.span.end <= name.start);
+    let root = ast.tokens.get(start).ok_or_else(invalid)?.span;
+    if sources.text(root)? != sources.text(param.name)? {
+        return Err(diagnostic(
+            "E0312",
+            "resolve",
+            "return a path rooted in the reference parameter",
+            root,
+        ));
+    }
+    if param.ty.named_reference_mode() != Some(mutable)
+        || f.result.named_reference_mode() != Some(mutable)
+    {
+        return Err(diagnostic(
+            "E0312",
+            "resolve",
+            "the parameter, return type and returned path must use the same borrow mode",
+            expression.span,
+        ));
+    }
+    Ok(expression.span)
+}
+
 fn bad(at: Span) -> Box<Diagnostic> {
     diagnostic(
         "E0500",

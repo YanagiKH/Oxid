@@ -413,6 +413,15 @@ pub struct TypeSyntax {
     pub span: Span,
     pub kind: TypeSyntaxKind,
 }
+impl TypeSyntax {
+    pub(super) fn named_reference_mode(self) -> Option<bool> {
+        match self.kind {
+            TypeSyntaxKind::Reference { mutable, .. }
+            | TypeSyntaxKind::AppliedReference { mutable, .. } => Some(mutable),
+            _ => None,
+        }
+    }
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct StructField {
     pub public: Option<Span>,
