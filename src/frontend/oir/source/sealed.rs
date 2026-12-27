@@ -295,7 +295,10 @@ fn check_source_with_cache<'s>(
     {
         // The freshly frozen index selects paid typing for every owned source
         // feature. AST routing chooses only the scalar/owned producer family.
-        let (program, entry) = owned::source::check_enum_source(owner)?;
+        let (program, entry) = match cache {
+            Some(cache) => owned::source::check_enum_session(owner, Some(cache))?,
+            None => owned::source::check_enum_source(owner)?,
+        };
         (CheckedBody::Owned(program), entry)
     } else {
         // Preserve the original scalar schedule and diagnostic adapters exactly.
@@ -824,6 +827,18 @@ fn check_project_owner<'s>(
                 owned::source::resolve::type_enum_source(&frozen, work, allocator)?
             } else {
                 let resolved = owned::source::resolve::resolve_project(&frozen, work)?;
+                if let (CheckDepth::Executable, Some(cache)) = (depth, cache) {
+                    let (program, actual_entry) =
+                        owned::source::typeck::check_session(resolved, cache)?;
+                    if actual_entry != entry {
+                        return Err(vec![*association::bad()]);
+                    }
+                    return Ok(Checked::Executable(CheckedSourceProgram {
+                        sources: project.sources(),
+                        body: CheckedBody::Owned(program),
+                        entry,
+                    }));
+                }
                 owned::source::typeck::check(resolved)?
             };
             if matches!(depth, CheckDepth::Types) {

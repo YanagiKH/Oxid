@@ -131,11 +131,12 @@ fn mismatch(expected: Ty, actual: Ty, span: super::source::Span) -> Box<Diagnost
         Some(span),
     )
 }
-/// Function-local facts from one successful scalar program. No borrowed source,
+/// Function-local facts from a successful build session. No borrowed source,
 /// symbol table or verification authority survives into the next request.
 #[derive(Debug, Default)]
 pub(super) struct FunctionCache {
     previous: Option<(usize, Box<TypedProgram>)>,
+    owned: Option<Box<super::oir::OwnedCache>>,
     limit: usize,
     reused: usize,
 }
@@ -151,6 +152,27 @@ impl FunctionCache {
         {
             self.previous = None;
         }
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|cache| cache.bytes() > limit)
+        {
+            self.owned = None;
+        }
+    }
+
+    pub(super) fn take_owned(&mut self) -> (usize, Option<Box<super::oir::OwnedCache>>) {
+        self.previous = None;
+        (self.limit, self.owned.take())
+    }
+
+    pub(super) fn retain_owned(
+        &mut self,
+        retained: Option<Box<super::oir::OwnedCache>>,
+        reused: usize,
+    ) {
+        self.owned = retained;
+        self.reused = reused;
     }
 
     pub(super) fn reused(&self) -> usize {
@@ -158,6 +180,7 @@ impl FunctionCache {
     }
 
     pub(super) fn retain(&mut self, program: TypedProgram) {
+        self.owned = None;
         let bytes = program.retained_bytes();
         self.previous = (bytes <= self.limit).then(|| (bytes, Box::new(program)));
     }
@@ -316,7 +339,10 @@ pub(super) fn check_with_cache(
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
     let mut previous = cache
         .as_deref_mut()
-        .and_then(|cache| cache.previous.take())
+        .and_then(|cache| {
+            cache.owned = None;
+            cache.previous.take()
+        })
         .map(|(_, typed)| (typed.program, typed.bodies.into_iter()));
     let mut reused = 0;
     let mut bodies = Vec::new();
