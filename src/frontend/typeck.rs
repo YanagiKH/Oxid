@@ -131,17 +131,216 @@ fn mismatch(expected: Ty, actual: Ty, span: super::source::Span) -> Box<Diagnost
         Some(span),
     )
 }
+/// Function-local facts from one successful scalar program. No borrowed source,
+/// symbol table or verification authority survives into the next request.
+#[derive(Debug, Default)]
+pub(super) struct FunctionCache {
+    previous: Option<(usize, Box<TypedProgram>)>,
+    limit: usize,
+    reused: usize,
+}
+
+impl FunctionCache {
+    pub(super) fn begin(&mut self, limit: usize) {
+        self.reused = 0;
+        self.limit = limit;
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|(bytes, _)| *bytes > limit)
+        {
+            self.previous = None;
+        }
+    }
+
+    pub(super) fn reused(&self) -> usize {
+        self.reused
+    }
+
+    pub(super) fn retain(&mut self, program: TypedProgram) {
+        let bytes = program.retained_bytes();
+        self.previous = (bytes <= self.limit).then(|| (bytes, Box::new(program)));
+    }
+}
+
+impl TypedProgram {
+    fn retained_bytes(&self) -> usize {
+        fn storage<T>(values: &Vec<T>) -> usize {
+            values.capacity().saturating_mul(std::mem::size_of::<T>())
+        }
+        let mut bytes = std::mem::size_of::<Self>();
+        let mut charge = |n| bytes = bytes.saturating_add(n);
+        charge(storage(&self.program.signatures));
+        charge(storage(&self.program.functions));
+        charge(storage(&self.bodies));
+        for signature in &self.program.signatures {
+            charge(storage(&signature.params));
+        }
+        for function in &self.program.functions {
+            charge(storage(&function.locals));
+            charge(storage(&function.expressions));
+            for expression in &function.expressions {
+                if let ExprKind::Call { args, .. } = &expression.kind {
+                    charge(storage(args));
+                }
+            }
+            charge(storage(&function.blocks));
+            for block in &function.blocks {
+                charge(storage(&block.body));
+            }
+        }
+        for body in &self.bodies {
+            charge(storage(&body.expressions));
+            charge(storage(&body.locals));
+            charge(storage(&body.block_flows));
+        }
+        bytes
+    }
+}
+
+// The reused tables hold only types and control-flow summaries. Keep the
+// freshly resolved nodes, including their current file IDs, operator locations
+// and AST ordinals, for diagnostics, lowering and source association.
+fn same_expression(a: &Expr, b: &Expr) -> bool {
+    use ExprKind::*;
+    match (&a.kind, &b.kind) {
+        (
+            Conversion { op, operand, .. },
+            Conversion {
+                op: other,
+                operand: rhs,
+                ..
+            },
+        ) => op == other && operand == rhs,
+        (Negate { operand, .. }, Negate { operand: other, .. })
+        | (Not { operand, .. }, Not { operand: other, .. }) => operand == other,
+        (
+            Logical {
+                op, left, right, ..
+            },
+            Logical {
+                op: other,
+                left: l,
+                right: r,
+                ..
+            },
+        ) => op == other && left == l && right == r,
+        (
+            Comparison {
+                op, left, right, ..
+            },
+            Comparison {
+                op: other,
+                left: l,
+                right: r,
+                ..
+            },
+        ) => op == other && left == l && right == r,
+        (
+            Arithmetic {
+                op, left, right, ..
+            },
+            Arithmetic {
+                op: other,
+                left: l,
+                right: r,
+                ..
+            },
+        ) => op == other && left == l && right == r,
+        _ => a.kind == b.kind,
+    }
+}
+
+fn same_body(before: &Function, after: &Function) -> bool {
+    let locals = |local: &Local| (local.mutable, local.annotation);
+    before.id == after.id
+        && before.body == after.body
+        && before
+            .locals
+            .iter()
+            .map(locals)
+            .eq(after.locals.iter().map(locals))
+        && before.expressions.len() == after.expressions.len()
+        && before
+            .expressions
+            .iter()
+            .zip(&after.expressions)
+            .all(|(a, b)| same_expression(a, b))
+        && before.blocks.len() == after.blocks.len()
+        && before.blocks.iter().zip(&after.blocks).all(|(a, b)| {
+            a.body.len() == b.body.len()
+                && a.body
+                    .iter()
+                    .zip(&b.body)
+                    .all(|(a, b)| match (&a.kind, &b.kind) {
+                        (
+                            StmtKind::Assign { local, value, .. },
+                            StmtKind::Assign {
+                                local: target,
+                                value: rhs,
+                                ..
+                            },
+                        ) => local == target && value == rhs,
+                        _ => a.kind == b.kind,
+                    })
+        })
+}
+
+// check_body reads this resolved function, its signature and the signatures
+// of its direct callees. Type facts contain no source references. Compare the
+// actual inputs, including local IDs, control flow and call targets, after
+// resolving the current project. A changed implementation alone cannot alter
+// the type of a call.
+fn reusable(function: &Function, new: &Program, old: &Program) -> bool {
+    let signature_matches = |id: DefId| {
+        matches!((old.signatures.get(id.0), new.signatures.get(id.0)),
+            (Some(before), Some(after)) if before.params == after.params && before.result == after.result)
+    };
+    old.functions
+        .get(function.id.0)
+        .is_some_and(|before| same_body(before, function))
+        && signature_matches(function.id)
+        && function.expressions.iter().all(|expr| match expr.kind {
+            ExprKind::Call { target, .. } => signature_matches(target),
+            _ => true,
+        })
+}
+
 pub fn check(program: Program) -> Result<TypedProgram, Vec<Diagnostic>> {
+    check_with_cache(program, None)
+}
+
+pub(super) fn check_with_cache(
+    program: Program,
+    mut cache: Option<&mut FunctionCache>,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    let mut previous = cache
+        .as_deref_mut()
+        .and_then(|cache| cache.previous.take())
+        .map(|(_, typed)| (typed.program, typed.bodies.into_iter()));
+    let mut reused = 0;
     let mut bodies = Vec::new();
     let mut diagnostics = Vec::new();
-    for function in &program.functions {
-        match check_body(&program, function) {
-            Ok(body) => bodies.push(body),
-            Err(error) => diagnostics.push(*error),
+    for (position, function) in program.functions.iter().enumerate() {
+        let hit = previous.as_mut().and_then(|(old, bodies)| {
+            let body = bodies.next()?;
+            (function.id.0 == position && reusable(function, &program, old)).then_some(body)
+        });
+        if let Some(body) = hit {
+            reused += 1;
+            bodies.push(body);
+        } else {
+            match check_body(&program, function) {
+                Ok(body) => bodies.push(body),
+                Err(error) => diagnostics.push(*error),
+            }
         }
         if diagnostics.len() >= MAX_DIAGNOSTICS {
             break;
         }
+    }
+    if let Some(cache) = cache {
+        cache.reused = reused;
     }
     #[cfg(test)]
     measurement::bodies_capacity(bodies.capacity());
@@ -638,6 +837,108 @@ mod tests {
         let ast = parser::parse(source, lexer::lex(source).unwrap()).unwrap();
         check(hir::resolve(source, &ast).unwrap()).unwrap()
     }
+    fn resolved(text: &str) -> Program {
+        let mut sources = SourceMap::new();
+        let id = sources.add("module.ox".into(), text.into());
+        let source = sources.get(id);
+        let ast = parser::parse(source, lexer::lex(source).unwrap()).unwrap();
+        hir::resolve(source, &ast).unwrap()
+    }
+
+    #[test]
+    fn cached_type_facts_recheck_direct_calls_and_reject_changed_signatures() {
+        let mut cache = FunctionCache::default();
+        let base = "fn a()->i32{return b();}fn b()->i32{return c();}fn c()->i32{return 1;}";
+        let first = check(resolved(base)).unwrap();
+        cache.begin(first.retained_bytes());
+        cache.retain(first);
+        let changed = check_with_cache(
+            resolved(&base.replace("return 1", "return 2")),
+            Some(&mut cache),
+        )
+        .unwrap();
+        assert_eq!(cache.reused(), 2);
+        cache.retain(changed);
+        let invalid = base.replace("c()->i32{return 1", "c()->bool{return true");
+        let cold = check(resolved(&invalid)).unwrap_err();
+        let warm = check_with_cache(resolved(&invalid), Some(&mut cache)).unwrap_err();
+        assert_eq!(cache.reused(), 1);
+        assert_eq!(warm.len(), 1);
+        assert_eq!(cold[0].primary, warm[0].primary);
+        assert_eq!(cold[0].message, warm[0].message);
+        assert_eq!(cold[0].code, warm[0].code);
+        assert!(cache.previous.is_none());
+    }
+
+    #[test]
+    fn cached_function_budget_counts_nested_capacity_and_can_shrink() {
+        let text = "fn f(x:i32)->i32{let y=x;return y;}fn main()->i32{return f(42);}";
+        let first = check(resolved(text)).unwrap();
+        let bytes = first.retained_bytes();
+        let mut cache = FunctionCache::default();
+        cache.begin(bytes - 1);
+        cache.retain(first);
+        assert!(cache.previous.is_none());
+        cache.begin(bytes);
+        cache.retain(check(resolved(text)).unwrap());
+        assert!(cache.previous.is_some());
+        cache.begin(bytes - 1);
+        assert!(cache.previous.is_none());
+        let mut excess = check(resolved(text)).unwrap();
+        let call = excess.program.functions[1]
+            .expressions
+            .iter_mut()
+            .find(|e| matches!(e.kind, ExprKind::Call { .. }))
+            .unwrap();
+        let ExprKind::Call { args, .. } = &mut call.kind else {
+            unreachable!()
+        };
+        args.reserve_exact(128);
+        assert!(excess.retained_bytes() > bytes);
+        cache.begin(bytes);
+        cache.retain(excess);
+        assert!(cache.previous.is_none());
+    }
+
+    #[test]
+    fn function_types_survive_location_changes_but_lowering_uses_new_spans() {
+        let base = "fn f(x:i32)->i32{let mut y=x;if x>0{y=x+1;}return y;}";
+        let mut cache = FunctionCache::default();
+        cache.begin(1024 * 1024);
+        let prior = check(resolved(base)).unwrap();
+        let end = prior.program.functions[0].end;
+        cache.retain(prior);
+        let shifted = check_with_cache(resolved(&format!("\n\n{base}")), Some(&mut cache)).unwrap();
+        assert_eq!(cache.reused(), 1);
+        assert_eq!(shifted.program.functions[0].end.start, end.start + 2);
+        cache.retain(shifted);
+        let invalid = format!("\n\n\n{}", base.replace("x+1", "x<1"));
+        let warm = check_with_cache(resolved(&invalid), Some(&mut cache)).unwrap_err();
+        let cold = check(resolved(&invalid)).unwrap_err();
+        assert_eq!(cache.reused(), 0);
+        assert_eq!(warm[0].primary, cold[0].primary);
+        assert_eq!(warm[0].message, cold[0].message);
+    }
+
+    #[test]
+    fn cached_locals_and_loop_control_do_not_survive_body_changes() {
+        let mut cache = FunctionCache::default();
+        cache.begin(1024 * 1024);
+        let base = "fn f()->i32{let mut x=0;while x<2{x=x+1;}return x;}";
+        for invalid in [
+            base.replace("let mut x", "let     x"),
+            base.replace("x=x+1", "x=true"),
+            base.replace("x<2", "x+2"),
+        ] {
+            cache.retain(check(resolved(base)).unwrap());
+            let cold = check(resolved(&invalid)).unwrap_err();
+            let warm = check_with_cache(resolved(&invalid), Some(&mut cache)).unwrap_err();
+            assert_eq!(cache.reused(), 0);
+            assert_eq!(warm[0].code, cold[0].code);
+            assert_eq!(warm[0].primary, cold[0].primary);
+        }
+    }
+
     #[test]
     fn immutable_views_expose_exact_function_signature_and_type_alignment() {
         let typed = checked("fn f(x: bool, u: ()) -> bool { let y = (x); u; return y; }");

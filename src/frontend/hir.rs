@@ -158,7 +158,7 @@ pub struct BodyBlockId(pub usize);
 /// Function-local identity, indexed by the unique while-body block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoopId(pub usize);
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Conversion {
         op: ConversionOp,
@@ -213,7 +213,7 @@ pub struct Local {
     pub span: Span,
     pub annotation: Option<Ty>,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum StmtKind {
     Let {
         local: LocalId,
