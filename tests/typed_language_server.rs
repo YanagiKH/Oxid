@@ -714,6 +714,147 @@ fn function_references_use_import_identity_and_unsaved_utf16_positions() {
     project.unchanged();
 }
 
+fn check_references(
+    client: &mut Client,
+    uri: &str,
+    text: &str,
+    selection: &str,
+    include: bool,
+    expected: &[(&str, &str, &str, usize)],
+) {
+    let result = client.request(
+        "textDocument/references",
+        json!({"textDocument":{"uri":uri}, "position":position_at(text,selection),
+               "context":{"includeDeclaration":include}}),
+    );
+    let locations = result["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{selection}: {result}"));
+    assert_eq!(locations.len(), expected.len(), "{selection}: {result}");
+    for &(uri, text, needle, width) in expected {
+        let start = position_at(text, needle);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + width as u64);
+        assert!(
+            locations.contains(&json!({"uri":uri,"range":{"start":start,"end":end}})),
+            "{needle}: {result}"
+        );
+    }
+}
+
+#[test]
+fn variant_references_follow_generic_declarations_and_ignore_unrelated_names() {
+    let project = Project::new();
+    let text = r#"enum Other { Some }
+enum Choice<T> { None, Some(T) }
+fn flag()->Choice<bool>{return Choice::<bool>::Some(true);}
+fn main()->i32{let other=Other::Some;let chosen=Choice::<i32>::Some(42);
+    match chosen{Choice::Some(number)=>{return number;},Choice::None=>{return 0;},}}"#;
+    project.write("main.ox", text);
+    let uri = project.uri("main.ox");
+    let mut client = Client::spawn(&project, true);
+    client.initialize(&project);
+    client.open(&uri, text);
+    client.clean(&uri);
+    let expected = ["Some(true)", "Some(42)", "Some(number)", "Some(T)"]
+        .map(|needle| (uri.as_str(), text, needle, 4));
+    for needle in ["Some(T)", "Some(42)", "Some(number)"] {
+        check_references(&mut client, &uri, text, needle, false, &expected[..3]);
+    }
+    check_references(&mut client, &uri, text, "Some(true)", true, &expected);
+    check_references(
+        &mut client,
+        &uri,
+        text,
+        "Some;",
+        false,
+        &[(&uri, text, "Some;", 4)],
+    );
+    client.finish();
+    project.unchanged();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn variant_references_resolve_visible_aliases_and_unsaved_utf16_ranges() {
+    let project = Project::new();
+    let saved = "mod status;fn main()->i32{return 0;}";
+    let child = "pub enum Status{Open,Closed}\nenum Private{Open}";
+    let edited = r#"mod status;
+use crate::status::Status as State;
+fn main()->i32{let note='🦀';let first=State::Open;let next=crate::status::Status::Open;
+    match next{State::Open=>{return 1;},State::Closed=>{return 0;},}}"#;
+    project.package("", "variant_refs", "", saved);
+    project.write("src/status.ox", child);
+    let main = project.uri("src/main.ox");
+    let status = project.uri("src/status.ox");
+    let mut client = Client::spawn(&project, false);
+    client.initialize(&project);
+    client.open(&main, saved);
+    client.open(&status, child);
+    client.change(&main, 2, json!([{"text":edited}]));
+    client.clean(&main);
+    let mut expected = ["Open;let", "Open;\n", "Open=>"]
+        .map(|needle| (main.as_str(), edited, needle, 4))
+        .to_vec();
+    check_references(&mut client, &status, child, "Open,", false, &expected);
+    expected.push((&status, child, "Open,", 4));
+    check_references(&mut client, &main, edited, "Open;\n", true, &expected);
+    let private = edited.replace("Status::Open", "Private::Open");
+    client.change(&main, 3, json!([{"text":private}]));
+    check_references(&mut client, &main, &private, "Open;\n", true, &[]);
+    check_references(&mut client, &status, child, "Open}", false, &[]);
+    client.finish();
+    assert_eq!(
+        fs::read_to_string(project.0.join("src/main.ox")).unwrap(),
+        saved
+    );
+    project.unchanged();
+}
+
+#[test]
+fn field_and_variant_references_reject_incomplete_results_and_recover() {
+    let project = Project::new();
+    let mut text = String::from("enum Mode{On} struct Item{value:i32} fn main()->i32{");
+    for i in 0..512 {
+        text.push_str(&format!(
+            "let item{i}=Item{{value:1}};let mode{i}=Mode::On;"
+        ));
+    }
+    text.push_str("return 0;}");
+    project.write("main.ox", &text);
+    let path = project.uri("main.ox");
+    let mut client = Client::spawn(&project, true);
+    client.initialize(&project);
+    client.open(&path, &text);
+    for selection in ["On}", "value:i32"] {
+        for include in [true, false] {
+            let result = client.request(
+                "textDocument/references",
+                json!({"textDocument":{"uri":path},"position":position_at(&text,selection),
+                     "context":{"includeDeclaration":include}}),
+            );
+            if include {
+                assert!(
+                    result["error"]["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("limit")),
+                    "{selection}: {result}"
+                );
+                assert!(result.get("result").is_none());
+            } else {
+                assert_eq!(
+                    result["result"].as_array().map(Vec::len),
+                    Some(512),
+                    "{selection}: {result}"
+                );
+            }
+        }
+    }
+    client.finish();
+    project.unchanged();
+}
+
 #[test]
 fn local_references_distinguish_lexical_and_pattern_bindings() {
     let project = Project::new();
@@ -1281,6 +1422,9 @@ fn record_constructor_and_pattern_fields_navigate_to_their_visible_declarations(
             "{needle}: {result}"
         );
     }
+    let uses = ["value:42", "value:answer"].map(|needle| (path.as_str(), main, needle, 5));
+    check_references(&mut c, &library, &unsaved, "value:i32", false, &uses);
+    check_references(&mut c, &path, main, "value:answer", false, &uses);
     let invalid =
         "mod shapes;fn main()->i32{let hidden=crate::shapes::Hidden{secret:42};return 0;}";
     c.change(&path, 2, json!([{"text":invalid}]));
@@ -1332,6 +1476,21 @@ fn main()->i32{let mut root=Root{inner:crate::shapes::Inner{value:0}};root.inner
             "{needle}: {result}"
         );
     }
+    for (selection, needles, declaration) in [
+        (
+            "inner.value;",
+            ["inner:crate", "inner.value;", "inner.value=42"],
+            "inner:Inner",
+        ),
+        ("value=42", ["value:0", "value;", "value=42"], "value:i32"),
+    ] {
+        let mut expected = needles
+            .map(|needle| (path.as_str(), main, needle, 5))
+            .to_vec();
+        check_references(&mut c, &library, &unsaved, declaration, false, &expected);
+        expected.push((&library, &unsaved, declaration, 5));
+        check_references(&mut c, &path, main, selection, true, &expected);
+    }
     let hidden = unsaved.replace("pub value", "value");
     c.change(&library, 2, json!([{"text":hidden}]));
     let result = c.request(
@@ -1340,7 +1499,53 @@ fn main()->i32{let mut root=Root{inner:crate::shapes::Inner{value:0}};root.inner
     );
     assert!(result.get("error").is_none(), "{result}");
     assert_eq!(result.get("result"), Some(&Value::Null));
+    check_references(&mut c, &path, main, "value;", true, &[]);
     c.finish();
+    p.unchanged();
+}
+
+#[test]
+fn returned_borrow_projections_keep_call_and_return_fields_distinct() {
+    let p = Project::new();
+    let saved = "struct P { x: i32 }
+struct R { value: P }
+struct T { value: R }
+fn get(r: &R) -> &P { return &r.value; }
+fn read(t: &T) -> i32 {
+    let p = get(&*t.value);
+    return p.x;
+}
+fn main() -> i32 {
+    let t = T { value: R { value: P { x: 42 } } };
+    return read(&t);
+}";
+    p.write("main.ox", saved);
+    let text = saved.replace("get(&*t.value)", "get(&*t /* 🦀 */ . value)");
+    let uri = p.uri("main.ox");
+    let mut client = Client::spawn(&p, true);
+    client.initialize(&p);
+    client.open(&uri, &text);
+    client.clean(&uri);
+    for (needle, declaration, initializer) in [
+        ("value);", "value: R }", "value: R {"),
+        ("value; }", "value: P }", "value: P {"),
+    ] {
+        let result = client.request(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":position_at(&text,needle)}),
+        );
+        let start = position_at(&text, declaration);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + 5);
+        assert_eq!(
+            result["result"],
+            json!([{"uri":uri,"range":{"start":start,"end":end}}]),
+            "{needle}: {result}"
+        );
+        let uses = [needle, initializer].map(|name| (uri.as_str(), text.as_str(), name, 5));
+        check_references(&mut client, &uri, &text, needle, false, &uses);
+    }
+    client.finish();
     p.unchanged();
 }
 
@@ -1387,6 +1592,13 @@ fn main() -> i32 {
             "{needle}: {result}"
         );
     }
+    for (selection, needles, width) in [
+        ("data[0..1]", ["data[0..1]", "data);", "data: [21"], 4),
+        ("inner;", ["inner;", "inner.data)", "inner: Inner {"], 5),
+    ] {
+        let uses = needles.map(|needle| (path.as_str(), text.as_str(), needle, width));
+        check_references(&mut c, &path, &text, selection, false, &uses);
+    }
     c.finish();
     p.unchanged();
 }
@@ -1413,6 +1625,8 @@ fn field_access_definition_uses_original_generic_field_name() {
         json!([{"uri":path,"range":{"start":start,"end":end}}]),
         "{result}"
     );
+    let uses = ["value;", "value:42", "value:T"].map(|needle| (path.as_str(), text, needle, 5));
+    check_references(&mut c, &path, text, "value:42", true, &uses);
     c.finish();
     p.unchanged();
 }
@@ -2507,6 +2721,159 @@ fn qualified_completion_preserves_both_result_limits_and_recovers_with_a_longer_
 }
 
 #[test]
+fn float_method_completion_tracks_width_prefix_and_existing_calls_in_open_buffers() {
+    let p = Project::new();
+    p.write("main.ox", "fn main()->i32{return 0;}");
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    let text = "fn root(input:f32)->f32{\r\n/*🦀*/return input.sq_suffix;}";
+    c.open(&path, text);
+    let result = completion_at(&mut c, &path, text, "sq_suffix", 2);
+    assert_eq!(completion_labels(&result), ["sqrt"]);
+    let start = position_at(text, "sq_suffix");
+    let end = json!({"line":start["line"],"character":start["character"].as_u64().unwrap()+9});
+    assert_eq!(
+        result["items"][0],
+        json!({"label":"sqrt","kind":2,"detail":"sqrt() -> f32","textEdit":{"range":{"start":start,"end":end},"newText":"sqrt()"}})
+    );
+    for (version, text, detail) in [
+        (
+            2,
+            "fn root(input:f64)->f64{return input.",
+            "to_bits() -> u64",
+        ),
+        (
+            3,
+            "fn root()->f32{let input:f32=-1.0e-1f32;return input.;}",
+            "to_bits() -> u32",
+        ),
+        (
+            4,
+            "fn root()->f64{let mut input=2.0;return input.;}",
+            "to_bits() -> u64",
+        ),
+        (
+            5,
+            "fn root()->f32{let input=4f32;let x=input.;}",
+            "to_bits() -> u32",
+        ),
+    ] {
+        c.change(&path, version, json!([{"text":text}]));
+        let result = completion_at(&mut c, &path, text, "input.", 6);
+        assert_eq!(
+            completion_labels(&result),
+            ["sqrt", "to_bits", "to_f32", "to_f64"],
+            "{text}"
+        );
+        assert_eq!(result["items"][1]["detail"], detail);
+        for item in result["items"].as_array().unwrap() {
+            assert_eq!(item["kind"], 2);
+            assert_eq!(
+                item["textEdit"]["newText"],
+                format!("{}()", item["label"].as_str().unwrap())
+            );
+        }
+    }
+    for (version, suffix) in [(6, "()"), (7, " /* keep */ ()"), (8, "\r\n(")] {
+        let text = format!("fn bits(input:f64)->u64{{return input.to_b{suffix};}}");
+        c.change(&path, version, json!([{"text":text}]));
+        let result = completion_at(&mut c, &path, &text, "to_b", 4);
+        assert_eq!(completion_labels(&result), ["to_bits"]);
+        assert_eq!(result["items"][0]["textEdit"]["newText"], "to_bits");
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
+fn float_method_completion_checks_each_visible_projection_and_pending_type_edits() {
+    let p = Project::new();
+    let text="mod model;fn root(row:&crate::model::Row)->f32{return row.data.x.;}fn main()->i32{return 0;}";
+    p.package("", "methods", "", text);
+    let saved = "pub struct Row{pub data:Data}pub struct Data{pub x:f32}";
+    p.write("src/model.ox", saved);
+    let main = p.uri("src/main.ox");
+    let model = p.uri("src/model.ox");
+    let mut c = Client::spawn(&p, false);
+    c.initialize(&p);
+    c.open(&main, text);
+    let methods = |c: &mut Client| completion_at(c, &main, text, "row.data.x.", 11);
+    assert_eq!(methods(&mut c)["items"][0]["detail"], "sqrt() -> f32");
+    c.open(&model, &saved.replace("f32", "f64"));
+    assert_eq!(methods(&mut c)["items"][0]["detail"], "sqrt() -> f64");
+    for (version, edit) in [
+        (2, saved.replace("pub data", "data")),
+        (3, saved.replace("pub x", "x")),
+        (4, saved.replace("f32", "bool")),
+    ] {
+        c.change(&model, version, json!([{"text":edit}]));
+        assert_eq!(methods(&mut c)["items"], json!([]), "{edit}");
+    }
+    // A reference in a record declaration is rejected during source loading.
+    c.change(&model, 5, json!([{"text":saved.replace("f32","&f32")}]));
+    let mut cursor = position_at(text, "row.data.x.");
+    cursor["character"] = json!(cursor["character"].as_u64().unwrap() + 11);
+    let invalid = c.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":main},"position":cursor}),
+    );
+    assert_eq!(invalid["error"]["code"], -32803);
+    assert!(invalid.get("result").is_none());
+    c.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":model}}),
+    );
+    assert_eq!(methods(&mut c)["items"][0]["detail"], "sqrt() -> f32");
+    c.finish();
+    assert_eq!(fs::read_to_string(p.0.join("src/model.ox")).unwrap(), saved);
+    p.unchanged();
+}
+
+#[test]
+fn float_method_completion_rejects_ambiguous_or_non_scalar_bindings() {
+    let p = Project::new();
+    p.write("main.ox", "fn main()->i32{return 0;}");
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    for (index, text) in [
+        "fn f(input:&f64)->f64{return input.;}",
+        "fn f(input:&mut f32)->f32{return input.;}",
+        "fn f(input:f32)->f32{let input=2.0;return input.;}",
+        "fn f(input:f32)->f32{let copy=input;return input.;}",
+        "fn f()->f64{let input:f64=1f32;return input.;}",
+        "fn f()->f64{let input:f64=3;return input.;}",
+        "fn f()->f64{let input=3e+;return input.;}",
+        "fn f()->f64{let input=2.0 + 1.0;return input.;}",
+        "fn f()->f64{let input=1.0f64tail;return input.;}",
+        "fn f()->f64{let input=1.0;return input.unknown.;}",
+        "fn f()->f64{let input=1.0;/*input.*/return 0.0;}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 0 {
+            c.open(&path, text);
+        } else {
+            c.change(&path, (index + 1) as i32, json!([{"text":text}]));
+        }
+        let needle = if text.contains("unknown") {
+            "input.unknown."
+        } else {
+            "input."
+        };
+        assert_eq!(
+            completion_at(&mut c, &path, text, needle, needle.len() as u64)["items"],
+            json!([]),
+            "{text}"
+        );
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
 fn record_field_completion_uses_unsaved_bindings_and_exact_utf16_replacements() {
     let p = Project::new();
     let disk = "fn main()->i32{return 0;}";
@@ -2543,6 +2910,174 @@ fn record_field_completion_uses_unsaved_bindings_and_exact_utf16_replacements() 
     }
     c.finish();
     assert_eq!(fs::read_to_string(p.0.join("main.ox")).unwrap(), disk);
+    p.unchanged();
+}
+
+#[test]
+fn record_field_completion_checks_explicit_scalar_arguments_and_constructor_types() {
+    let p = Project::new();
+    let disk = "fn main()->i32{return 0;}";
+    p.write("main.ox", disk);
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    let model = "struct Pair<T: Copy, U>{left:T,right:U}";
+    for (index, (body, expected)) in [
+        ("fn read(point:Pair<i32,bool>)->i32{return point.;}", true),
+        ("fn read(point:&mut crate::Pair<char,f32>)->i32{return point.;}", true),
+        ("fn read(point:&Pair<i128, usize>)->i32{return point.;}", true),
+        ("fn main()->i32{let point=Pair::<i32,bool>{left:1,right:true};return point.;}", true),
+        ("fn main()->i32{let point:Pair<i32, bool> = crate::Pair::<i32,/*📦*/bool>{left:1,right:true};return point.;}", true),
+        ("fn main()->i32{let point:Pair<i32, bool> = Pair::<bool,i32>{left:true,right:1};return point.;}", false),
+        ("fn main()->i32{let point=Pair::<i32,bool>{left:1};return point.;}", false),
+        ("fn main()->i32{let point=Pair::<i32,Missing>{left:1,right:0};return point.;}", false),
+        ("fn main()->i32{let point=Pair::<i32,,bool>{left:1,right:true};return point.;}", false),
+        ("fn main()->i32{let point=Pair<i32,bool>{left:1,right:true};return point.;}", false),
+        ("fn read(point:Pair<i32>)->i32{return point.;}", false),
+        ("fn read(point:Pair<Pair<i32,bool>,i32>)->i32{return point.;}", false),
+        ("fn read(point:Pair<i32,bool>)->i32{let moved=point;return point.;}", false),
+    ].into_iter().enumerate() {
+        let text = format!("{model}{body}");
+        if index == 0 {
+            c.open(&path, &text);
+        } else {
+            c.change(&path, index as i32+1, json!([{"text":text}]));
+        }
+        let response = completion_at(&mut c, &path, &text, "point.", 6);
+        let labels = completion_labels(&response);
+        if expected {
+            assert_eq!(labels, ["left", "right"], "{text}");
+        } else {
+            assert!(labels.is_empty(), "{text}: {response}");
+        }
+    }
+    let duplicate =
+        "struct Pair<T:Copy,T>{left:T,right:T}fn read(point:Pair<i32,bool>)->i32{return point.;}";
+    c.change(&path, 30, json!([{"text":duplicate}]));
+    assert_eq!(
+        completion_at(&mut c, &path, duplicate, "point.", 6)["items"],
+        json!([])
+    );
+    c.finish();
+    assert_eq!(fs::read_to_string(p.0.join("main.ox")).unwrap(), disk);
+    p.unchanged();
+}
+
+#[test]
+fn nested_field_completion_follows_only_visible_declared_types_and_replaces_the_whole_name() {
+    let p = Project::new();
+    p.write("main.ox", "fn main()->i32{return 0;}");
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    let model =
+        "struct Point<T>{value:T,other:bool}struct Place{point:Point<i32>}struct Row{place:Place}";
+    let text = format!("{model}fn main()->i32{{let row=Row{{place:Place{{point:Point::<i32>{{value:42,other:true}}}}}};/*🦀*/return row.place.point.va_old;}}");
+    c.open(&path, &text);
+    let items = completion_at(&mut c, &path, &text, "va_old", 2);
+    assert_eq!(completion_labels(&items), ["value"]);
+    assert_eq!(items["items"][0]["textEdit"]["newText"], "value");
+    let start = position_at(&text, "va_old");
+    let mut end = start.clone();
+    end["character"] = json!(start["character"].as_u64().unwrap() + 6);
+    assert_eq!(
+        items["items"][0]["textEdit"]["range"],
+        json!({"start":start,"end":end})
+    );
+    let text = format!("{model}fn read(row:&mut Row)->i32{{return row /*note*/ . place . point.");
+    c.change(&path, 2, json!([{"text":text}]));
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &path, &text, "point.", 6)),
+        ["other", "value"]
+    );
+    for (index, body) in [
+        "fn read(row:Row)->i32{let moved=row;return row.place.point.;}",
+        "fn read(row:Row)->i32{return row.absent.point.;}",
+        "fn read(row:Row)->i32{return row.place.point.value.;}",
+        "fn read(row:Row)->i32{return make().place.point.;}",
+        "fn read(row:Row)->i32{return row[0].place.point.;}",
+        "fn read(row:Row)->i32{return row..place.point.;}",
+        "fn read(row:Row)->i32{return row.place.missing.;}",
+        "fn main()->i32{let row=Row{};return row.place.point.;}",
+        "fn main()->i32{let row:Place=Row{place:unknown};return row.place.point.;}",
+        "struct Generic<Place>{inner:Place}fn read(row:Generic<i32>)->i32{return row.inner.;}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bad = format!("{model}{body}");
+        c.change(&path, (index + 3) as i32, json!([{"text":bad}]));
+        assert_eq!(
+            completion_at(&mut c, &path, &bad, ".;", 1)["items"],
+            json!([]),
+            "{body}"
+        );
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+fn nested_field_completion_resolves_aliases_in_the_declaring_module_and_checks_each_hop() {
+    let p = Project::new();
+    let text = "mod model;mod geo;struct Alias{wrong:i32}fn read(row:&crate::model::Row)->i32{return row.point.;}fn main()->i32{return 0;}";
+    p.package("", "fields", "", text);
+    let saved = "use crate::geo::Point as Alias;pub struct Row{pub point:Alias}";
+    p.write("src/model.ox", saved);
+    p.write("src/geo.ox", "pub struct Point{pub x:i32,secret:i32}");
+    let main = p.uri("src/main.ox");
+    let model = p.uri("src/model.ox");
+    let geo = p.uri("src/geo.ox");
+    let mut c = Client::spawn(&p, false);
+    c.initialize(&p);
+    c.open(&main, text);
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, text, "point.", 6)),
+        ["x"]
+    );
+    c.open(&geo, "pub struct Point{pub changed:i32,secret:i32}");
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, text, "point.", 6)),
+        ["changed"]
+    );
+    c.open(
+        &model,
+        "use crate::geo::Point as Alias;pub struct Row{point:Alias}",
+    );
+    assert_eq!(
+        completion_at(&mut c, &main, text, "point.", 6)["items"],
+        json!([])
+    );
+    for (index, decl) in [
+        "struct Local{pub secret:i32}pub struct Row{pub point:Local}",
+        "pub struct Row{pub point:Alias}",
+        "pub struct Row{pub point:i32}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        c.change(&model, (index + 2) as i32, json!([{"text":decl}]));
+        assert_eq!(
+            completion_at(&mut c, &main, text, "point.", 6)["items"],
+            json!([]),
+            "{decl}"
+        );
+    }
+    c.change(
+        &model,
+        5,
+        json!([{"text":"pub struct Row{pub point:crate::geo::Point}"}]),
+    );
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, text, "point.", 6)),
+        ["changed"]
+    );
+    c.finish();
     p.unchanged();
 }
 
@@ -2586,7 +3121,7 @@ fn record_field_completion_never_falls_back_to_lexical_names_for_unsupported_rec
     for (version, text) in [
         (
             20,
-            "struct Point<T>{value:T}fn inspect(point:Point<i32>)->i32{return point.;}",
+            "struct Point<T>{value:T}fn inspect(point:Point<i32, bool>)->i32{return point.;}",
         ),
         (
             21,
@@ -2667,8 +3202,25 @@ fn record_field_completion_respects_module_visibility_and_did_close_restores_sav
         completion_labels(&completion_at(&mut c, &child, inside, "point.", 6)),
         ["secret", "unsaved"]
     );
+    let generic = "mod model;fn inspect(point:&crate::model::Point<i32>)->i32{return point.;}fn main()->i32{return 0;}";
+    c.change(&main, 2, json!([{"text":generic}]));
+    assert_eq!(
+        completion_at(&mut c, &main, generic, "point.", 6)["items"],
+        json!([])
+    );
+    c.change(&model, 2, json!([{"text":"pub struct Point<T>{pub coordinate:T,secret:i32}pub mod inside;mod hidden;"}]));
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, generic, "point.", 6)),
+        ["coordinate"]
+    );
+    let generic_child = "pub fn inspect(point:&crate::model::Point<i32>)->i32{return point.;}";
+    c.change(&child, 2, json!([{"text":generic_child}]));
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &child, generic_child, "point.", 6)),
+        ["coordinate", "secret"]
+    );
     let hidden = "mod model;fn inspect(point:&crate::model::hidden::Point)->i32{return point.;}fn main()->i32{return 0;}";
-    c.change(&main, 2, json!([{"text":hidden}]));
+    c.change(&main, 3, json!([{"text":hidden}]));
     assert_eq!(
         completion_at(&mut c, &main, hidden, "point.", 6)["items"],
         json!([])
@@ -2678,7 +3230,7 @@ fn record_field_completion_respects_module_visibility_and_did_close_restores_sav
         json!({"textDocument":{"uri":model}}),
     );
     c.barrier();
-    c.change(&main, 3, json!([{"text":text}]));
+    c.change(&main, 4, json!([{"text":text}]));
     assert_eq!(
         completion_labels(&completion_at(&mut c, &main, text, "point.", 6)),
         ["saved"]
@@ -2748,8 +3300,16 @@ fn record_field_completion_resolves_imports_in_the_direct_dependency() {
                 ["correct"]
             );
         }
+        let remote = p.uri("library/src/lib.ox");
+        c.open(&remote, "pub struct Point{pub correct:i32,secret:i32}pub struct Data<T:Copy>{pub visible:T,hidden:i32}");
+        let imported = "use crate::library::Data as Remote;fn inspect(point:&Remote<u32>)->i32{return point.;}fn main()->i32{return 0;}";
+        c.change(&path, 4, json!([{"text":imported}]));
+        assert_eq!(
+            completion_labels(&completion_at(&mut c, &path, imported, "point.", 6)),
+            ["visible"]
+        );
         let ambiguous = "use crate::library::Point;struct Point{wrong:i32}fn inspect(point:&Point)->i32{return point.;}fn main()->i32{return 0;}";
-        c.change(&path, 4, json!([{"text":ambiguous}]));
+        c.change(&path, 5, json!([{"text":ambiguous}]));
         assert!(
             completion_labels(&completion_at(&mut c, &path, ambiguous, "point.", 6)).is_empty()
         );
@@ -2856,5 +3416,243 @@ fn record_field_completion_preserves_candidate_and_result_limits() {
         ]
     );
     c.finish();
+    p.unchanged();
+}
+
+#[test]
+fn match_call_navigation_tracks_the_callee_argument_pattern_and_payload() {
+    let p = Project::new();
+    let text = r#"enum Reading { Miss, Hit(i32) }
+fn measure(value: i32) -> Reading { return Reading::Hit(value); }
+fn main() -> i32 {
+    let sample = 42;
+    match measure(sample) {
+        Reading::Hit(amount) => { return amount; },
+        Reading::Miss => { return 0; },
+    }
+}"#;
+    p.write("main.ox", text);
+    let uri = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    c.open(&uri, text);
+    c.clean(&uri);
+    for (needle, declaration, width) in [
+        ("measure(sample)", "measure(value:", 7),
+        ("sample)", "sample =", 6),
+        ("Hit(amount)", "Hit(i32)", 3),
+        ("amount;", "amount)", 6),
+    ] {
+        let result = c.request(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":position_at(text,needle)}),
+        );
+        let start = position_at(text, declaration);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + width);
+        assert_eq!(
+            result["result"],
+            json!([{"uri":uri,"range":{"start":start,"end":end}}]),
+            "{needle}: {result}"
+        );
+    }
+    c.finish();
+    p.unchanged();
+}
+
+#[test]
+fn call_result_completion_uses_borrowed_fields_and_direct_return_types() {
+    let p = Project::new();
+    let disk = "fn main()->i32{return 0;}";
+    p.write("main.ox", disk);
+    let path = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    let model = "struct Point{x:i32,y:i32}struct Pair{left:Point,right:Point}
+fn first(p:&Pair)->&Point{return &p.left;}
+fn second(p:&mut Pair)->&mut Point{return &mut p.right;}
+fn make(x:i32,y:i32)->Point{return Point{x:x,y:y};}
+struct Cup<T>{value:T}
+fn get()->Cup<i32>{return Cup::<i32>{value:12};}
+fn unit()->f64{return 1.0;}
+fn next(x:i32)->i32{return x+1;}";
+    for (i, (body, word, prefix, expected)) in [
+        (
+            "fn f(p:&Pair)->i32{let q=first(&*p);return q.;}",
+            "q.",
+            2,
+            &["x", "y"][..],
+        ),
+        (
+            "fn f(p:&mut Pair)->(){let q=second(&mut *p);q.x=2;return;}",
+            "q.x",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f(p:Pair)->i32{let q=first(&p);/*🦀*/return q.x_old;}",
+            "x_old",
+            1,
+            &["x"],
+        ),
+        (
+            "fn f(p:&mut Pair)->&mut Point{return &mut p.;}",
+            "p.;",
+            2,
+            &["left", "right"],
+        ),
+        (
+            "fn f(p:&Pair)->&Point{return &*p.;}",
+            "p.;",
+            2,
+            &["left", "right"],
+        ),
+        (
+            "fn f()->i32{let q=make(next(1),next(next(2)));return q.;}",
+            "q.",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f()->i32{let mut q=crate::make(1,2);q.;}",
+            "q.",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f()->i32{let q:crate::Point=make(1,2);return q.;}",
+            "q.",
+            2,
+            &["x", "y"],
+        ),
+        (
+            "fn f()->i32{let q:Cup<i32> = get();return q.;}",
+            "q.",
+            2,
+            &["value"],
+        ),
+        (
+            "fn f()->f64{let q:f64=unit();return q.sq;}",
+            "q.sq",
+            4,
+            &["sqrt"],
+        ),
+        (
+            "fn f()->f64{let q=unit();return q.sq;}",
+            "q.sq",
+            4,
+            &["sqrt"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{model}{body}");
+        if i == 0 {
+            c.open(&path, &text);
+        } else {
+            c.change(&path, (i + 1) as i32, json!([{"text":text}]));
+        }
+        let result = completion_at(&mut c, &path, &text, word, prefix);
+        assert_eq!(completion_labels(&result), expected, "{text}");
+        if word == "x_old" {
+            let start = position_at(&text, word);
+            let mut end = start.clone();
+            end["character"] = json!(end["character"].as_u64().unwrap() + 5);
+            assert_eq!(
+                result["items"][0]["textEdit"]["range"],
+                json!({"start":start,"end":end})
+            );
+        }
+        if word == "q.sq" {
+            assert_eq!(result["items"][0]["detail"], "sqrt() -> f64");
+        }
+    }
+    for (i, body) in [
+        "let q:Pair=make(1,2);",
+        "let q:Point=first(&p);",
+        "let q:Point<f32> =make(1,2);",
+        "let q:Cup<bool> =get();",
+        "let q:f32=unit();",
+        "let q=missing(&p);",
+        "let q=first(p);",
+        "let q=first(&mut p);",
+        "let q=second(&p);",
+        "let q=first(&p.left);",
+        "let mut q=first(&p);",
+        "let q=first(&p)+first(&p);",
+        "let q=make(1);",
+        "let q=make(1,2,3);",
+        "let q=make(1,,2);",
+        "let q=make(1,2).x;",
+        "let q=make(1,2);let moved=q;",
+        "let q=unit(42);",
+        "let q=next(42);",
+        "let q=make(1,2);let q=make(3,4);",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{model}fn inspect(p:Pair)->i32{{{body}return q.;}}");
+        c.change(&path, (i + 20) as i32, json!([{"text":text}]));
+        let result = completion_at(&mut c, &path, &text, "q.;", 2);
+        assert_eq!(result["items"], json!([]), "{body}");
+    }
+    c.finish();
+    assert_eq!(fs::read_to_string(p.0.join("main.ox")).unwrap(), disk);
+    p.unchanged();
+}
+
+#[test]
+fn call_result_completion_resolves_aliases_in_both_files_and_limits_visibility() {
+    let p = Project::new();
+    let text = "mod api;mod data;use crate::api::find as get;
+struct Point{unrelated:i32}
+fn inspect(row:&crate::api::Row)->i32{let q=get(&*row);return q.;}
+fn main()->i32{return 0;}";
+    p.package("", "parcels", "", text);
+    let api = "use crate::data::Point as Position;
+pub struct Row{cell:Position}
+pub fn find(row:&Row)->&Position{return &row.cell;}";
+    let data = "pub struct Point{pub weight:i32,secret:i32}";
+    p.write("src/api.ox", api);
+    p.write("src/data.ox", data);
+    let main = p.uri("src/main.ox");
+    let api_uri = p.uri("src/api.ox");
+    let data_uri = p.uri("src/data.ox");
+    let mut c = Client::spawn(&p, false);
+    c.initialize(&p);
+    c.open(&main, text);
+    let labels = |c: &mut Client| {
+        completion_labels(&completion_at(c, &main, text, "q.", 2))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(&mut c), ["weight"]);
+    c.open(&data_uri, &data.replace("weight", "adjusted"));
+    assert_eq!(labels(&mut c), ["adjusted"]);
+    c.open(&api_uri, &api.replace("pub fn find", "fn find"));
+    assert!(labels(&mut c).is_empty());
+    c.change(&api_uri, 2, json!([{"text":api}]));
+    c.change(
+        &data_uri,
+        2,
+        json!([{"text":data.replace("pub struct","struct")}]),
+    );
+    assert!(labels(&mut c).is_empty());
+    c.notify(
+        "textDocument/didClose",
+        json!({"textDocument":{"uri":data_uri}}),
+    );
+    assert_eq!(labels(&mut c), ["weight"]);
+    let qualified = text.replace("get(&*row)", "crate::api::find(&*row)");
+    c.change(&main, 2, json!([{"text":qualified}]));
+    assert_eq!(
+        completion_labels(&completion_at(&mut c, &main, &qualified, "q.", 2)),
+        ["weight"]
+    );
+    c.finish();
+    assert_eq!(fs::read_to_string(p.0.join("src/data.ox")).unwrap(), data);
     p.unchanged();
 }

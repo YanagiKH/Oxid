@@ -9,6 +9,7 @@ use crate::frontend::{
     ast,
     build_config::NativeSourceNames,
     declaration_index::{self as index, IndexLimits, SourceOwner, WorkMeter},
+    editor::FieldSelection,
     native_library::{ScalarResult, Signature},
     project::{
         budget::{Allocator, ReserveFailure},
@@ -43,6 +44,7 @@ pub(in crate::frontend) struct CheckedScalarLibrary<'s> {
     sources: &'s SourceMap,
     program: VerifiedProgram,
     export: hir::DefId,
+    host: Option<hir::DefId>,
     signature: Signature,
     limits: IndexLimits,
 }
@@ -50,6 +52,7 @@ pub(in crate::frontend) struct CheckedScalarLibrary<'s> {
 #[allow(dead_code)]
 struct LibrarySourceBank {
     owners: [CheckedScalarLibrary<'static>; 3],
+    sources: [SourceOwner<'static>; 2],
     inputs: [(
         &'static ProjectSources,
         &'static str,
@@ -57,7 +60,9 @@ struct LibrarySourceBank {
         &'static WorkMeter,
         &'static mut Allocator,
     ); 2],
-    selection: [Option<hir::DefId>; 2],
+    selection: [Option<hir::DefId>; 5],
+    host_paths: [Option<&'static str>; 4],
+    selectors: [[*const (); 6]; 2],
     paths: [Option<(&'static str, &'static str)>; 2],
     path_segments: [std::str::Split<'static, &'static str>; 2],
     modules: [Option<&'static ModuleHeader>; 3],
@@ -79,8 +84,9 @@ struct LibrarySourceBank {
 const LIBRARY_SOURCE_ERROR: &str = "scalar libraries support only bool, i32 and unit helper bodies without owned values, references, arrays, resources, generics or I/O";
 
 pub(in crate::frontend) fn check_scalar_library<'s>(
-    project: &'s ProjectSources,
+    sources: SourceOwner<'s>,
     export: &str,
+    host_function: Option<&str>,
     limits: IndexLimits,
     work: &WorkMeter,
     allocator: &mut Allocator,
@@ -114,7 +120,9 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
             .ok_or_else(|| vec![*failure("library export carrier budget exceeded")])?,
         work: limits.work.min(IndexLimits::default().work),
     };
-    let sources = SourceOwner::project(project);
+    let project = sources
+        .as_project()
+        .ok_or_else(|| vec![*association::bad()])?;
     // Feature facts are denial only. Every loaded module participates, including
     // unused declarations; only the complete scalar pipeline can mint authority.
     if sources.owned(work).map_err(|e| vec![*e])? {
@@ -132,75 +140,103 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
     }
     let facts = index::collect_originals(sources, limits, work, allocator).map_err(|e| vec![*e])?;
     let frozen = facts.finish(work, allocator)?;
-    let mut module = project
-        .modules()
-        .first()
-        .ok_or_else(|| vec![*association::bad()])?;
-    if !path.is_empty() {
-        for segment in path.split("::") {
-            let mut child = None;
-            for candidate in project.modules() {
-                work.debit(1, sources.eof(), "library export module lookup")
+    // Both selections must name declarations in this exact frozen project.
+    // The caller supplies source paths, never internal function numbers.
+    let select = |path: &str, name: &str, is_host: bool| -> Result<hir::DefId, Vec<Diagnostic>> {
+        let mut module = project
+            .modules()
+            .first()
+            .ok_or_else(|| vec![*association::bad()])?;
+        if !path.is_empty() {
+            for segment in path.split("::") {
+                let mut child = None;
+                for candidate in project.modules() {
+                    work.debit(1, sources.eof(), "library export module lookup")
+                        .map_err(|error| vec![*error])?;
+                    if candidate.parent != Some(ModuleId(module.file.0)) {
+                        continue;
+                    }
+                    let declaration = candidate
+                        .declaration
+                        .ok_or_else(|| vec![*association::bad()])?;
+                    work.debit(
+                        (128 + segment.len()) as u64,
+                        declaration,
+                        "library export module name",
+                    )
                     .map_err(|error| vec![*error])?;
-                if candidate.parent != Some(ModuleId(module.file.0)) {
-                    continue;
+                    if project.sources().text(declaration) == segment {
+                        child = Some(candidate);
+                        break;
+                    }
                 }
-                let declaration = candidate
-                    .declaration
-                    .ok_or_else(|| vec![*association::bad()])?;
-                work.debit(
-                    (128 + segment.len()) as u64,
-                    declaration,
-                    "library export module name",
-                )
-                .map_err(|error| vec![*error])?;
-                if project.sources().text(declaration) == segment {
-                    child = Some(candidate);
-                    break;
+                module = child.ok_or_else(|| {
+                    vec![*failure(if is_host {
+                        "host function names an unknown module"
+                    } else {
+                        "library export names an unknown module"
+                    })]
+                })?;
+                if module.public.is_none() {
+                    return Err(vec![*failure(if is_host {
+                        "host function requires public modules"
+                    } else {
+                        "library export path requires public modules"
+                    })]);
                 }
             }
-            module =
-                child.ok_or_else(|| vec![*failure("library export names an unknown module")])?;
-            if module.public.is_none() {
-                return Err(vec![*failure(
-                    "library export path requires public modules",
-                )]);
+        }
+        let ast = project
+            .try_file_ast(module.file)
+            .ok_or_else(|| vec![*association::bad()])?;
+        let mut selected = None;
+        for (ordinal, function) in ast.functions.iter().enumerate() {
+            work.debit(
+                (128 + name.len()) as u64,
+                function.name,
+                "library export selection",
+            )
+            .map_err(|e| vec![*e])?;
+            if project.sources().text(function.name) != name {
+                continue;
+            }
+            if function.public.is_none() {
+                return Err(vec![*failure(if is_host {
+                    "host function must be public"
+                } else {
+                    "library export must name an explicitly public function"
+                })]);
+            }
+            let key = crate::frontend::project::FunctionAstKey {
+                file: module.file,
+                index: ordinal,
+            };
+            let id = frozen.def_for(key).map_err(|e| vec![*e])?;
+            if frozen.function(id).map_err(|e| vec![*e])?.0 != key || selected.replace(id).is_some()
+            {
+                return Err(vec![*association::bad()]);
             }
         }
-    }
-    let ast = project
-        .try_file_ast(module.file)
-        .ok_or_else(|| vec![*association::bad()])?;
-    let mut selected = None;
-    for (ordinal, function) in ast.functions.iter().enumerate() {
-        work.debit(
-            (128 + name.len()) as u64,
-            function.name,
-            "library export selection",
-        )
-        .map_err(|e| vec![*e])?;
-        if project.sources().text(function.name) != name {
-            continue;
+        selected.ok_or_else(|| {
+            vec![*failure(if is_host {
+                "host function does not name a public function"
+            } else {
+                "library export does not name a declared public function"
+            })]
+        })
+    };
+    let export = select(path, name, false)?;
+    let host = if let Some(value) = host_function {
+        let (path, name) = crate::frontend::native_library::export_path(value)
+            .ok_or_else(|| vec![*failure("host function requires a public crate:: path")])?;
+        let target = select(path, name, true)?;
+        if target == export {
+            return Err(vec![*failure("the host function cannot be the export")]);
         }
-        if function.public.is_none() {
-            return Err(vec![*failure(
-                "library export must name an explicitly public function",
-            )]);
-        }
-        let key = crate::frontend::project::FunctionAstKey {
-            file: module.file,
-            index: ordinal,
-        };
-        let id = frozen.def_for(key).map_err(|e| vec![*e])?;
-        if frozen.function(id).map_err(|e| vec![*e])?.0 != key || selected.replace(id).is_some() {
-            return Err(vec![*association::bad()]);
-        }
-    }
-    let export = selected.ok_or_else(|| {
-        vec![*failure(
-            "library export does not name a declared public function",
-        )]
-    })?;
+        Some(target)
+    } else {
+        None
+    };
     let resolved = hir::resolve_project(&frozen, work)?;
     let typed = typeck::check(resolved)?;
     let raw = lower::lower(&typed).map_err(|e| vec![*e.diagnostic(project.sources())])?;
@@ -237,6 +273,7 @@ pub(in crate::frontend) fn check_scalar_library<'s>(
         sources: project.sources(),
         program,
         export,
+        host,
         signature,
         limits,
     })
@@ -255,7 +292,7 @@ impl CheckedScalarLibrary<'_> {
     ) -> Result<String, Box<Diagnostic>> {
         native::library::module_with_limits(
             &self.program,
-            self.export,
+            (self.export, self.host),
             self.sources,
             invocation,
             self.limits,
@@ -270,6 +307,15 @@ pub(in crate::frontend) fn check_source<'s>(
     ast: &ast::Program,
     sources: &'s SourceMap,
 ) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
+    check_source_with_cache(source, ast, sources, None)
+}
+
+fn check_source_with_cache<'s>(
+    source: &SourceFile,
+    ast: &ast::Program,
+    sources: &'s SourceMap,
+    mut cache: Option<&mut crate::frontend::oir::FunctionCache>,
+) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
     let owner =
         SourceOwner::original(source, ast, SourceView::Map(sources)).map_err(|e| vec![*e])?;
     let (body, entry) = if !ast.enums.is_empty()
@@ -282,7 +328,10 @@ pub(in crate::frontend) fn check_source<'s>(
     {
         // The freshly frozen index selects paid typing for every owned source
         // feature. AST routing chooses only the scalar/owned producer family.
-        let (program, entry) = owned::source::check_enum_source(owner)?;
+        let (program, entry) = match cache {
+            Some(cache) => owned::source::check_enum_session(owner, Some(cache))?,
+            None => owned::source::check_enum_source(owner)?,
+        };
         (CheckedBody::Owned(program), entry)
     } else {
         // Preserve the original scalar schedule and diagnostic adapters exactly.
@@ -293,13 +342,16 @@ pub(in crate::frontend) fn check_source<'s>(
             .zip(&resolved.functions)
             .find(|(declaration, _)| source.text_at(declaration.name) == "main")
             .map(|(_, function)| function.id);
-        let typed = typeck::check(resolved)?;
+        let typed = typeck::check_with_cache(resolved, cache.as_deref_mut())?;
         let raw = lower::lower(&typed).map_err(|e| vec![*e.diagnostic(sources)])?;
         let associated =
             association::authenticate_scalar(raw, sources, Declarations::Original(ast))
                 .map_err(|e| vec![*e])?;
         let verified =
             verify::verify_associated(associated).map_err(|e| vec![*e.diagnostic(sources)])?;
+        if let Some(cache) = cache {
+            cache.retain(typed);
+        }
         (CheckedBody::Scalar(verified), entry)
     };
     Ok(CheckedSourceProgram {
@@ -313,14 +365,23 @@ pub(in crate::frontend) fn check_source<'s>(
 enum CheckDepth {
     Types,
     Executable,
-    FieldDefinition { path: Span, offset: usize },
+    FieldDefinition {
+        path: Span,
+        offset: usize,
+    },
+    FieldReferences {
+        selection: FieldSelection,
+        include_declaration: bool,
+    },
 }
-// This allocation-free result contains the same already-accounted inline witness.
+// Compiler results retain the already-accounted inline witness. Only the
+// editor reference query collects a bounded list of source locations.
 #[allow(clippy::large_enum_variant)]
 enum Checked<'s> {
     Types(CheckedProjectTypes),
     Executable(CheckedSourceProgram<'s>),
     FieldDefinition(Option<Span>),
+    FieldReferences(Vec<Span>),
 }
 
 /// Failure-only routing owns no retained permit. All full return/carrier roles
@@ -441,6 +502,7 @@ fn owned_vector_fallback<'s>(
     depth: CheckDepth,
     route: ProjectRoute,
     original: Vec<Diagnostic>,
+    mut cache: Option<&mut crate::frontend::oir::FunctionCache>,
     #[cfg(test)] mut observations: index::SemanticObservationTransaction<'_>,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     if route != ProjectRoute::Owned || original.is_empty() {
@@ -494,9 +556,8 @@ fn owned_vector_fallback<'s>(
             if owned_imports_admitted
                 && !errors.is_empty()
                 && errors.iter().all(|error| {
-                    work.debit(1, at, "owned vector field loan diagnostic")
-                        .is_ok()
-                        && error.code == "E0311"
+                    work.debit(1, at, "owned vector source diagnostic").is_ok()
+                        && matches!(error.code, "E0200" | "E0207" | "E0311")
                 }) =>
         {
             return Err(errors);
@@ -511,7 +572,19 @@ fn owned_vector_fallback<'s>(
     // Only this exact source fact, not an error message or a guessed type name,
     // replaces the old diagnostic. Its backing is gone before fresh paid typing.
     drop(original);
-    let typed = owned::source::resolve::type_owned_vector_source(&candidate, work, allocator)?;
+    let mut request = match (depth, cache.as_deref_mut()) {
+        (CheckDepth::Executable, Some(cache)) => Some(owned::source::typeck::Pending::take(cache)),
+        _ => None,
+    };
+    let typed = match request.as_mut() {
+        Some(request) => owned::source::resolve::type_owned_vector_session(
+            &candidate,
+            work,
+            allocator,
+            Some(request),
+        )?,
+        None => owned::source::resolve::type_owned_vector_source(&candidate, work, allocator)?,
+    };
     let entry = candidate.root_original_main();
     if typed.entry() != entry {
         return Err(vec![*association::bad()]);
@@ -523,6 +596,16 @@ fn owned_vector_fallback<'s>(
             candidate.record_count(),
             entry,
         )));
+    }
+    if let CheckDepth::FieldReferences {
+        selection,
+        include_declaration,
+    } = depth
+    {
+        return typed
+            .field_references(selection, include_declaration)
+            .map(Checked::FieldReferences)
+            .map_err(|error| vec![*error]);
     }
     if let CheckDepth::FieldDefinition { path, offset } = depth {
         return typed
@@ -546,6 +629,9 @@ fn owned_vector_fallback<'s>(
             CheckedBody::OwnedVector(boxed)
         }
     };
+    if let (Some(request), Some(cache)) = (request, cache) {
+        request.retain(typed, cache);
+    }
     Ok(Checked::Executable(CheckedSourceProgram {
         sources: project.sources(),
         body,
@@ -583,7 +669,7 @@ fn check_project<'s>(
     depth: CheckDepth,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     let sources = SourceOwner::project(project);
-    check_project_owner(project, sources, limits, work, allocator, depth)
+    check_project_owner(project, sources, limits, work, allocator, depth, None)
 }
 
 pub(in crate::frontend::oir) fn check_package_executable<'s>(
@@ -599,6 +685,7 @@ pub(in crate::frontend::oir) fn check_package_executable<'s>(
         work,
         allocator,
         CheckDepth::Executable,
+        None,
     )? {
         Checked::Executable(checked) => Ok(checked),
         _ => Err(vec![*association::bad()]),
@@ -618,8 +705,67 @@ pub(in crate::frontend) fn record_projection_definition(
         &WorkMeter::default(),
         &mut Allocator::default(),
         CheckDepth::FieldDefinition { path, offset },
+        None,
     )? {
         Checked::FieldDefinition(location) => Ok(location),
+        _ => Err(vec![*association::bad()]),
+    }
+}
+
+pub(in crate::frontend) fn record_field_references(
+    project: &ProjectSources,
+    sources: SourceOwner<'_>,
+    selection: FieldSelection,
+    include_declaration: bool,
+) -> Result<Vec<Span>, Vec<Diagnostic>> {
+    match check_project_owner(
+        project,
+        sources,
+        IndexLimits::default(),
+        &WorkMeter::default(),
+        &mut Allocator::default(),
+        CheckDepth::FieldReferences {
+            selection,
+            include_declaration,
+        },
+        None,
+    )? {
+        Checked::FieldReferences(locations) => Ok(locations),
+        _ => Err(vec![*association::bad()]),
+    }
+}
+
+pub(in crate::frontend) fn check_session<'s>(
+    project: &'s ProjectSources,
+    package: Option<&'s crate::frontend::project::packages::PackageSources<'s>>,
+    cache: &mut crate::frontend::oir::FunctionCache,
+) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
+    let sources = match package {
+        Some(package) => {
+            if !std::ptr::eq(project, &package.project) {
+                return Err(vec![*association::bad()]);
+            }
+            SourceOwner::packaged(package)
+        }
+        None if project.syntax_flavor() == SyntaxFlavor::OriginalSingleFile => {
+            let (source, ast) = project
+                .original_file()
+                .ok_or_else(|| vec![*association::bad()])?;
+            return check_source_with_cache(source, ast, project.sources(), Some(cache));
+        }
+        None => SourceOwner::project(project),
+    };
+    let limits = IndexLimits::default();
+    match check_project_owner(
+        project,
+        sources,
+        limits,
+        &WorkMeter::new(limits.work),
+        &mut Allocator::default(),
+        CheckDepth::Executable,
+        Some(cache),
+    )? {
+        Checked::Executable(checked) => Ok(checked),
         _ => Err(vec![*association::bad()]),
     }
 }
@@ -631,6 +777,7 @@ fn check_project_owner<'s>(
     work: &WorkMeter,
     allocator: &mut Allocator,
     depth: CheckDepth,
+    mut cache: Option<&mut crate::frontend::oir::FunctionCache>,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     let route = if sources.owned(work).map_err(|e| vec![*e])? {
         ProjectRoute::Owned
@@ -656,6 +803,7 @@ fn check_project_owner<'s>(
                 depth,
                 route,
                 vec![*error],
+                cache,
                 #[cfg(test)]
                 observations,
             );
@@ -680,6 +828,7 @@ fn check_project_owner<'s>(
                 depth,
                 route,
                 errors,
+                cache,
                 #[cfg(test)]
                 observations,
             );
@@ -695,13 +844,17 @@ fn check_project_owner<'s>(
                 None => hir::resolve_project(&frozen, work)?,
             };
             work.phase("type");
-            let typed = typeck::check(resolved).inspect_err(|errors| {
-                for error in errors {
-                    work.record_error(error)
-                }
-            })?;
+            let typed =
+                typeck::check_with_cache(resolved, cache.as_deref_mut()).inspect_err(|errors| {
+                    for error in errors {
+                        work.record_error(error)
+                    }
+                })?;
             if matches!(depth, CheckDepth::Types) {
                 return Ok(Checked::Types(summary()));
+            }
+            if matches!(depth, CheckDepth::FieldReferences { .. }) {
+                return Ok(Checked::FieldReferences(Vec::new()));
             }
             if matches!(depth, CheckDepth::FieldDefinition { .. }) {
                 return Ok(Checked::FieldDefinition(None));
@@ -713,12 +866,26 @@ fn check_project_owner<'s>(
                 Declarations::Project(&frozen),
             )
             .map_err(|e| vec![*e])?;
-            CheckedBody::Scalar(
-                verify::verify_associated(associated)
-                    .map_err(|e| vec![*e.diagnostic(project.sources())])?,
-            )
+            let verified = verify::verify_associated(associated)
+                .map_err(|e| vec![*e.diagnostic(project.sources())])?;
+            if let Some(cache) = cache {
+                cache.retain(typed);
+            }
+            CheckedBody::Scalar(verified)
         }
         ProjectRoute::Owned => {
+            if let (CheckDepth::Executable, Some(cache)) = (depth, cache) {
+                let (program, actual_entry) =
+                    owned::source::typeck::check_index_session(&frozen, work, allocator, cache)?;
+                if actual_entry != entry {
+                    return Err(vec![*association::bad()]);
+                }
+                return Ok(Checked::Executable(CheckedSourceProgram {
+                    sources: project.sources(),
+                    body: CheckedBody::Owned(program),
+                    entry,
+                }));
+            }
             let typed = if owned::source::resolve::requires_paid_source(&frozen) {
                 owned::source::resolve::type_enum_source(&frozen, work, allocator)?
             } else {
@@ -727,6 +894,16 @@ fn check_project_owner<'s>(
             };
             if matches!(depth, CheckDepth::Types) {
                 return Ok(Checked::Types(summary()));
+            }
+            if let CheckDepth::FieldReferences {
+                selection,
+                include_declaration,
+            } = depth
+            {
+                return typed
+                    .field_references(selection, include_declaration)
+                    .map(Checked::FieldReferences)
+                    .map_err(|error| vec![*error]);
             }
             if let CheckDepth::FieldDefinition { path, offset } = depth {
                 return typed

@@ -10,6 +10,7 @@ import verify_copy_record_fixture_data as data
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ("tests/fixtures/copy_records/all_scalars.ox",
+           "tests/fixtures/copy_records/linked_fields.ox",
            "tests/fixtures/copy_records/wide_unicode.ox")
 
 
@@ -23,7 +24,7 @@ class CopyRecordDataTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, path)
 
-    def test_exact_two_inputs_are_returned_without_directory_exclusions(self):
+    def test_exact_inputs_are_returned_without_directory_exclusions(self):
         self.assertEqual(data.fixture_data_sources(self.root), {self.root / name for name in SOURCES})
         extra = self.root / "tests/fixtures/copy_records/unlisted.ox"
         extra.write_bytes(b"unregistered source\n")

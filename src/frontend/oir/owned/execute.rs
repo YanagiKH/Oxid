@@ -625,7 +625,7 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 Access::Read => ProjectionAccess::Read,
                 Access::Write => ProjectionAccess::Write,
                 Access::Borrow(kind) => ProjectionAccess::Borrow(kind),
-                Access::Consume => return false,
+                Access::Consume => ProjectionAccess::Move,
             };
             permission.permits(
                 self.plan.witness(),
@@ -1153,6 +1153,39 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
         }
         Err(bad("view ancestry", span))
     }
+    fn authority_handle(
+        &self,
+        frame: usize,
+        base: AccessBase,
+        span: Span,
+    ) -> Result<Option<ReferenceHandle>> {
+        match base {
+            AccessBase::Owner(_) => Ok(None),
+            AccessBase::Parameter(reference) => self.frames[frame]
+                .references
+                .get(reference.0)
+                .copied()
+                .map(Some)
+                .ok_or_else(|| bad("parent reference", span)),
+            AccessBase::Loan(loan) => self.reference_from_loan(frame, loan, span).map(Some),
+        }
+    }
+    fn authority_referent(&self, frame: usize, base: AccessBase, span: Span) -> Result<BorrowedTy> {
+        let function = self.function(self.frames[frame].function);
+        match base {
+            AccessBase::Owner(owner) => function
+                .owners
+                .get(owner.0)
+                .map(|row| BorrowedTy::Exact(row.aggregate())),
+            AccessBase::Parameter(reference) => function
+                .references
+                .get(reference.0)
+                .map(ReferenceDecl::referent),
+            AccessBase::Loan(loan) => function.loans.get(loan.0).map(LoanDecl::referent),
+        }
+        .ok_or_else(|| bad("borrow authority type", span))
+    }
+
     fn base_view(
         &self,
         frame: usize,
@@ -1264,10 +1297,14 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
             base,
             access,
             span,
-            ProjectionRequest::Path {
-                base,
-                path,
-                write: matches!(access, Access::Write),
+            if matches!(access, Access::Consume) {
+                ProjectionRequest::Move { base, path }
+            } else {
+                ProjectionRequest::Path {
+                    base,
+                    path,
+                    write: matches!(access, Access::Write),
+                }
             },
         )?;
         let function = self.function(self.frames[frame].function);
@@ -3221,6 +3258,73 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 #[cfg(test)]
                 self.observe_end(observation);
             }
+            OwnedInstruction::ReplaceField { base, path, source } => {
+                self.replace_field(frame, *base, path, *source, span)?;
+            }
+            OwnedInstruction::MoveFieldInitialize {
+                destination,
+                base,
+                path,
+            } => {
+                self.move_field(frame, *base, path, *destination, span)?;
+            }
+            OwnedInstruction::CopyFieldInitialize {
+                destination: value,
+                base,
+                path,
+            }
+            | OwnedInstruction::CopyFieldWrite {
+                source: value,
+                base,
+                path,
+            } => {
+                let writing = matches!(instruction, OwnedInstruction::CopyFieldWrite { .. });
+                let (owner, access) = if writing {
+                    (
+                        self.base(frame, AccessBase::Owner(*value), Access::Read, span)?,
+                        Access::Write,
+                    )
+                } else {
+                    self.expect_owner(frame, *value, &[UNINITIALIZED], span)?;
+                    (self.raw_key(frame, *value), Access::Read)
+                };
+                let aggregate = self.aggregate(owner, span)?;
+                let (root, selected, relative) =
+                    self.projection_base(frame, *base, access, path, span)?;
+                let declarations = self.plan.witness().declarations();
+                if selected != ValueTy::Owned(aggregate) || !declarations.is_copy(aggregate) {
+                    return Err(bad("copy requires a checked Copy field", span));
+                }
+                // Validate every source leaf before changing any destination byte.
+                // Borrowed elements can live in vector storage outside the frame.
+                for commit in [false, true] {
+                    for leaf in declarations
+                        .leaves(aggregate)
+                        .map_err(|_| bad("copy field layout", span))?
+                    {
+                        let offset = relative
+                            .checked_add(leaf.offset)
+                            .ok_or_else(|| bad("copy field offset", span))?;
+                        let field = ScalarLeaf { offset, ..leaf };
+                        if writing {
+                            let scalar = self.load_leaf(owner, leaf, span)?;
+                            if commit {
+                                self.write_access_leaf(frame, *base, root, field, scalar, span)?;
+                            }
+                        } else {
+                            let scalar = self.read_access_leaf(frame, *base, root, field, span)?;
+                            if commit {
+                                self.store_leaf(owner, leaf, scalar, span)?;
+                            } else {
+                                self.leaf_offset(owner, leaf.offset, leaf.ty, span)?;
+                            }
+                        }
+                    }
+                }
+                if !writing {
+                    self.change_owner(frame, *value, AVAILABLE, span)?;
+                }
+            }
             OwnedInstruction::CopyIndexInitialize {
                 destination,
                 base,
@@ -3585,21 +3689,27 @@ impl<'p, 'w, V: StoredValue, W: PlanWitness> ValueMachine<'p, 'w, V, W> {
                 self.release(handle.permission, span)?;
             }
             OwnedInstruction::PrepareBorrowRange {
-                call,
-                argument,
-                loan,
-                start,
-                end,
-            } => {
-                self.prepared(frame, *call, *argument, span)?;
+                loan, start, end, ..
+            }
+            | OwnedInstruction::AcquireLocalRange { loan, start, end } => {
+                let call = if let OwnedInstruction::PrepareBorrowRange { call, argument, .. } =
+                    *instruction
+                {
+                    self.prepared(frame, call, argument, span)?;
+                    Some(call)
+                } else {
+                    None
+                };
                 let (Some(Scalar::I32(start)), Some(Scalar::I32(end))) = (
                     self.read(frame, *start)?.narrow(),
                     self.read(frame, *end)?.narrow(),
                 ) else {
-                    return Err(bad("byte range endpoint type", span));
+                    return Err(bad("slice endpoint type", span));
                 };
                 self.acquire_range(frame, *loan, Some((start, end)), span)?;
-                self.frames[frame].calls[call.0].next_argument += 1;
+                if let Some(call) = call {
+                    self.frames[frame].calls[call.0].next_argument += 1;
+                }
             }
             OwnedInstruction::PrepareBorrow {
                 call,
@@ -4767,8 +4877,16 @@ fn execute_plan_policy<V: StoredValue, W: PlanWitness>(
                     crate::program_environment::control_bytes()
                 } else {
                     0
+                } + if plan.has_tcp() {
+                    byte_buffer::tcp_control_bytes()
+                } else {
+                    0
                 } + if plan.has_regular_file_open() {
                     byte_buffer::file_regular_control_bytes()
+                } else {
+                    0
+                } + if plan.has_file_wait() {
+                    experimental::file_wait_control_bytes::<V>()
                 } else {
                     0
                 } + if plan.has_file_seek() {
@@ -4806,6 +4924,16 @@ fn execute_plan_policy<V: StoredValue, W: PlanWitness>(
         )
         .and_then(|bytes| plan::add(bytes, values::control_bytes::<V>()))
         .and_then(|bytes| plan::add(bytes, element_loans::shared_adapter_control_bytes::<V, W>()))
+        .and_then(|bytes| {
+            plan::add(
+                bytes,
+                if plan.replaces_fields() {
+                    element_loans::replacement_control_bytes()
+                } else {
+                    0
+                },
+            )
+        })
         .and_then(|bytes| {
             plan::add(
                 bytes,
@@ -5006,8 +5134,16 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
                     crate::program_environment::control_bytes()
                 } else {
                     0
+                } + if plan.has_tcp() {
+                    byte_buffer::tcp_control_bytes()
+                } else {
+                    0
                 } + if plan.has_regular_file_open() {
                     byte_buffer::file_regular_control_bytes()
+                } else {
+                    0
+                } + if plan.has_file_wait() {
+                    experimental::file_wait_control_bytes::<V>()
                 } else {
                     0
                 } + if plan.has_file_seek() {
@@ -5045,6 +5181,16 @@ fn execute_plan_policy_with_process_delivery<V: StoredValue, W: PlanWitness>(
         )
         .and_then(|bytes| plan::add(bytes, values::control_bytes::<V>()))
         .and_then(|bytes| plan::add(bytes, element_loans::shared_adapter_control_bytes::<V, W>()))
+        .and_then(|bytes| {
+            plan::add(
+                bytes,
+                if plan.replaces_fields() {
+                    element_loans::replacement_control_bytes()
+                } else {
+                    0
+                },
+            )
+        })
         .and_then(|bytes| {
             plan::add(
                 bytes,

@@ -32,6 +32,10 @@ pub(super) enum ProjectionRequest<'a> {
         path: &'a [FieldId],
         write: bool,
     },
+    Move {
+        base: AccessBase,
+        path: &'a [FieldId],
+    },
     Borrow(LoanId),
 }
 
@@ -39,6 +43,7 @@ pub(super) enum ProjectionRequest<'a> {
 pub(super) enum ProjectionAccess {
     Read,
     Write,
+    Move,
     Borrow(BorrowKind),
 }
 
@@ -415,6 +420,7 @@ fn projection_permission<'a, W: PlanWitness>(
         ) if *base == requested && *field == target => (*base, ProjectionAccess::Write),
         (
             OwnedInstruction::ReadProjection { base, path, .. }
+            | OwnedInstruction::CopyFieldInitialize { base, path, .. }
             | OwnedInstruction::CopyIndexInitialize { base, path, .. }
             | OwnedInstruction::ProjectionLength { base, path, .. },
             ProjectionRequest::Path {
@@ -426,7 +432,18 @@ fn projection_permission<'a, W: PlanWitness>(
             (*base, ProjectionAccess::Read)
         }
         (
+            OwnedInstruction::MoveFieldInitialize { base, path, .. },
+            ProjectionRequest::Move {
+                base: requested,
+                path: target,
+            },
+        ) if *base == requested && !path.is_empty() && std::ptr::eq(path.as_slice(), target) => {
+            (*base, ProjectionAccess::Move)
+        }
+        (
             OwnedInstruction::WriteProjection { base, path, .. }
+            | OwnedInstruction::CopyFieldWrite { base, path, .. }
+            | OwnedInstruction::ReplaceField { base, path, .. }
             | OwnedInstruction::CopyIndexWrite { base, path, .. },
             ProjectionRequest::Path {
                 base: requested,
@@ -439,6 +456,7 @@ fn projection_permission<'a, W: PlanWitness>(
         (
             OwnedInstruction::PrepareBorrow { loan, .. }
             | OwnedInstruction::PrepareBorrowRange { loan, .. }
+            | OwnedInstruction::AcquireLocalRange { loan, .. }
             | OwnedInstruction::AcquireLocalBorrow(loan),
             ProjectionRequest::Borrow(requested),
         ) if *loan == requested => {
@@ -541,7 +559,11 @@ pub(super) fn verify_associated(
     associated: super::source::association::AssociatedOwned<'_>,
 ) -> Result<VerifiedOwnedProgram, OwnedFailure> {
     let (raw, sources) = associated.into_parts();
-    let (mut usage, declarations, mut meter) = prepare(&raw, sources, budget::Limits::DEFAULT)?;
+    let (mut usage, declarations, mut meter) = prepare_checked(
+        &raw,
+        sources,
+        budget::preflight_source(&raw, budget::Limits::SOURCE)?,
+    )?;
     inventory_carriers(&raw, &mut meter)?;
     validate_proof_impl(&raw, &declarations, sources, &mut usage, &mut meter, true)?;
     Ok(VerifiedOwnedProgram {
@@ -559,7 +581,8 @@ pub(super) fn verify_associated_with_limits(
     limits: budget::Limits,
 ) -> Result<VerifiedOwnedProgram, OwnedFailure> {
     let (raw, sources) = associated.into_parts();
-    let (mut usage, declarations, mut meter) = prepare(&raw, sources, limits)?;
+    let (mut usage, declarations, mut meter) =
+        prepare_checked(&raw, sources, budget::preflight_source(&raw, limits)?)?;
     inventory_carriers(&raw, &mut meter)?;
     validate_proof_impl(&raw, &declarations, sources, &mut usage, &mut meter, true)?;
     Ok(VerifiedOwnedProgram {
@@ -575,7 +598,14 @@ fn prepare(
     sources: &SourceMap,
     limits: budget::Limits,
 ) -> Result<(OwnershipUsage, Declarations, budget::Meter), OwnedFailure> {
-    let usage = budget::preflight(raw, limits)?;
+    prepare_checked(raw, sources, budget::preflight(raw, limits)?)
+}
+
+fn prepare_checked(
+    raw: &RawOwnedProgram,
+    sources: &SourceMap,
+    usage: OwnershipUsage,
+) -> Result<(OwnershipUsage, Declarations, budget::Meter), OwnedFailure> {
     // Canonical builtin descriptors are an additional untrusted-raw check;
     // declarations and every ordinary shape/CFG/ownership pass still follow.
     builtins::check(raw)?;

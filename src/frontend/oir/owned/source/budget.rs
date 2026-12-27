@@ -262,17 +262,17 @@ pub(super) fn preflight(
     bytes = add(bytes, mul(enums.variants, size_of::<RawVariantDecl>())?)?;
     cap(bytes, ceiling, "source raw payload")?;
     let mut scratch = 0;
-    let mut counts = raw_budget::ProgramCounts::default();
-    raw_budget::account_enum_declarations(enums, raw_budget::Limits::DEFAULT, &mut counts)?;
+    let mut counts = raw_budget::ProgramCounts::for_source();
+    raw_budget::account_enum_declarations(enums, raw_budget::Limits::SOURCE, &mut counts)?;
     raw_budget::account_builtin_descriptors(
         typed.index().builtin_set(),
-        raw_budget::Limits::DEFAULT,
+        raw_budget::Limits::SOURCE,
         &mut counts,
     )?;
     raw_budget::account_vector_descriptors(
         typed.index().vector_functions(),
         typed.records().len(),
-        raw_budget::Limits::DEFAULT,
+        raw_budget::Limits::SOURCE,
         &mut counts,
     )?;
     #[cfg(test)]
@@ -280,8 +280,13 @@ pub(super) fn preflight(
     for view in typed.functions() {
         let span = view.signature().span;
         let count = lower::count_preflight_function(&view).map_err(|error| at(error, span))?;
-        raw_budget::account_function(count, raw_budget::Limits::DEFAULT, &mut counts)
-            .map_err(|error| at(error, span))?;
+        raw_budget::account_module_function(
+            count,
+            raw_budget::Limits::SOURCE,
+            &mut counts,
+            span.file.0,
+        )
+        .map_err(|error| at(error, span))?;
         bytes = cap(
             add(bytes, function_bytes(count)?)?,
             ceiling,
@@ -294,7 +299,7 @@ pub(super) fn preflight(
         for kind in crate::frontend::builtin_catalog::BuiltinFunction::ALL {
             if typed.index().builtin_set().contains_function(kind) {
                 let count = super::builtin_lower::counts();
-                raw_budget::account_function(count, raw_budget::Limits::DEFAULT, &mut counts)?;
+                raw_budget::account_function(count, raw_budget::Limits::SOURCE, &mut counts)?;
                 bytes = cap(
                     add(bytes, function_bytes(count)?)?,
                     ceiling,
@@ -311,7 +316,7 @@ pub(super) fn preflight(
             .contains(kind.item())
         {
             let count = super::experimental_lower::counts(kind);
-            raw_budget::account_function(count, raw_budget::Limits::DEFAULT, &mut counts)?;
+            raw_budget::account_function(count, raw_budget::Limits::SOURCE, &mut counts)?;
             bytes = cap(
                 add(bytes, function_bytes(count)?)?,
                 ceiling,
@@ -321,7 +326,7 @@ pub(super) fn preflight(
     }
     for key in typed.index().vector_functions() {
         let count = super::vector_lower::counts(*key);
-        raw_budget::account_function(count, raw_budget::Limits::DEFAULT, &mut counts)?;
+        raw_budget::account_function(count, raw_budget::Limits::SOURCE, &mut counts)?;
         bytes = cap(
             add(bytes, function_bytes(count)?)?,
             ceiling,
@@ -330,7 +335,7 @@ pub(super) fn preflight(
     }
     for key in typed.index().owned_vector_functions() {
         let count = super::vector_lower::owned_counts(*key);
-        raw_budget::account_function(count, raw_budget::Limits::DEFAULT, &mut counts)?;
+        raw_budget::account_function(count, raw_budget::Limits::SOURCE, &mut counts)?;
         bytes = cap(
             add(bytes, function_bytes(count)?)?,
             ceiling,
@@ -347,7 +352,7 @@ pub(super) fn preflight(
         for item in crate::frontend::builtin_catalog::termination::Function::ALL {
             if typed.index().builtin_set().process().contains(item) {
                 let count = super::process_lower::counts(item);
-                raw_budget::account_function(count, raw_budget::Limits::DEFAULT, &mut counts)?;
+                raw_budget::account_function(count, raw_budget::Limits::SOURCE, &mut counts)?;
                 bytes = cap(
                     add(bytes, function_bytes(count)?)?,
                     ceiling,
@@ -366,7 +371,7 @@ pub(super) fn preflight(
             super::vector_lower::extra_bytes(),
         )?);
     }
-    if !typed.index().builtin_set().experimental().is_empty() {
+    if typed.index().builtin_set().has_extensions() {
         scratch = scratch.max(add(
             super::builtin_lower::carrier_bytes(),
             super::experimental_lower::extra_bytes(),

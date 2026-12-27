@@ -1,7 +1,7 @@
 //! Optional source locations and variables for verified LLVM emitters.
 //!
-//! Only their private source markers are interpreted. This pass adds metadata;
-//! it cannot select instructions, declarations, an entry point, or an ABI.
+//! The debug metadata and optional profiling passes share private source
+//! markers emitted by the verified scalar and owned backends.
 use super::{
     ast,
     build_config::NativeSourceNames,
@@ -13,9 +13,11 @@ use super::{
 };
 use std::fmt::{self, Write};
 
+mod instrumentation;
 #[cfg(test)]
 mod record_tests;
 mod records;
+pub(super) use instrumentation::instrument;
 
 const MAX_DEBUG_IR_BYTES: usize = 128 * 1024 * 1024;
 const FUNCTION: &str = "; oxid.debug.function ";
@@ -409,6 +411,7 @@ fn render(
         let mut scope = None;
         let mut scopes = None;
         let mut location_id = None;
+        let mut last_position = None;
         let mut pending = false;
         let mut switch = false;
         for line in module.lines() {
@@ -417,6 +420,7 @@ fn render(
                 scope = None;
                 scopes = None;
                 location_id = None;
+                last_position = None;
                 pending = false;
                 // Runtime builtins have import spans, rather than source
                 // function declarations. Do not invent source names for them.
@@ -442,15 +446,21 @@ fn render(
                 let span = span(text, project)?;
                 if let Some(lexical) = &scopes {
                     let scope = lexical.at(span);
-                    let id = next;
-                    next = next.checked_add(1).ok_or(fmt::Error)?;
-                    location_id = Some(id);
-                    if metadata {
-                        writeln!(
-                            out,
-                            "!{id} = !DILocation(line: {}, column: 0, scope: !{scope})",
-                            sources.get(span.file).line_number(span.start)
-                        )?;
+                    // A single source expression can produce several markers.
+                    // Consecutive instructions in the same lexical scope on
+                    // the same line share exactly the same DWARF location.
+                    let row = sources.get(span.file).line_number(span.start);
+                    if last_position != Some((scope, row)) {
+                        let id = next;
+                        next = next.checked_add(1).ok_or(fmt::Error)?;
+                        last_position = Some((scope, row));
+                        location_id = Some(id);
+                        if metadata {
+                            writeln!(
+                                out,
+                                "!{id} = !DILocation(line: {row}, column: 0, scope: !{scope})"
+                            )?;
+                        }
                     }
                 }
                 continue;
@@ -589,6 +599,7 @@ fn render(
                 scope = None;
                 scopes = None;
                 location_id = None;
+                last_position = None;
             }
         }
         if scope.is_some() || pending || switch {
@@ -643,8 +654,13 @@ pub(super) fn add(
         text: None,
         exceeded: false,
     };
-    render(module, project, names, optimized, records, &mut count)
-        .map_err(|_| failure("native debug information is invalid or exceeds its byte limit"))?;
+    render(module, project, names, optimized, records, &mut count).map_err(|_| {
+        if count.exceeded {
+            failure("LLVM module with debug information exceeds 128 MiB")
+        } else {
+            failure("invalid native debug information")
+        }
+    })?;
     let mut text = String::new();
     text.try_reserve_exact(count.length)
         .map_err(|_| failure("cannot allocate native debug information"))?;

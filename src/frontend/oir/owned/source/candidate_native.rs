@@ -136,6 +136,7 @@ fn argv_fuel_harness(module: &str, budget: usize) -> String {
 fn kind(statement: &OwnedInstruction) -> &'static str {
     match statement {
         OwnedInstruction::AcquireLocalElementBorrow { .. }
+        | OwnedInstruction::AcquireLocalRange { .. }
         | OwnedInstruction::OwnedVector { .. } => "unsupported-owned-vector",
         OwnedInstruction::PrepareBorrowRange { .. }
         | OwnedInstruction::Experimental { .. }
@@ -167,6 +168,10 @@ fn kind(statement: &OwnedInstruction) -> &'static str {
         OwnedInstruction::Scalar(Statement::Initialize { .. }) => "Scalar(Initialize)",
         OwnedInstruction::Scalar(Statement::Store { .. }) => "Scalar(Store)",
         OwnedInstruction::Construct { .. } => "Construct",
+        OwnedInstruction::CopyFieldInitialize { .. } => "CopyFieldInitialize",
+        OwnedInstruction::CopyFieldWrite { .. } => "CopyFieldWrite",
+        OwnedInstruction::ReplaceField { .. } => "ReplaceField",
+        OwnedInstruction::MoveFieldInitialize { .. } => "MoveFieldInitialize",
         OwnedInstruction::CopyInitialize { .. } => "CopyInitialize",
         OwnedInstruction::MoveInitialize { .. } => "MoveInitialize",
         OwnedInstruction::Replace { .. } => "Replace",

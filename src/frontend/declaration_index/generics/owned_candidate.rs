@@ -647,6 +647,33 @@ impl DeclarationIndex<'_> {
                 self.note_owned_vector_source(at)?;
                 Ok(Element::OwnedParameter(position))
             }
+            // A completed nominal can mention a surrounding type parameter.
+            // Preserve its application identity while checking the template.
+            // Layout and operation selection still require concrete roots.
+            Value::Record(id)
+                if self.owned_vector_builder().is_some()
+                    && nominals
+                        .records
+                        .get(id)
+                        .is_some_and(|record| record.complete && !record.is_copy)
+                    && !nominals.concrete(value) =>
+            {
+                work.debit(1, at, "deferred record vector element")?;
+                self.note_owned_vector_source(at)?;
+                Ok(Element::OwnedRecordApplication(id))
+            }
+            Value::Enumeration(id)
+                if self.owned_vector_builder().is_some()
+                    && nominals
+                        .enumerations
+                        .get(id)
+                        .is_some_and(|item| item.complete)
+                    && !nominals.concrete(value) =>
+            {
+                work.debit(1, at, "deferred enum vector element")?;
+                self.note_owned_vector_source(at)?;
+                Ok(Element::OwnedEnumApplication(id))
+            }
             _ => self.candidate_element(value, nominals, at),
         }
     }
@@ -1263,7 +1290,7 @@ impl<'a, 's> Walker<'a, 's> {
             };
             self.expect(actual, parameters[position], at)?;
         }
-        if self.plan.is_some() {
+        if let WalkMode::Instance { id, calls, .. } = &mut self.mode {
             let mut builtin = 0u8;
             let root = match element {
                 Element::OwnedRecordApplication(id) => {
@@ -1324,7 +1351,7 @@ impl<'a, 's> Walker<'a, 's> {
             }
             .ok_or_else(|| exhausted(at))?;
             self.index.register_owned_call_for_builtin(
-                self.instance.ok_or_else(|| bad(at))?,
+                *id,
                 expression,
                 template,
                 key,
@@ -1335,7 +1362,7 @@ impl<'a, 's> Walker<'a, 's> {
                 at,
             )?;
             self.storage.push(
-                &mut self.calls,
+                calls,
                 Call {
                     expression,
                     template,

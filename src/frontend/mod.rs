@@ -30,10 +30,12 @@ mod windows_native;
 pub(crate) use build_config::{ExecutionPolicy, NativeBuildSettings, NativeOptimization};
 pub use driver::dispatch;
 pub(crate) use driver::{
-    prepare_package_project, prepare_package_project_bounded, PreparedPackageProject,
+    check_generated_module, prepare_package_project, prepare_package_project_bounded, BuildSession,
+    PreparedPackageProject,
 };
 pub(crate) use driver::{process_package_project, PackageCommand};
 pub(crate) use native::doctor::{run as native_doctor, Report as NativeDoctorReport};
+pub(crate) use native_library::{project_options as library_options, Options as LibraryOptions};
 pub(crate) use project::packages::{PackageDependency, PackageSpec};
 #[cfg(windows)]
 pub(crate) use project::{verify_windows_workspace_member, with_windows_regular_file};

@@ -10,17 +10,39 @@ typedef struct {
 } oxid_vector_delivery;
 _Static_assert(sizeof(oxid_vector_delivery) == 48, "vector delivery control");
 
-static int vector_heap_overlap(const void *pointer, size_t length) {
-    if (vector_overlaps(pointer, length, &execution_heap, sizeof execution_heap)) return 1;
+#ifdef OXID_INDEXED_HEAP
+static int vector_outside_allocations(const void *address, size_t bytes) {
+    uintptr_t start = (uintptr_t)address;
+    return !bytes || start > execution_index.last ||
+        (start < execution_index.first && execution_index.first - start >= bytes);
+}
+#endif
+
+/* Check both view outputs against every allocation in one traversal. The
+ * second extent is empty for operations that publish only one result. */
+static int vector_outputs_overlap_heap(const void *first, size_t first_size,
+    const void *second, size_t second_size) {
+    if (vector_overlaps(first, first_size, &execution_heap, sizeof execution_heap)
+        || vector_overlaps(second, second_size, &execution_heap, sizeof execution_heap)) return 1;
+#ifdef OXID_INDEXED_HEAP
+    if (vector_overlaps(first, first_size, &execution_index, sizeof execution_index)
+        || vector_overlaps(second, second_size, &execution_index, sizeof execution_index)) return 1;
+    if (vector_outside_allocations(first, first_size)
+        && vector_outside_allocations(second, second_size)) return 0;
+#endif
     for (oxid_allocation *node = execution_heap.head; node; node = node->next) {
         uint64_t charge = node->capacity == OXID_VECTOR_NODE ? oxid_vector_node_charge(node)
 #ifdef OXID_OWNED_VECTOR_RUNTIME
             : node->capacity == OXID_OWNED_VECTOR_NODE ? oxid_owned_vector_node_charge(node)
 #endif
-            : OXID_BYTEBUF_HEADER + (node->capacity == UINT32_MAX ? 0 : (uint64_t)node->capacity);
-        if (charge > SIZE_MAX || vector_overlaps(pointer, length, node, (size_t)charge)) return 1;
+            : OXID_BYTEBUF_HEADER + oxid_payload_size(node->capacity);
+        if (charge > SIZE_MAX || vector_overlaps(first, first_size, node, (size_t)charge)
+            || vector_overlaps(second, second_size, node, (size_t)charge)) return 1;
     }
     return 0;
+}
+static int vector_heap_overlap(const void *pointer, size_t length) {
+    return vector_outputs_overlap_heap(pointer, length, NULL, 0);
 }
 static int vector_output(const void *output, size_t bytes, const oxid_vector *value) {
     return output && !vector_heap_overlap(output, bytes)
@@ -128,15 +150,16 @@ int32_t __oxid_vector_operation_hosted(int32_t operation, uint32_t element,
  * one separately admitted reusable pointer scratch. Counts remain elements. */
 int32_t __oxid_vector_view(const oxid_vector *value, uint32_t element,
     int32_t start, int32_t end, int32_t subrange, uint8_t **pointer, int32_t *length) {
-    if (!value || (uintptr_t)value % _Alignof(oxid_vector)
-        || !vector_output(pointer, sizeof *pointer, value)
-        || !vector_output(length, sizeof *length, value)
-        || vector_overlaps(pointer, sizeof *pointer, length, sizeof *length)) return OXID_BUFFER_DESCRIPTOR;
-    int32_t status = oxid_vector_validate(&execution_heap, value, element);
-    if (status) return status;
+    if (!value || (uintptr_t)value % _Alignof(oxid_vector) || !pointer || !length
+        || vector_overlaps(pointer, sizeof *pointer, value, sizeof *value)
+        || vector_overlaps(length, sizeof *length, value, sizeof *value)
+        || vector_overlaps(pointer, sizeof *pointer, length, sizeof *length)
+        || vector_outputs_overlap_heap(pointer, sizeof *pointer, length, sizeof *length))
+        return OXID_BUFFER_DESCRIPTOR;
+    /* Range lookup authenticates the descriptor before testing the bounds. */
     if (!subrange) { start = 0; end = value->length; }
     uint8_t *bytes;
-    status = oxid_vector_range(&execution_heap, value, element, start, end, &bytes);
+    int32_t status = oxid_vector_range(&execution_heap, value, element, start, end, &bytes);
     if (status) return status;
     int32_t count = end - start;
     memcpy(pointer, &bytes, sizeof bytes);
@@ -147,11 +170,11 @@ int32_t __oxid_vector_index(const oxid_vector *value, uint32_t element,
     int32_t ordinal, uint8_t **pointer) {
     if (!value || (uintptr_t)value % _Alignof(oxid_vector)
         || !vector_output(pointer, sizeof *pointer, value)) return OXID_BUFFER_DESCRIPTOR;
-    int32_t status = oxid_vector_validate(&execution_heap, value, element);
-    if (status) return status;
-    if (ordinal < 0 || ordinal >= value->length) return OXID_BUFFER_BOUNDS;
+    /* INT32_MAX cannot name an element. Pass an invalid range in that case
+     * to retain descriptor-error priority without overflowing ordinal + 1. */
+    int32_t end = ordinal == INT32_MAX ? -1 : ordinal + 1;
     uint8_t *bytes;
-    status = oxid_vector_range(&execution_heap, value, element, ordinal, ordinal + 1, &bytes);
+    int32_t status = oxid_vector_range(&execution_heap, value, element, ordinal, end, &bytes);
     if (status) return status;
     memcpy(pointer, &bytes, sizeof bytes);
     return 0;

@@ -322,6 +322,7 @@ fn scalar_statement(value: &Statement) -> String {
 fn instruction(value: &OwnedInstruction) -> String {
     match value {
         OwnedInstruction::AcquireLocalElementBorrow { .. }
+        | OwnedInstruction::AcquireLocalRange { .. }
         | OwnedInstruction::OwnedVector { .. } => {
             object([("unsupported", json_string("owned-vector"))])
         }
@@ -339,7 +340,11 @@ fn instruction(value: &OwnedInstruction) -> String {
             unreachable!("enum source gate")
         }
         // This frozen scalar-record observer is not the composition qualification path.
-        OwnedInstruction::CopyInitialize { .. }
+        OwnedInstruction::CopyFieldInitialize { .. }
+        | OwnedInstruction::CopyFieldWrite { .. }
+        | OwnedInstruction::ReplaceField { .. }
+        | OwnedInstruction::MoveFieldInitialize { .. }
+        | OwnedInstruction::CopyInitialize { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. }
         | OwnedInstruction::DestructureRecord { .. }

@@ -204,6 +204,7 @@ TYPED_MANIFEST_PROJECTS = {
         'apps/cpu-training/tensor/src/model/session.ox',
         'apps/cpu-training/tensor/src/optimizer.ox',
         'apps/cpu-training/tensor/src/optimizer/checkpoint.ox',
+        'apps/cpu-training/tensor/src/view.ox',
         'apps/cpu-training/trainer/src/main.ox',
         'apps/cpu-training/trainer/src/options.ox',
         'apps/cpu-training/trainer/src/report.ox',
@@ -233,11 +234,28 @@ TYPED_MANIFEST_PROJECTS = {
         "apps/sequence-training/src/checkpoint.ox",
         "apps/sequence-training/src/network.ox",
     ),
+    "apps/counter-service": (
+        "apps/counter-service/src/main.ox",
+        "apps/counter-service/src/http.ox",
+        "apps/counter-service/src/storage.ox",
+        "apps/counter-service/src/db.ox",
+        "apps/counter-service/src/requests_test.ox",
+    ),
+    "apps/retry": (
+        "apps/retry/src/main.ox",
+        "apps/retry/src/options.ox",
+        "apps/retry/src/output.ox",
+        "apps/retry/src/options_test.ox",
+    ),
     "apps/file-worker": (
         "apps/file-worker/src/main.ox",
         "apps/file-worker/src/jobs.ox",
         "apps/file-worker/src/report.ox",
         "apps/file-worker/src/records_test.ox",
+    ),
+    "apps/parcel-rates": (
+        "apps/parcel-rates/src/lib.ox",
+        "apps/parcel-rates/src/tariff_test.ox",
     ),
     "packages/owned_vec": ("packages/owned_vec/src/lib.ox",),
     "packages/file_io": ("packages/file_io/src/lib.ox",),
@@ -251,6 +269,7 @@ TYPED_MANIFEST_PROJECTS = {
         "compiler/native/src/emit.ox",
         "compiler/native/src/delivery.ox",
         "compiler/native/src/vector_schema.ox",
+        "compiler/native/src/decimal.ox",
     ),
     "packages/core_types": (
         "packages/core_types/src/lib.ox",
@@ -260,6 +279,16 @@ TYPED_MANIFEST_PROJECTS = {
     "examples/typed-option-result": (
         "examples/typed-option-result/src/main.ox",
         "examples/typed-option-result/tests/outcomes.ox",
+    ),
+    "packages/arena": ("packages/arena/src/lib.ox",),
+    "examples/typed-arena": (
+        "examples/typed-arena/src/main.ox",
+        "examples/typed-arena/tests/handles.ox",
+    ),
+    "packages/boxed": ("packages/boxed/src/lib.ox",),
+    "examples/typed-box": (
+        "examples/typed-box/src/main.ox",
+        "examples/typed-box/tests/ownership.ox",
     ),
     "packages/int_map": ("packages/int_map/src/lib.ox",),
     "examples/typed-int-map": (
@@ -281,6 +310,11 @@ TYPED_MANIFEST_PROJECTS = {
         "examples/typed-random/src/main.ox",
         "examples/typed-random/tests/stream.ox",
     ),
+    "packages/text_map": ("packages/text_map/src/lib.ox",),
+    "examples/typed-text-map": (
+        "examples/typed-text-map/src/main.ox",
+        "examples/typed-text-map/tests/map.ox",
+    ),
     "packages/utf8_stream": ("packages/utf8_stream/src/lib.ox",),
     "examples/typed-utf8-stream": (
         "examples/typed-utf8-stream/src/main.ox",
@@ -290,6 +324,8 @@ TYPED_MANIFEST_PROJECTS = {
 # Library roots have no executable entry point; their dependent applications
 # exercise the public interface and their own manifest check covers unused code.
 TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
+    # The native library clients run the declared tests and exercise each rate.
+    "apps/parcel-rates",
     # Requires a source-path argument; its acceptance driver exercises execution.
     "compiler/native",
     "examples/projects/owned_enum_payload_acceptance/library",
@@ -304,11 +340,16 @@ TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
     "apps/streaming-training",
     "apps/sequence-training",
     # The dedicated verifier feeds jobs, exercises retries and sends signals.
+    "apps/counter-service",
     "apps/file-worker",
+    "apps/retry",
     "packages/owned_vec",
     "packages/file_io",
     "packages/core_types",
     "packages/int_map",
+    "packages/text_map",
+    "packages/arena",
+    "packages/boxed",
     "packages/json",
     "packages/random",
     "packages/utf8_stream",
@@ -318,7 +359,8 @@ TYPED_TESTED_MANIFEST_PROJECTS = ("apps/byte-count", "apps/frame-filter", "examp
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/copy-records", "examples/copy-record-vectors")
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/owned-record-vectors",)
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-owned-text", "examples/typed-option-result")
-TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-int-map", "examples/typed-json")
+TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-arena",)
+TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-int-map", "examples/typed-text-map", "examples/typed-box", "examples/typed-json")
 TYPED_TESTED_MANIFEST_PROJECTS += ("examples/typed-random", "examples/typed-utf8-stream", "examples/typed-logging")
 # Effectful roots are checked here, but run only by dedicated verifiers that
 # supply their input explicitly. Shared modules count only once below.

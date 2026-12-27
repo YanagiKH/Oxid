@@ -127,9 +127,9 @@ fn matching(project: &mut ProjectSources, path: ast::PathId) {
         end: at,
     });
     function.blocks[0].body[0].kind = ast::StmtKind::Match {
-        scrutinee: at,
+        scrutinee: ast::MatchInput::Binding(at),
         arms: vec![ast::MatchArmSyntax {
-            variant: path,
+            variant: ast::MatchPattern::Named(path),
             binding: Some(at),
             body,
             span: at,
@@ -403,7 +403,7 @@ fn enum_carrier_structural_negative_controls() {
                     unreachable!()
                 };
                 match corruption {
-                    4 => arms[0].variant = ast::PathId(1),
+                    4 => arms[0].variant = ast::MatchPattern::Named(ast::PathId(1)),
                     5 => arms[0].body = ast::BodyBlockId(0),
                     6 => arms[0].body = ast::BodyBlockId(2),
                     _ => arms[0].binding.as_mut().unwrap().file = SourceFileId(1),

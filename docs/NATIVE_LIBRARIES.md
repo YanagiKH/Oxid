@@ -31,6 +31,48 @@ To export a function from a module, declare the module with `pub mod` and the
 function with `pub fn`. Pass its full path, for example
 `--export crate::pricing::line_total`.
 
+## Build a library package
+
+The [parcel rate example](../apps/parcel-rates) builds one package and
+calls it from C, Rust and Python. Each client reads the same input and
+processes up to 128 quotes per call.
+
+In an Oxid library project, save the `line_total` function in `src/lib.ox`
+and use this `oxid.toml`.
+
+```toml
+[project]
+name = "pricing"
+version = "1.0.0"
+edition = "typed-preview"
+kind = "lib"
+
+[build]
+profile = "release"
+```
+
+Run these commands from the package directory.
+
+```sh
+oxid lock
+oxid check --frozen
+oxid library --frozen --export crate::line_total --rust --output pricing-v1
+```
+
+The build uses the package entry file and its dependencies. The export must
+belong to the selected package. To call a dependency, expose a public wrapper
+in that package. All loaded modules must meet the scalar library restrictions.
+Use bounded execution. Pass `--profile dev` to override the package profile.
+
+From a workspace root, add `--package pricing` to select a single library.
+The workspace lock still covers every member. The build checks `oxid.lock`
+before invoking LLVM. Use `--locked` to require the lock, `--offline` to use
+local inputs, or `--frozen` for both.
+
+Each source in `metadata.json` has a package number, a path relative to that
+package and a SHA-256 digest. Package zero is the selected library. Files with
+the same path in different dependencies have different package numbers.
+
 ## Static libraries
 
 Use `--kind static` to link Oxid code into a C or Rust executable.
@@ -145,7 +187,7 @@ Use one matching Oxid library per executable. Libraries share symbol names
 even when argument types differ. Before calling `Library::linked()`, ensure
 that the linker and, for shared libraries, the loader select the trusted
 library built with this module. Keep it loaded for the lifetime of all handle
-copies. The file hashes in `metadata.json` help check the pair.
+copies and returned results. The file hashes in `metadata.json` help check the pair.
 
 The module fixes the argument count at compile time. Pass `[]` for a function
 with no arguments. The build flags select the method:
@@ -154,9 +196,11 @@ with no arguments. The build flags select the method:
 |---|---|---|
 | `--rust` | `pricing.call([1250, 3, 2])` | An integer or Boolean, or the error status |
 | `--rust --callback` | `pricing.visit([1250, 3, 2], \|total\| println!("{total}"))` | Calls the closure once on success. A Rust panic that unwinds resumes after the native call returns. |
+| `--rust --host-function crate::price` | `library.call_with([3], lookup)` | Calls a Rust closure during the calculation. Return `None` to stop with status 5. |
 | `--rust --batch` | `pricing.batch(&[[1250, 3, 2]], &mut totals)` | Writes one `i32` per row. On failure, `BatchError` gives the status and completed row count. |
+| `--rust --owned-batch` | `pricing.owned_batch(&[[1250, 3, 2]])` | Returns a read-only array or an error status. |
 
-Batch inputs and outputs stay owned by Rust. Pass an output slice with one
+With `--batch`, inputs and outputs stay owned by Rust. Pass an output slice with one
 slot per input row. A length mismatch leaves the output untouched. Boolean
 rows produce `0` or `1`.
 
@@ -193,6 +237,74 @@ An export such as `pub fn is_positive(value: i32) -> bool` produces
 `u8` in Rust, or `ctypes.c_uint8` in Python. On success, the output byte is
 `0` for `false` or `1` for `true`. A CPython package built with the Oxid
 backend returns `False` or `True` directly.
+
+## Look up values in the calling program
+
+Use `--host-function` when Oxid needs a value from the caller during a
+calculation. For example, an invoice can ask your application for the price
+of each item. Save this as `invoice.ox`.
+
+```oxid
+pub fn price(item: i32) -> i32 {
+    return 100 + item;
+}
+
+pub fn invoice(count: i32) -> i32 {
+    let mut total = 0;
+    let mut item = 0;
+    while item < count {
+        total = total + price(item);
+        item = item + 1;
+    }
+    return total;
+}
+```
+
+```sh
+oxid --edition typed-preview library --export crate::invoice \
+  --host-function crate::price --rust --kind static --output invoice-v1 invoice.ox
+```
+
+In an ordinary build, three items cost 303. In this library, every call to
+`price` runs the function you supply. Save this Rust client as `bill.rs`.
+
+```rust
+#[path = "invoice-v1/oxid_library.rs"]
+mod oxid_library;
+
+fn main() {
+    let library = unsafe { oxid_library::Library::linked() };
+    let prices = [700, 250, 125];
+    let lookup = |item: i32| prices.get(item as usize).copied();
+    assert_eq!(library.call_with([3], lookup), Ok(1075));
+    assert_eq!(library.call_with([4], lookup), Err(5));
+}
+```
+
+```sh
+rustc --edition=2021 bill.rs -L native=invoice-v1
+./bill
+```
+
+The host function must be a different public Oxid function with one `i32`
+parameter and an `i32` result. The export must call it directly or through
+a helper. Oxid checks the original body even when you supply a host function.
+Choose one of `--host-function`, `--callback`, `--batch` and `--owned-batch`.
+
+For [C](../tests/fixtures/native_library/host.c) and
+[Python](../tests/fixtures/native_library/host.py), use `oxid_library_host_v1`.
+Pass the export arguments, your function, an optional context and a writable
+`int32_t` output. A Boolean export writes 0 or 1. Each lookup receives the
+context, an input and a temporary result pointer. Write one integer and
+return zero. A nonzero return stops the call with status 5 and leaves the
+final output unchanged. Previous actions by your function still take effect.
+
+Lookups run synchronously on the calling thread. Keep callbacks and context
+alive until return. Use separate state for concurrent calls or synchronize
+access to shared state. Never retain a result pointer or let an exception
+cross the C boundary. The Rust binding resumes an unwinding panic after the
+native call returns. Oxid counts its own work, so the host must bound any
+blocking work inside a lookup.
 
 ## Receive a result in a callback
 
@@ -288,6 +400,73 @@ completed rows. It can release both arrays and the context. Keep the function
 and library loaded until return and handle any exceptions inside the callback.
 Use separate buffers and contexts for concurrent calls.
 
+## Keep a batch after the call
+
+Use `--owned-batch` when the results must outlive the inputs. The library
+asks the caller for storage, calculates every row and returns one read-only
+array. A failed calculation frees that storage and leaves the result empty.
+
+```sh
+oxid --edition typed-preview library --owned-batch --rust --export crate::line_total \
+  --profile release --output dist/pricing-owned pricing.ox
+```
+
+In Rust the generated module allocates the rows and releases them on drop.
+You can move the result to another thread.
+
+```rust
+#[path = "dist/pricing-owned/oxid_library.rs"]
+mod pricing;
+
+fn main() {
+    let library = unsafe { pricing::Library::linked() };
+    let totals = library.owned_batch(&[[1250, 3, 2], [450, 2, 1]]).unwrap();
+    std::thread::spawn(move || assert_eq!(&*totals, &[1875, 900])).join().unwrap();
+}
+```
+
+In C start with a zero-initialized owner. The allocator receives a row count.
+Return storage for that many `int32_t` values, aligned and separate from the
+input and owner. Return null if allocation fails.
+
+```c
+#include "oxid_library.h"
+#include <stdlib.h>
+
+static void *reserve(void *context, uint64_t rows) {
+    (void)context;
+    return malloc(rows * sizeof(int32_t));
+}
+static void discard(void *context, void *data, uint64_t rows) {
+    (void)context;
+    (void)rows;
+    free(data);
+}
+
+int main(void) {
+    int32_t args[] = {1250, 3, 2, 450, 2, 1};
+    oxid_results_v1 totals = {0};
+    int status = oxid_library_owned_batch_v1(args, 6, 2, &totals, reserve, discard, NULL);
+    if (status) return status;
+    int valid = totals.rows == 2 && totals.data[0] == 1875 && totals.data[1] == 900;
+    oxid_library_release_v1(&totals);
+    return !valid;
+}
+```
+
+Provide both callbacks, including for an empty batch. Zero rows need no
+allocation. The maximum is 1,000,000 rows and all rows share the fuel limit.
+A Boolean result occupies one `int32_t` per row, either `0` or `1`.
+
+Release each successful nonempty result before unloading the library.
+Keep the callbacks, allocator state and memory alive until release. A second
+release of the same empty owner is harmless. Do not copy the owner or use
+its data after release. Transfer it between threads only with exclusive
+access and a thread-safe allocator. Callbacks must return normally.
+
+The [Python example](../tests/fixtures/native_library/owned.py) shows how
+to keep the `ctypes` callbacks and buffers alive through release.
+
 ## Errors and limits
 
 Use the generated header for the selected function and delivery mode.
@@ -301,6 +480,7 @@ when loading a library with a different source signature.
 | `2` | Division or remainder by zero. |
 | `3` | Execution allowance exhausted. |
 | `4` | Invalid buffer, batch length or callback pointer. |
+| `5` | The host function rejected an input or the allocator for `--owned-batch` returned null. |
 
 In the default interface, errors leave the output unchanged. Supply live, writable storage
 of the type and alignment specified in the generated header. Each invocation

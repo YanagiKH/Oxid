@@ -245,10 +245,15 @@ impl DenialContext {
             (OwnedInstruction::Discard(o), SourceConsume) if base == AccessBase::Owner(*o) => {
                 DeniedOperation::Discard
             }
-            (OwnedInstruction::ReadField { base: actual, .. } | OwnedInstruction::ReadProjection { base: actual, .. } | OwnedInstruction::ProjectionLength { base: actual, .. }, FieldBase) if base == *actual => {
+            (OwnedInstruction::MoveFieldInitialize { destination, .. }, InitializationDestination) if base == AccessBase::Owner(*destination) => DeniedOperation::MoveInitialize,
+            (OwnedInstruction::MoveFieldInitialize { base: actual, .. }, FieldBase) if base == *actual => DeniedOperation::ReadField,
+            (OwnedInstruction::CopyFieldInitialize { destination, .. }, InitializationDestination) if base == AccessBase::Owner(*destination) => DeniedOperation::CopyInitialize,
+            (OwnedInstruction::CopyFieldInitialize { base: actual, .. } | OwnedInstruction::ReadField { base: actual, .. } | OwnedInstruction::ReadProjection { base: actual, .. } | OwnedInstruction::ProjectionLength { base: actual, .. }, FieldBase) if base == *actual => {
                 DeniedOperation::ReadField
             }
-            (OwnedInstruction::WriteField { base: actual, .. } | OwnedInstruction::WriteProjection { base: actual, .. }, FieldBase) if base == *actual => {
+            (OwnedInstruction::CopyFieldWrite { source, .. }, SourceCopy) if base == AccessBase::Owner(*source) => DeniedOperation::CopyInitialize,
+            (OwnedInstruction::ReplaceField { source, .. }, SourceConsume) if base == AccessBase::Owner(*source) => DeniedOperation::WriteField,
+            (OwnedInstruction::CopyFieldWrite { base: actual, .. } | OwnedInstruction::ReplaceField { base: actual, .. } | OwnedInstruction::WriteField { base: actual, .. } | OwnedInstruction::WriteProjection { base: actual, .. }, FieldBase) if base == *actual => {
                 DeniedOperation::WriteField
             }
             (OwnedInstruction::CopyIndexInitialize { base: actual, .. }, ArrayBase) if base == *actual => DeniedOperation::CopyIndexInitialize,
@@ -264,7 +269,8 @@ impl DenialContext {
             (OwnedInstruction::ArrayLength { base: actual, .. }, ArrayBase) if base == *actual => {
                 DeniedOperation::ArrayLength
             }
-            (OwnedInstruction::PrepareBorrow { loan, .. } | OwnedInstruction::PrepareBorrowRange { loan, .. } | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }, BorrowAuthority) => {
+            (OwnedInstruction::PrepareBorrow { loan, .. } | OwnedInstruction::PrepareBorrowRange { loan, .. } | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. }, BorrowAuthority) => {
                 let loan = f.loans.get(loan.0)?;
                 if base != loan.authority {
                     return None;
@@ -458,6 +464,8 @@ fn step(
         | OwnedInstruction::WriteStdout { destination, .. }
         | OwnedInstruction::ConstructComposite { destination, .. }
         | OwnedInstruction::CopyInitialize { destination, .. }
+        | OwnedInstruction::CopyFieldInitialize { destination, .. }
+        | OwnedInstruction::MoveFieldInitialize { destination, .. }
         | OwnedInstruction::CopyIndexInitialize { destination, .. }
         | OwnedInstruction::MoveInitialize { destination, .. }
             if *destination == owner =>
@@ -510,6 +518,7 @@ fn step(
             role = DeniedRole::ReplacementDestination;
         }
         OwnedInstruction::CopyInitialize { source, .. }
+        | OwnedInstruction::CopyFieldWrite { source, .. }
         | OwnedInstruction::CopyIndexWrite { source, .. }
             if *source == owner =>
         {
@@ -524,6 +533,7 @@ fn step(
         }
         | OwnedInstruction::Replace { source, .. }
         | OwnedInstruction::Discard(source)
+            | OwnedInstruction::ReplaceField { source, .. }
         | OwnedInstruction::PrepareOwned { source, .. }
             if *source == owner =>
         {
@@ -532,7 +542,23 @@ fn step(
             next = Moved;
             role = DeniedRole::SourceConsume;
         }
-        OwnedInstruction::ReadProjection {
+        OwnedInstruction::CopyFieldInitialize {
+            base: AccessBase::Owner(o),
+            ..
+        }
+        | OwnedInstruction::MoveFieldInitialize {
+            base: AccessBase::Owner(o),
+            ..
+        }
+        | OwnedInstruction::ReadProjection {
+            base: AccessBase::Owner(o),
+            ..
+        }
+        | OwnedInstruction::CopyFieldWrite {
+            base: AccessBase::Owner(o),
+            ..
+        }
+            | OwnedInstruction::ReplaceField {
             base: AccessBase::Owner(o),
             ..
         }
@@ -585,6 +611,7 @@ fn step(
         OwnedInstruction::PrepareBorrow { loan, .. }
         | OwnedInstruction::PrepareBorrowRange { loan, .. }
         | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. }
             if f.loans[loan.0].authority == AccessBase::Owner(owner) =>
         {
             event = true;
@@ -1082,18 +1109,50 @@ fn accesses(
         OwnedInstruction::WriteIndex { base, .. } => {
             visit(*base, Access::Write, DeniedRole::ArrayBase)?
         }
-        OwnedInstruction::CopyIndexInitialize {
+        OwnedInstruction::CopyFieldInitialize {
+            base, destination, ..
+        }
+        | OwnedInstruction::CopyIndexInitialize {
             base, destination, ..
         } => {
-            visit(*base, Access::Read, DeniedRole::ArrayBase)?;
+            let role = if matches!(i, OwnedInstruction::CopyFieldInitialize { .. }) {
+                DeniedRole::FieldBase
+            } else {
+                DeniedRole::ArrayBase
+            };
+            visit(*base, Access::Read, role)?;
             visit(
                 AccessBase::Owner(*destination),
                 Access::Write,
                 DeniedRole::InitializationDestination,
             )?;
         }
-        OwnedInstruction::CopyIndexWrite { base, source, .. } => {
-            visit(*base, Access::Write, DeniedRole::ArrayBase)?;
+        OwnedInstruction::MoveFieldInitialize {
+            base, destination, ..
+        } => {
+            visit(*base, Access::Consume, DeniedRole::FieldBase)?;
+            visit(
+                AccessBase::Owner(*destination),
+                Access::Write,
+                DeniedRole::InitializationDestination,
+            )?;
+        }
+        OwnedInstruction::ReplaceField { base, source, .. } => {
+            visit(*base, Access::Write, DeniedRole::FieldBase)?;
+            visit(
+                AccessBase::Owner(*source),
+                Access::Consume,
+                DeniedRole::SourceConsume,
+            )?;
+        }
+        OwnedInstruction::CopyFieldWrite { base, source, .. }
+        | OwnedInstruction::CopyIndexWrite { base, source, .. } => {
+            let role = if matches!(i, OwnedInstruction::CopyFieldWrite { .. }) {
+                DeniedRole::FieldBase
+            } else {
+                DeniedRole::ArrayBase
+            };
+            visit(*base, Access::Write, role)?;
             visit(
                 AccessBase::Owner(*source),
                 Access::Read,
@@ -1230,6 +1289,7 @@ fn accesses(
         )?,
         OwnedInstruction::AcquireLocalBorrow(loan)
         | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+        | OwnedInstruction::AcquireLocalRange { loan, .. }
         | OwnedInstruction::PrepareBorrow { loan, .. }
         | OwnedInstruction::PrepareBorrowRange { loan, .. } => {
             let l = &f.loans[loan.0];
@@ -1263,7 +1323,11 @@ fn access_region<'a>(
             DeniedRole::FieldBase,
         ) => std::slice::from_ref(field),
         (
-            OwnedInstruction::ReadProjection { path, .. }
+            OwnedInstruction::CopyFieldInitialize { path, .. }
+            | OwnedInstruction::MoveFieldInitialize { path, .. }
+            | OwnedInstruction::ReadProjection { path, .. }
+            | OwnedInstruction::CopyFieldWrite { path, .. }
+            | OwnedInstruction::ReplaceField { path, .. }
             | OwnedInstruction::WriteProjection { path, .. }
             | OwnedInstruction::ProjectionLength { path, .. },
             DeniedRole::FieldBase,
@@ -1277,7 +1341,8 @@ fn access_region<'a>(
             OwnedInstruction::PrepareBorrow { loan, .. }
             | OwnedInstruction::PrepareBorrowRange { loan, .. }
             | OwnedInstruction::AcquireLocalBorrow(loan)
-            | OwnedInstruction::AcquireLocalElementBorrow { loan, .. },
+            | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+            | OwnedInstruction::AcquireLocalRange { loan, .. },
             DeniedRole::BorrowAuthority,
         ) => &f.loans[loan.0].projection,
         _ => &[],
@@ -1391,7 +1456,9 @@ fn permissions(f: &RawOwnedFunction) -> Result<(), OwnedFailure> {
                         Some(f.owners[destination.0].span),
                     ))
                 }
-                OwnedInstruction::WriteField { base, .. }
+                OwnedInstruction::CopyFieldWrite { base, .. }
+                | OwnedInstruction::ReplaceField { base, .. }
+                | OwnedInstruction::WriteField { base, .. }
                 | OwnedInstruction::WriteProjection { base, .. }
                     if !shape::base(f, base, i.span)?.1 =>
                 {
@@ -1406,7 +1473,8 @@ fn permissions(f: &RawOwnedFunction) -> Result<(), OwnedFailure> {
                 OwnedInstruction::PrepareBorrow { loan, .. }
                 | OwnedInstruction::PrepareBorrowRange { loan, .. }
                 | OwnedInstruction::AcquireLocalBorrow(loan)
-                | OwnedInstruction::AcquireLocalElementBorrow { loan, .. } => {
+                | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. } => {
                     let l = &f.loans[loan.0];
                     (l.kind == BorrowKind::Exclusive && !shape::base(f, l.authority, i.span)?.1)
                         .then_some((l.authority, DeniedRole::BorrowAuthority, Some(l.span)))
@@ -1496,7 +1564,8 @@ fn loans(
         0,
         meter,
         |mut state, i, meter| {
-            if matches!(i.kind,OwnedInstruction::PrepareBorrow{loan,..} | OwnedInstruction::PrepareBorrowRange{loan,..} | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. } if loan.0==id)
+            if matches!(i.kind,OwnedInstruction::PrepareBorrow{loan,..} | OwnedInstruction::PrepareBorrowRange{loan,..} | OwnedInstruction::AcquireLocalBorrow(loan) | OwnedInstruction::AcquireLocalElementBorrow { loan, .. }
+                | OwnedInstruction::AcquireLocalRange { loan, .. } if loan.0==id)
             {
                 if state != 0 {
                     return Err(OwnedFailure::violation(
@@ -1730,6 +1799,91 @@ fn call_regions(
         Violation::CallRegion,
     )
 }
+/// Check the uses reached from a field move until a covering assignment
+/// or the end of this lifetime. The ordinary availability pass checks the
+/// root. Each move has a unique temporary, so one bounded walk per move
+/// avoids enumerating sets of missing fields at branches and loop joins.
+fn missing_field(
+    f: &RawOwnedFunction,
+    block: usize,
+    position: usize,
+    owner: OwnerPlaceId,
+    moved: &[FieldId],
+    meter: &mut Meter,
+) -> Result<(), OwnedFailure> {
+    let from = f.blocks[block].statements[position].primary_span();
+    let root = AccessBase::Owner(owner);
+    let mut entered = filled(f.blocks.len(), false)?;
+    let mut queue = reserve(f.blocks.len())?;
+    // The initial suffix does not count as a block entry. A backedge
+    // must visit the whole block, including the move itself.
+    let mut cursor = Some((block, position + 1));
+    while let Some((current, start)) = cursor {
+        meter.visit()?;
+        let b = &f.blocks[current];
+        let mut restored = false;
+        for statement in &b.statements[start..] {
+            meter.visit()?;
+            let instruction = &statement.kind;
+            accesses(f, instruction, |base, access, role| {
+                // A loan created after this move must pass the check at
+                // acquisition. Older overlapping loans forbid the move.
+                if base != root {
+                    return Ok(());
+                }
+                if matches!(access, Access::End) || role == DeniedRole::ReplacementDestination {
+                    restored = true;
+                    return Ok(());
+                }
+                let path = access_region(f, instruction, role);
+                if !regions_overlap(moved.iter().zip(path), meter)? {
+                    return Ok(());
+                }
+                if role == DeniedRole::FieldBase
+                    && matches!(instruction, OwnedInstruction::ReplaceField { .. })
+                    && path.len() <= moved.len()
+                {
+                    restored = true;
+                    return Ok(());
+                }
+                let mut error = OwnedFailure::violation(
+                    Violation::MissingField,
+                    statement.primary_span(),
+                    Some(f.owners[owner.0].span),
+                );
+                error.related = Origin(from);
+                error.context =
+                    DenialContext::instruction(f, instruction, base, role, ObservedState::Moved);
+                Err(error)
+            })?;
+            if restored {
+                break;
+            }
+        }
+        if !restored {
+            meter.visit()?;
+            let end = b
+                .terminator
+                .as_ref()
+                .ok_or_else(|| OwnedFailure::malformed(Malformed::MissingTerminator, b.span))?;
+            end_step(f, owner.0, State::Moved, end).map_err(|mut error| {
+                error.kind = OwnedFailureKind::Ownership(Violation::MissingField);
+                error.related = Origin(from);
+                error
+            })?;
+            for successor in f.successors(current)?.into_iter().flatten() {
+                meter.visit()?;
+                if !entered[successor.0] {
+                    entered[successor.0] = true;
+                    queue.push(successor.0);
+                }
+            }
+        }
+        cursor = queue.pop().map(|next| (next, 0));
+    }
+    Ok(())
+}
+
 pub(super) fn check(
     f: &RawOwnedFunction,
     shape: &shape::Shape,
@@ -1744,6 +1898,18 @@ pub(super) fn check(
     }
     for id in 0..f.calls.len() {
         call_regions(f, shape, id, meter)?;
+    }
+    for (block, body) in f.blocks.iter().enumerate() {
+        for (position, statement) in body.statements.iter().enumerate() {
+            if let OwnedInstruction::MoveFieldInitialize {
+                base: AccessBase::Owner(owner),
+                ref path,
+                ..
+            } = statement.kind
+            {
+                missing_field(f, block, position, owner, path, meter)?;
+            }
+        }
     }
     Ok(())
 }

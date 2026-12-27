@@ -2,10 +2,11 @@
 //! These handles describe names; they cannot become executable syntax or types.
 use super::{DeclarationKind, EditorFile};
 use crate::frontend::{
+    ast::{FloatTypeSyntax, IntegerTypeSyntax},
     declaration_index::WorkMeter,
     diagnostic::Diagnostic,
     lexer::{Kind, Token},
-    parser::{MAX_BLOCK_NESTING, MAX_PATH_SEGMENTS},
+    parser::{MAX_BLOCK_NESTING, MAX_PARAMS, MAX_PATH_SEGMENTS},
     source::{SourceFile, Span},
 };
 
@@ -18,23 +19,65 @@ pub(in crate::frontend) struct TypePath {
     span: Span,
 }
 
+/// Only spans and token positions from this editor file are retained. The
+/// arguments identify scalar spellings without instantiating compiler types.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) struct RecordType {
+    path: TypePath,
+    first_argument: usize,
+    arity: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::frontend) enum TypeSite {
+    Parameter,
+    Annotation,
+    Constructor,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) enum Receiver {
+    Float(FloatTypeSyntax),
+    Record(TypePath),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) struct Call {
+    pub(in crate::frontend) callee: TypePath,
+    arguments: [usize; 2],
+    mutable_binding: bool,
+    annotation: Option<RecordType>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::frontend) enum Binding {
+    Direct(Receiver, usize),
+    Call(Call),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(in crate::frontend) struct MemberQuery {
-    path: TypePath,
+    receiver: Binding,
+    pub(in crate::frontend) followed_by_call: bool,
     annotation: Option<TypePath>,
     constructor: Option<Span>,
+    projections: [Span; MAX_PATH_SEGMENTS],
+    first_projection: usize,
     replacement: Span,
     cursor: usize,
 }
 impl MemberQuery {
-    pub(in crate::frontend) fn path(&self) -> TypePath {
-        self.path
+    pub(in crate::frontend) fn receiver(&self) -> Binding {
+        self.receiver
     }
     pub(in crate::frontend) fn annotation(&self) -> Option<TypePath> {
         self.annotation
     }
     pub(in crate::frontend) fn constructor(&self) -> Option<Span> {
         self.constructor
+    }
+    pub(in crate::frontend) fn projections(&self) -> &[Span] {
+        &self.projections[self.first_projection..]
     }
     pub(in crate::frontend) fn replacement(&self) -> Span {
         self.replacement
@@ -140,11 +183,20 @@ impl<'a> Reader<'a> {
     /// Delimiters are inspected from canonical tokens. The fixed stack is
     /// bounded by the existing parser block nesting cap, not by input length.
     fn value_end(&mut self, terminator: Kind, type_syntax: bool) -> Answer<Option<usize>> {
+        self.delimited_end(terminator, Kind::RBrace, type_syntax)
+    }
+
+    fn delimited_end(
+        &mut self,
+        terminator: Kind,
+        close: Kind,
+        type_syntax: bool,
+    ) -> Answer<Option<usize>> {
         let mut closes = [Kind::Eof; MAX_BLOCK_NESTING];
         let mut depth = 0usize;
         let mut any = false;
         while let Some(token) = self.peek()? {
-            if depth == 0 && (token.kind == terminator || token.kind == Kind::RBrace) {
+            if depth == 0 && (token.kind == terminator || token.kind == close) {
                 return Ok(any.then_some(self.position));
             }
             let text = self.source.text_at(token.span);
@@ -190,8 +242,218 @@ impl<'a> Reader<'a> {
         Ok(None)
     }
 
+    fn borrow_mode(&mut self) -> Answer<Option<bool>> {
+        if self.take(Kind::Ampersand)? {
+            Ok(Some(self.take(Kind::Mut)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn call_initializer(
+        mut self,
+        mutable_binding: bool,
+        annotation: Option<RecordType>,
+    ) -> Answer<Option<Call>> {
+        let start = self.position;
+        while let Some(token) = self.peek()? {
+            if token.kind == Kind::LParen {
+                let Some(callee) = self.between(start, self.position).type_path(false)? else {
+                    return Ok(None);
+                };
+                return Ok(Some(Call {
+                    callee,
+                    arguments: [self.position, self.end],
+                    mutable_binding,
+                    annotation,
+                }));
+            }
+            if !matches!(token.kind, Kind::Ident | Kind::Colon) {
+                return Ok(None);
+            }
+            self.position += 1;
+        }
+        Ok(None)
+    }
+
+    fn float_initializer(mut self) -> Answer<Option<FloatTypeSyntax>> {
+        self.take(Kind::Minus)?;
+        let Some(first) = self.next()?.filter(|t| t.kind == Kind::Number) else {
+            return Ok(None);
+        };
+        let mut number = first.span;
+        if let Some(sign) = self.next()? {
+            if !matches!(sign.kind, Kind::Plus | Kind::Minus)
+                || sign.span.start != number.end
+                || !self.source.text_at(number).ends_with(['e', 'E'])
+            {
+                return Ok(None);
+            }
+            let Some(exponent) = self.next()? else {
+                return Ok(None);
+            };
+            if exponent.kind != Kind::Number
+                || exponent.span.start != sign.span.end
+                || self.peek()?.is_some()
+            {
+                return Ok(None);
+            }
+            number.end = exponent.span.end;
+        }
+        let text = self.source.text_at(number);
+        self.work
+            .debit(text.len() as u64 + 1, number, "editor decimal literal")?;
+        Ok(super::super::decimal_float(text)
+            .ok()
+            .flatten()
+            .map(|(kind, _)| kind))
+    }
+
+    fn record_type(mut self, site: TypeSite) -> Answer<Option<RecordType>> {
+        let start = self.position;
+        let mut end = self.end;
+        while let Some(token) = self.peek()? {
+            if token.kind == Kind::Less {
+                end = self.position;
+                break;
+            }
+            self.position += 1;
+        }
+        let applied = self.take(Kind::Less)?;
+        if applied && matches!(site, TypeSite::Constructor) {
+            // Value positions require the explicit type separator in Pair::<T>.
+            let Some(right) = self.previous(&mut end)? else {
+                return Ok(None);
+            };
+            let Some(left) = self.previous(&mut end)? else {
+                return Ok(None);
+            };
+            if end < start
+                || left.kind != Kind::Colon
+                || right.kind != Kind::Colon
+                || left.span.end != right.span.start
+            {
+                return Ok(None);
+            }
+        }
+        let Some(path) = self
+            .between(start, end)
+            .type_path(matches!(site, TypeSite::Parameter))?
+        else {
+            return Ok(None);
+        };
+        let first_argument = self.position;
+        let mut arity = 0;
+        if applied {
+            loop {
+                let Some(argument) = self.next()? else {
+                    return Ok(None);
+                };
+                let name = self.source.text_at(argument.span);
+                if argument.kind != Kind::Ident
+                    || arity == MAX_PARAMS
+                    || !(matches!(name, "bool" | "char" | "f32" | "f64")
+                        || IntegerTypeSyntax::from_spelling(name).is_some())
+                {
+                    return Ok(None);
+                }
+                arity += 1;
+                if self.take(Kind::Greater)? {
+                    break;
+                }
+                if !self.take(Kind::Comma)? {
+                    return Ok(None);
+                }
+                if self.take(Kind::Greater)? {
+                    break;
+                }
+            }
+            if self.peek()?.is_some() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(RecordType {
+            path,
+            first_argument,
+            arity,
+        }))
+    }
+
+    fn same_arguments(&self, a: RecordType, other: Self, b: RecordType) -> Answer<bool> {
+        if a.arity != b.arity {
+            return Ok(false);
+        }
+        let mut left = self.between(a.first_argument, self.end);
+        let mut right = other.between(b.first_argument, other.end);
+        for index in 0..a.arity {
+            if index > 0 && (!left.take(Kind::Comma)? || !right.take(Kind::Comma)?) {
+                return Err(invalid());
+            }
+            let a = left.next()?.ok_or_else(invalid)?;
+            let b = right.next()?.ok_or_else(invalid)?;
+            let left = self.source.text_at(a.span);
+            let right = other.source.text_at(b.span);
+            self.work.debit(
+                (left.len().min(right.len()) + 1) as u64,
+                a.span,
+                "editor type argument",
+            )?;
+            if left != right {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn record_parameters(&mut self, arity: usize) -> Answer<bool> {
+        if arity == 0 {
+            return Ok(!self.take(Kind::Less)?);
+        }
+        if !self.take(Kind::Less)? {
+            return Ok(false);
+        }
+        let first = self.position;
+        for position in 0..arity {
+            if position > 0 && !self.take(Kind::Comma)? {
+                return Ok(false);
+            }
+            let mut previous = self.between(first, self.position);
+            let Some(name) = self.next()? else {
+                return Ok(false);
+            };
+            if name.kind != Kind::Ident {
+                return Ok(false);
+            }
+            // Revisit only the already parsed parameter prefix. The work
+            // meter covers comparisons, including comments and long names.
+            for _ in 0..position {
+                let earlier = previous.next()?.ok_or_else(invalid)?;
+                if self.same_name(earlier.span, name.span)? {
+                    return Ok(false);
+                }
+                if previous.take(Kind::Colon)? {
+                    previous.next()?.ok_or_else(invalid)?;
+                }
+                if !previous.take(Kind::Comma)? {
+                    return Err(invalid());
+                }
+            }
+            if self.take(Kind::Colon)? {
+                let Some(bound) = self.next()? else {
+                    return Ok(false);
+                };
+                if bound.kind != Kind::Ident || self.source.text_at(bound.span) != "Copy" {
+                    return Ok(false);
+                }
+            }
+        }
+        self.take(Kind::Comma)?;
+        self.take(Kind::Greater)
+    }
+
     fn type_path(mut self, allow_reference: bool) -> Answer<Option<TypePath>> {
-        if allow_reference && self.take(Kind::Ampersand)? {
+        let reference = allow_reference && self.take(Kind::Ampersand)?;
+        if reference {
             self.take(Kind::Mut)?;
         }
         let Some(first) = self.next()? else {
@@ -221,6 +483,12 @@ impl<'a> Reader<'a> {
             count += 1;
             last = name;
         }
+        if reference
+            && count == 1
+            && FloatTypeSyntax::from_spelling(self.source.text_at(first.span)).is_some()
+        {
+            return Ok(None);
+        }
         if count > 1 && self.source.text_at(first.span) != "crate" {
             return Ok(None);
         }
@@ -243,6 +511,7 @@ pub(in crate::frontend) struct FieldName {
 pub(in crate::frontend) struct Fields<'a> {
     reader: Reader<'a>,
     declaration: bool,
+    last_type: Option<(usize, usize)>,
     done: bool,
 }
 impl Fields<'_> {
@@ -258,7 +527,19 @@ impl Fields<'_> {
             )
         }
     }
+    /// Interpret only the selected declaration's type, in its original file.
+    pub(in crate::frontend) fn record_type(&self) -> Answer<Option<(TypePath, usize)>> {
+        let Some((start, end)) = self.last_type else {
+            return Ok(None);
+        };
+        Ok(self
+            .reader
+            .between(start, end)
+            .record_type(TypeSite::Annotation)?
+            .map(|ty| (ty.path, ty.arity)))
+    }
     pub(in crate::frontend) fn next(&mut self) -> Answer<Option<FieldName>> {
+        self.last_type = None;
         if self.done {
             return Ok(None);
         }
@@ -273,12 +554,12 @@ impl Fields<'_> {
         if name.kind != Kind::Ident || !self.reader.take(Kind::Colon)? {
             return Err(self.malformed());
         }
-        if self
-            .reader
-            .value_end(Kind::Comma, self.declaration)?
-            .is_none()
-        {
+        let start = self.reader.position;
+        let Some(end) = self.reader.value_end(Kind::Comma, self.declaration)? else {
             return Err(self.malformed());
+        };
+        if self.declaration {
+            self.last_type = Some((start, end));
         }
         if !self.reader.take(Kind::Comma)? {
             if !self.reader.take(Kind::RBrace)? {
@@ -369,6 +650,7 @@ impl EditorFile {
         &'a self,
         source: &'a SourceFile,
         name: Span,
+        arity: usize,
         work: &'a WorkMeter,
     ) -> Answer<Option<Fields<'a>>> {
         let mut reader = self.member_reader(source, work)?;
@@ -383,13 +665,13 @@ impl EditorFile {
             return Err(invalid());
         }
         reader.position = self.token_at(name, work)?.ok_or_else(invalid)? + 1;
-        // Applied and unapplied generic records are deliberately outside this query.
-        if !reader.take(Kind::LBrace)? {
+        if !reader.record_parameters(arity)? || !reader.take(Kind::LBrace)? {
             return Ok(None);
         }
         Ok(Some(Fields {
             reader,
             declaration: true,
+            last_type: None,
             done: false,
         }))
     }
@@ -417,8 +699,120 @@ impl EditorFile {
         Ok(Fields {
             reader,
             declaration: false,
+            last_type: None,
             done: false,
         })
+    }
+
+    pub(in crate::frontend) fn arguments<'a>(
+        &'a self,
+        source: &'a SourceFile,
+        call: Call,
+        work: &'a WorkMeter,
+    ) -> Answer<Reader<'a>> {
+        let [start, end] = call.arguments;
+        if !call.callee.belongs_to(source) || start >= end || end > self.tokens.len() {
+            return Err(invalid());
+        }
+        Ok(self.member_reader(source, work)?.between(start, end))
+    }
+
+    /// Match a complete direct call to a parsed header. Bodies may still be
+    /// incomplete. Neither the call nor the declaration is executed.
+    pub(in crate::frontend) fn call_result(
+        &self,
+        source: &SourceFile,
+        name: Span,
+        mut args: Reader<'_>,
+        call: Call,
+        work: &WorkMeter,
+    ) -> Answer<Option<(Receiver, usize)>> {
+        let mut header = self.member_reader(source, work)?;
+        header.position = self.token_at(name, work)?.ok_or_else(invalid)? + 1;
+        if !header.take(Kind::LParen)? || !args.take(Kind::LParen)? {
+            return Ok(None);
+        }
+        let mut count = 0;
+        let mut mode = None;
+        let mut whole = false;
+        loop {
+            let header_end = header.take(Kind::RParen)?;
+            let call_end = args.take(Kind::RParen)?;
+            if header_end || call_end {
+                if !header_end || !call_end {
+                    return Ok(None);
+                }
+                break;
+            }
+            if count == MAX_PARAMS || !header.take(Kind::Ident)? || !header.take(Kind::Colon)? {
+                return Ok(None);
+            }
+            count += 1;
+            mode = header.borrow_mode()?;
+            if mode != args.borrow_mode()? {
+                return Ok(None);
+            }
+            if mode.is_some() {
+                args.take(Kind::Star)?;
+            }
+            let mut single = args;
+            if header
+                .delimited_end(Kind::Comma, Kind::RParen, true)?
+                .is_none()
+                || args
+                    .delimited_end(Kind::Comma, Kind::RParen, false)?
+                    .is_none()
+            {
+                return Ok(None);
+            }
+            whole = single.take(Kind::Ident)?
+                && single
+                    .peek()?
+                    .is_some_and(|t| matches!(t.kind, Kind::Comma | Kind::RParen));
+            header.take(Kind::Comma)?;
+            args.take(Kind::Comma)?;
+        }
+        if args.peek()?.is_some() || !header.take(Kind::Arrow)? {
+            return Ok(None);
+        }
+        let start = header.position;
+        if let Some(mutable) = header.borrow_mode()? {
+            if count != 1
+                || mode != Some(mutable)
+                || !whole
+                || call.mutable_binding
+                || call.annotation.is_some()
+            {
+                return Ok(None);
+            }
+        }
+        let Some(end) = header.delimited_end(Kind::LBrace, Kind::Eof, true)? else {
+            return Ok(None);
+        };
+        if !header.take(Kind::LBrace)? {
+            return Ok(None);
+        }
+        let Some(ty) = header
+            .between(start, end)
+            .record_type(TypeSite::Parameter)?
+        else {
+            return Ok(None);
+        };
+        if let Some(annotation) = call.annotation {
+            if !header.same_arguments(ty, args, annotation)? {
+                return Ok(None);
+            }
+        }
+        if let Some(kind) = FloatTypeSyntax::from_spelling(source.text_at(ty.path.span())) {
+            if call
+                .annotation
+                .is_some_and(|a| args.source.text_at(a.path.span()) != kind.spelling())
+            {
+                return Ok(None);
+            }
+            return Ok((ty.arity == 0).then_some((Receiver::Float(kind), 0)));
+        }
+        Ok(Some((Receiver::Record(ty.path), ty.arity)))
     }
 
     pub(in crate::frontend) fn member_query(
@@ -459,19 +853,38 @@ impl EditorFile {
                 before = index + 1;
             }
         }
+        let after = before + usize::from(replacement.start != replacement.end);
+        let followed_by_call = all.between(after, all.end).take(Kind::LParen)?;
         if !all
             .previous(&mut before)?
             .is_some_and(|token| token.kind == Kind::Dot)
         {
             return Ok(None);
         }
-        let Some(receiver) = all.previous(&mut before)? else {
-            return Ok(None);
+        // Walk back from the cursor to the binding. A call, index expression,
+        // or malformed separator cannot supply a receiver by suffix alone.
+        let mut projections = [replacement; MAX_PATH_SEGMENTS];
+        let mut first_projection = projections.len();
+        let (receiver, receiver_index) = loop {
+            let Some(name) = all.previous(&mut before)? else {
+                return Ok(None);
+            };
+            if name.kind != Kind::Ident {
+                return Ok(None);
+            }
+            let index = before;
+            if !all
+                .previous(&mut before)?
+                .is_some_and(|t| t.kind == Kind::Dot)
+            {
+                break (name, index);
+            }
+            let Some(slot) = first_projection.checked_sub(1) else {
+                return Ok(None);
+            };
+            first_projection = slot;
+            projections[slot] = name.span;
         };
-        if receiver.kind != Kind::Ident {
-            return Ok(None);
-        }
-        let receiver_index = before;
         let mut opening = None;
         for region in &self.regions {
             work.debit(1, region.span, "editor member body")?;
@@ -506,6 +919,8 @@ impl EditorFile {
         }
         let mut bound = false;
         let mut path = None;
+        let mut reference = None;
+        let mut call = None;
         while !header.take(Kind::RParen)? {
             let Some(name) = header.next()? else {
                 return Ok(None);
@@ -535,7 +950,10 @@ impl EditorFile {
                     return Ok(None);
                 }
                 bound = true;
-                path = all.between(start, header.position).type_path(true)?;
+                reference = all.between(start, header.position).borrow_mode()?;
+                path = all
+                    .between(start, header.position)
+                    .record_type(TypeSite::Parameter)?;
             }
             if !header.take(Kind::Comma)? {
                 if !header.take(Kind::RParen)? {
@@ -544,12 +962,22 @@ impl EditorFile {
                 break;
             }
         }
+        let mut literal = None;
         let mut annotation = None;
         let mut constructor = None;
         let mut body = all.between(opening + 1, receiver_index);
         while let Some(token) = body.peek()? {
             if token.kind == Kind::Return {
                 body.position += 1;
+                if let Some(mode) = body.borrow_mode()? {
+                    if reference != Some(mode)
+                        || !header.take(Kind::Arrow)?
+                        || header.borrow_mode()? != reference
+                    {
+                        return Ok(None);
+                    }
+                    body.take(Kind::Star)?;
+                }
                 if body.peek()?.is_some() {
                     return Ok(None);
                 }
@@ -558,7 +986,7 @@ impl EditorFile {
             if !body.take(Kind::Let)? {
                 return Ok(None);
             }
-            body.take(Kind::Mut)?;
+            let mutable_binding = body.take(Kind::Mut)?;
             let Some(name) = body.next()? else {
                 return Ok(None);
             };
@@ -575,7 +1003,9 @@ impl EditorFile {
                     }
                     body.position += 1;
                 }
-                declared = all.between(start, body.position).type_path(false)?;
+                declared = all
+                    .between(start, body.position)
+                    .record_type(TypeSite::Annotation)?;
                 if declared.is_none() && same {
                     return Ok(None);
                 }
@@ -607,6 +1037,26 @@ impl EditorFile {
                 }
                 bound = true;
                 let mut value = all.between(start, end);
+                if let Some(kind) = value.float_initializer()? {
+                    if let Some(ty) = declared {
+                        if ty.arity != 0 || source.text_at(ty.path.span()) != kind.spelling() {
+                            return Ok(None);
+                        }
+                    }
+                    literal = Some(kind);
+                    if !body.take(Kind::Semi)? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                if let Some(callee) = value.call_initializer(mutable_binding, declared)? {
+                    annotation = declared;
+                    call = Some(callee);
+                    if !body.take(Kind::Semi)? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
                 let path_start = value.position;
                 while let Some(token) = value.peek()? {
                     if token.kind == Kind::LBrace {
@@ -614,7 +1064,9 @@ impl EditorFile {
                     }
                     value.position += 1;
                 }
-                path = all.between(path_start, value.position).type_path(false)?;
+                path = all
+                    .between(path_start, value.position)
+                    .record_type(TypeSite::Constructor)?;
                 annotation = declared;
                 let Some(open) = value.next()? else {
                     return Ok(None);
@@ -645,13 +1097,35 @@ impl EditorFile {
                 return Ok(None);
             }
         }
-        let Some(path) = path else {
-            return Ok(None);
+        let receiver = if let Some(call) = call {
+            Binding::Call(call)
+        } else if let Some(kind) = literal {
+            Binding::Direct(Receiver::Float(kind), 0)
+        } else {
+            let Some(path) = path else {
+                return Ok(None);
+            };
+            if let Some(declared) = annotation {
+                if !all.same_arguments(path, all, declared)? {
+                    return Ok(None);
+                }
+            }
+            if let Some(kind) = FloatTypeSyntax::from_spelling(source.text_at(path.path.span())) {
+                if path.arity != 0 || constructor.is_some() {
+                    return Ok(None);
+                }
+                Binding::Direct(Receiver::Float(kind), 0)
+            } else {
+                Binding::Direct(Receiver::Record(path.path), path.arity)
+            }
         };
         Ok(Some(MemberQuery {
-            path,
-            annotation,
+            receiver,
+            followed_by_call,
+            annotation: annotation.map(|ty| ty.path),
             constructor,
+            projections,
+            first_projection,
             replacement,
             cursor,
         }))
@@ -679,6 +1153,9 @@ mod tests {
         let offset = text.find("point.").unwrap() + 6;
         let work = WorkMeter::default();
         let query = file.member_query(source, offset, &work).unwrap().unwrap();
+        let Binding::Direct(Receiver::Record(path), _) = query.receiver() else {
+            panic!("expected record")
+        };
         let mut second = SourceMap::new();
         let other = second.add("main.ox".into(), text.into());
         assert_eq!(id, other);
@@ -687,7 +1164,7 @@ mod tests {
             .err()
             .is_some_and(|error| error.code == "E0500"));
         assert!(file
-            .member_path(second.get(other), query.path(), &work)
+            .member_path(second.get(other), path, &work)
             .err()
             .is_some_and(|error| error.code == "E0500"));
         let (other_file, _) = EditorFile::parse(
@@ -698,10 +1175,10 @@ mod tests {
         )
         .unwrap();
         assert!(other_file
-            .member_path(second.get(other), query.path(), &work)
+            .member_path(second.get(other), path, &work)
             .err()
             .is_some_and(|error| error.code == "E0500"));
-        let mut names = file.member_path(source, query.path(), &work).unwrap();
+        let mut names = file.member_path(source, path, &work).unwrap();
         assert_eq!(source.text_at(names.next().unwrap().unwrap()), "Point");
         assert!(names.next().unwrap().is_none());
     }

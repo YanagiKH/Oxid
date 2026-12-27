@@ -26,6 +26,33 @@ class NumericalOracleTests(unittest.TestCase):
         for actual, expected in zip(gradient, [1.5, -2.]):
             self.assertAlmostEqual(actual, expected, places=8)
 
+    def test_repeated_coordinates_accumulate_distinct_seed_values(self):
+        case = next(row for row in oracle.cases if row['name'] == 'strided-gather-mse')
+        source, targets = (data[3] for data in case['data'])
+        body, answer = oracle.generate(case)
+        self.assertIn('crate::tensor::graph::gather(', body)
+        expected = [0.0] * len(source)
+        for index, position in enumerate([3, 5, 3, 5, 0, 2, 0, 2]):
+            contribution = (source[position] - targets[index]) * 2 / len(targets)
+            expected[position] += contribution
+            self.assertAlmostEqual(answer['gradients']['t'][index], -contribution, places=8)
+        for actual, wanted in zip(answer['gradients']['a'], expected, strict=True):
+            self.assertAlmostEqual(actual, wanted, places=8)
+
+    def test_custom_derivatives_match_separate_finite_differences(self):
+        for name in ('custom-jacobian', 'custom-elementwise-skip'):
+            case = next(row for row in oracle.cases if row['name'] == name)
+            body, answer = oracle.generate(case)
+            x, y = case['data'][0][3]
+            if name == 'custom-jacobian':
+                self.assertIn('::custom(', body)
+                expected = [2*x*(y*y+2)/3, 2*y*(x*x+2)/3]
+            else:
+                self.assertIn('::custom_elementwise(', body)
+                expected = [(3*z*z+1)/2 for z in (x, y)]
+            for actual, wanted in zip(answer['gradients']['a'], expected, strict=True):
+                self.assertAlmostEqual(actual, wanted, places=8)
+
     def test_unused_nan_input_has_no_loss_contribution(self):
         case = next(row for row in oracle.cases if row['name'] == 'unreachable-nan')
         self.assertEqual(case['function']([1.5, -2.], [math.nan, math.nan]), -.25)

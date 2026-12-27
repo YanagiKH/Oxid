@@ -264,16 +264,16 @@ fn project_graph_operations_keep_their_named_source_restriction() {
 fn format_rejects_directory_and_lock_options_before_touching_project_outputs() {
     let source = "fn main()->i32{return 0;}";
     let project = Project::new(source);
+    let lock_commands =
+        "locking options require a typed project lock, check, run, build, library, test or doc command";
     for (args, message) in [
         (vec!["fmt", "."], "requires one source file"),
         (
             vec!["fmt", "--check", "--write"],
             "use oxid fmt --check or oxid fmt --write",
         ),
-        (
-            vec!["fmt", "src/main.ox", "--locked"],
-            "locking options require a typed project lock, check, run, build, test or doc command",
-        ),
+        (vec!["fmt", "src/main.ox", "--locked"], lock_commands),
+        (vec!["fmt", "src/main.ox", "--frozen"], lock_commands),
     ] {
         let output = project.run(&args);
         assert_eq!(output.status.code(), Some(1), "{output:?}");

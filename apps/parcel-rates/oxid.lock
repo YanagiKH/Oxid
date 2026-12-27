@@ -1,0 +1,13 @@
+version = 2
+kind = "typed-local-v1"
+root = "5975ff551d0d4e6c50837c64c17fa5c7eeb86df5aec13f1992cffffd8ce85063"
+
+[[package]]
+id = "5975ff551d0d4e6c50837c64c17fa5c7eeb86df5aec13f1992cffffd8ce85063"
+path = "."
+name = "parcel-rates"
+version = "0.1.0"
+edition = "typed-preview"
+entry = "src/lib.ox"
+manifest = "6e554ad29b5aa0acc1ce16df94b236bf31b1cc001aaa8419782bbec3a21c7d83"
+sources = "root"

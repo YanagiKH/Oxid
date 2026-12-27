@@ -466,20 +466,24 @@ impl NativeInventories {
         };
         for function in &execution.functions {
             let usage = function.usage;
-            for count in [
-                usage.scalar_slots,
-                usage.arguments,
-                usage.owners,
-                usage.references,
-                usage.loans,
-                usage.calls,
-            ] {
-                inventory.items = add(inventory.items, count)?;
-            }
+            inventory.items = add(inventory.items, Self::function_items(&usage)?)?;
             inventory.owner_width = add(inventory.owner_width, usage.owner_cells)?;
         }
         inventory.check(execution)?;
         Ok(inventory)
+    }
+
+    pub(in super::super) fn function_items(usage: &FrameUsage) -> Result<usize, AdmissionFailure> {
+        [
+            usage.scalar_slots,
+            usage.arguments,
+            usage.owners,
+            usage.references,
+            usage.loans,
+            usage.calls,
+        ]
+        .into_iter()
+        .try_fold(0, add)
     }
 
     // Independently count the immutable declarations, not another combination

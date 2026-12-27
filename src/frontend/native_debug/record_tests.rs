@@ -315,3 +315,42 @@ fn source_record_ordinals_ignore_native_fuel_owned_result_and_preceding_slice_le
         }
     }
 }
+
+#[test]
+fn consecutive_locations_share_an_id_only_within_the_same_line_and_scope() {
+    let text = "fn main()->i32{if true {return 1;}\nreturn 2;}";
+    let project = project(text);
+    let mut marked = String::new();
+    let token = |name: &str| {
+        let start = text.find(name).unwrap();
+        Span {
+            file: SourceFileId(0),
+            start,
+            end: start + name.len(),
+        }
+    };
+    function(&mut marked, token("main"));
+    marked.push_str("define i32 @main() {\n");
+    for (i, name) in ["if", "true", "return 1", "1;", "return 2", "2;"]
+        .iter()
+        .enumerate()
+    {
+        location(&mut marked, token(name));
+        writeln!(marked, "  %t{i} = add i32 1, 1").unwrap();
+    }
+    marked.push_str("  ret i32 2\n}\n");
+    let module = add(&marked, &project, None, false, None).unwrap();
+    let ids = module
+        .lines()
+        .filter(|s| s.starts_with("  %t"))
+        .map(|s| s.rsplit_once("!dbg !").unwrap().1)
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 6);
+    assert_eq!(module.matches("!DILocation(").count(), 3);
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[2], ids[3]);
+    assert_eq!(ids[4], ids[5]);
+    assert_ne!(ids[1], ids[2]);
+    assert_ne!(ids[3], ids[4]);
+    assert_ne!(ids[1], ids[4]);
+}

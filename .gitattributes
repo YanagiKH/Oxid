@@ -100,6 +100,7 @@ tests/fixtures/typed_vectors/scenarios/dynamic-range.ox -text
 tests/fixtures/typed_vectors/scenarios/projected-vector.ox -text
 
 tests/fixtures/copy_records/all_scalars.ox -text
+tests/fixtures/copy_records/linked_fields.ox -text
 tests/fixtures/copy_records/wide_unicode.ox -text
 
 # Owned-record vector acceptance sources retain exact bytes on every host.
@@ -146,3 +147,8 @@ compiler/native/tests/fixtures/scopes.ox -text
 compiler/native/tests/fixtures/short_circuit.ox -text
 compiler/native/tests/fixtures/unit.ox -text
 compiler/native/tests/fixtures/unreachable_error.ox -text
+
+# The parcel rate package locks its manifest by content.
+apps/parcel-rates/oxid.toml text eol=lf
+apps/parcel-rates/oxid.lock text eol=lf
+apps/parcel-rates/src/*.ox text eol=lf

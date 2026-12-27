@@ -351,12 +351,17 @@ impl<'a> Fingerprint<'a> {
                 name,
                 forwarded,
                 index,
+                range_end,
             } => {
                 self.tag("local-element-reference");
                 self.flag(*mutable);
                 self.spelling(*name);
                 self.flag(*forwarded);
                 self.expression(*index);
+                if let Some(end) = range_end {
+                    self.tag("slice-end");
+                    self.expression(*end);
+                }
             }
             ExprKind::Borrow {
                 mutable,
@@ -380,7 +385,10 @@ impl<'a> Fingerprint<'a> {
                 for argument in &app.arguments {
                     self.ty(*argument);
                 }
-                self.spelling(*variant);
+                match variant {
+                    Some(name) => self.spelling(*name),
+                    None => self.tag("propagate-return"),
+                }
                 self.flag(args.is_some());
                 if let Some(args) = args {
                     self.count(args.len());
@@ -613,6 +621,7 @@ impl<'a> Fingerprint<'a> {
             StmtKind::DestructureRecord {
                 record,
                 fields,
+                rest,
                 init,
             } => {
                 self.tag("record-pattern");
@@ -622,6 +631,10 @@ impl<'a> Fingerprint<'a> {
                     self.spelling(field.field);
                     self.spelling(field.binding);
                     self.span(field.span);
+                }
+                if let Some(rest) = rest {
+                    self.tag("rest");
+                    self.span(*rest);
                 }
                 self.expression(*init);
             }
@@ -689,10 +702,17 @@ impl<'a> Fingerprint<'a> {
             StmtKind::Continue => self.tag("continue"),
             StmtKind::Match { scrutinee, arms } => {
                 self.tag("match");
-                self.spelling(*scrutinee);
+                match scrutinee {
+                    MatchInput::Binding(name) => self.spelling(*name),
+                    MatchInput::Value(expr) => self.expression(*expr),
+                }
                 self.count(arms.len());
                 for arm in arms {
-                    self.absolute(arm.variant);
+                    match arm.variant {
+                        MatchPattern::Named(path) => self.absolute(path),
+                        MatchPattern::Success(_) => self.tag("propagate-success"),
+                        MatchPattern::Residual(_) => self.tag("propagate-residual"),
+                    }
                     self.optional_span(arm.binding);
                     if let Some(binding) = arm.binding {
                         self.spelling(binding);
@@ -712,9 +732,15 @@ impl<'a> Fingerprint<'a> {
                 end,
                 body,
             } => {
-                self.tag("for-range");
+                self.tag(if start.is_some() {
+                    "for-range"
+                } else {
+                    "for-elements"
+                });
                 self.spelling(*name);
-                self.expression(*start);
+                if let Some(first) = start {
+                    self.expression(*first);
+                }
                 self.expression(*end);
                 self.block(function, blocks, *body);
             }
@@ -1004,6 +1030,8 @@ fn nominal_application_formatting_preserves_raw_tokens_nested_types_and_enum_mem
     for text in [
         "struct Pair<A,B>{first:A,second:B}enum Option<T>{None,Some(T)}fn read<T:Copy>(pair:&Pair<T,Option<i32>>)->Option<T>{let value:Option<Pair<T,i32>,>=Option::<Pair<T,i32>,>::None;return Option::<T>::Some(pair.first);}",
         "enum Outer<T>{Empty,Value(Inner<T>)}struct Inner<T>{value:T}fn f(value:&mut Inner<Inner<i32>>)->(){let a:Inner<i32>=Inner::<i32>{value:42};return;}",
+        "enum Option<T>{None,Some(T)}fn get(x:Option<i32>)->Option<i32>{let a=x ?;let b=Option::<i32>::Some(a) /* once */ ?; return Option::<i32>::Some(b);}",
+        "enum Result<T,E>{Ok(T),Err(E)}fn read(x:Result<i32,bool>)->Result<i32,bool>{let value=x?;return Result::<i32,bool>::Ok(value);}",
     ] {
         let mut sources=SourceMap::new();let id=sources.add("nominal-format.ox".into(),text.into());let source=sources.get(id);
         let before=fingerprint(source,&parse_current(source));

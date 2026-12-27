@@ -21,3 +21,9 @@ pub fn ok_or<T, E>(value: Option<T>, error: E) -> Result<T, E> {
         Option::Some(present) => { return Result::<T, E>::Ok(present); },
     }
 }
+
+/// Keep the inner option or return None when the outer value is absent.
+pub fn flatten<T>(value: Option<Option<T>>) -> Option<T> {
+    let inner = value?;
+    return inner;
+}

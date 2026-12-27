@@ -1,12 +1,13 @@
-//! Record fields are obtained from exact retained source declarations, never
-//! from a spelling-only union of records or from a repaired executable AST.
+//! Resolve record fields and scalar methods from retained declarations and
+//! literal bindings without fabricating an executable syntax tree.
 use super::*;
 use crate::frontend::{
+    ast::FloatTypeSyntax,
     declaration_index::{
         editor_completion::{members::Record, Namespace},
         IndexLimits, WorkMeter,
     },
-    parser::editor_query::members::{FieldName, MemberQuery},
+    parser::editor_query::members::{FieldName, MemberQuery, Receiver},
     project::{editor_sources::QuerySources, ModuleId},
     source::{SourceFile, SourceFileId},
     PackageSpec,
@@ -208,24 +209,88 @@ fn sort(fields: &mut [FieldName], map: &SourceMap, work: &WorkMeter) -> Answer<(
     Ok(())
 }
 
-fn matches(
-    field: FieldName,
-    private: bool,
-    prefix: &str,
-    map: &SourceMap,
-    work: &WorkMeter,
-) -> Answer<bool> {
-    work.debit(1, field.name, "editor field candidate")?;
-    if !field.public && !private {
-        return Ok(false);
+enum Members {
+    Fields(Vec<FieldName>, bool),
+    Float(FloatTypeSyntax),
+}
+
+struct Candidate<'a> {
+    label: &'a str,
+    kind: u8,
+    detail: &'static str,
+}
+
+impl Members {
+    fn len(&self) -> usize {
+        match self {
+            Self::Fields(fields, _) => fields.len(),
+            Self::Float(_) => FLOAT_METHODS.len(),
+        }
     }
-    let name = map.text(field.name);
-    work.debit(
-        (name.len().min(prefix.len()) + 1) as u64,
-        field.name,
-        "editor field prefix",
-    )?;
-    Ok(name.starts_with(prefix))
+
+    fn matching<'a>(
+        &self,
+        index: usize,
+        prefix: &str,
+        map: &'a SourceMap,
+        at: Span,
+        work: &WorkMeter,
+    ) -> Answer<Option<Candidate<'a>>> {
+        work.debit(1, at, "editor member candidate")?;
+        let candidate = match self {
+            Self::Fields(fields, private) => {
+                let field = fields[index];
+                if !field.public && !private {
+                    return Ok(None);
+                }
+                Candidate {
+                    label: map.text(field.name),
+                    kind: 5,
+                    detail: "record field",
+                }
+            }
+            Self::Float(ty) => {
+                let (label, single, double) = FLOAT_METHODS[index];
+                Candidate {
+                    label,
+                    kind: 2,
+                    detail: match ty {
+                        FloatTypeSyntax::F32 => single,
+                        FloatTypeSyntax::F64 => double,
+                    },
+                }
+            }
+        };
+        work.debit(
+            (candidate.label.len().min(prefix.len()) + 1) as u64,
+            at,
+            "editor member prefix",
+        )?;
+        Ok(candidate.label.starts_with(prefix).then_some(candidate))
+    }
+}
+
+// Lexical order, with separate result types for f32 and f64.
+const FLOAT_METHODS: [(&str, &str, &str); 4] = [
+    ("sqrt", "sqrt() -> f32", "sqrt() -> f64"),
+    ("to_bits", "to_bits() -> u32", "to_bits() -> u64"),
+    ("to_f32", "to_f32() -> f32", "to_f32() -> f32"),
+    ("to_f64", "to_f64() -> f64", "to_f64() -> f64"),
+];
+
+fn float_identity(
+    kind: FloatTypeSyntax,
+    parent: Option<Identity>,
+    at: Span,
+    work: &WorkMeter,
+) -> Answer<Identity> {
+    let mut hash = Sha256::new();
+    digest_part(&mut hash, b"oxid-editor-float-v1", work, at)?;
+    if let Some(parent) = parent {
+        digest_part(&mut hash, &parent.0, work, at)?;
+    }
+    digest_part(&mut hash, kind.spelling().as_bytes(), work, at)?;
+    Ok(Identity(hash.finalize().into()))
 }
 
 fn constructor_matches(
@@ -286,6 +351,7 @@ fn identity(
     fields: &[FieldName],
     private: bool,
     work: &WorkMeter,
+    parent: Option<Identity>,
 ) -> Answer<Identity> {
     let at = record.name();
     let root = session.root(record.module()).ok_or_else(|| invalid(at))?;
@@ -307,6 +373,9 @@ fn identity(
     let source = project.sources().get(at.file);
     let mut hash = Sha256::new();
     digest_part(&mut hash, b"oxid-editor-record-v1", work, at)?;
+    if let Some(parent) = parent {
+        digest_part(&mut hash, &parent.0, work, at)?;
+    }
     digest_part(
         &mut hash,
         package.root.to_str().ok_or_else(|| invalid(at))?.as_bytes(),
@@ -449,64 +518,126 @@ fn complete_limited(
             .ok_or_else(|| failure("editor namespace size overflow", at))?,
     )?;
     let requester = ModuleId(ordinal);
-    let Some(record) = namespace.member_record(requester, query.path())? else {
+    let Some((origin, receiver, mut arity)) =
+        namespace.member_receiver(requester, query.receiver())?
+    else {
         return Ok(empty(map, true, budget.used));
     };
-    if let Some(annotation) = query.annotation() {
-        let Some(declared) = namespace.member_record(requester, annotation)? else {
-            return Ok(empty(map, true, budget.used));
-        };
-        if !record.same(declared) {
-            return Ok(empty(map, true, budget.used));
+    let (members, identity) = match receiver {
+        Receiver::Float(kind) => {
+            if !query.projections().is_empty() {
+                return Ok(empty(map, true, budget.used));
+            }
+            (
+                Members::Float(kind),
+                float_identity(kind, None, query.replacement(), work)?,
+            )
         }
-    }
-    let Some(mut reader) = namespace.member_fields(record)? else {
-        return Ok(empty(map, true, budget.used));
+        Receiver::Record(path) => {
+            let Some(mut record) = namespace.returned_record(requester, origin, path)? else {
+                return Ok(empty(map, true, budget.used));
+            };
+            if let Some(annotation) = query.annotation() {
+                let Some(declared) = namespace.member_record(requester, annotation)? else {
+                    return Ok(empty(map, true, budget.used));
+                };
+                if !record.same(declared) {
+                    return Ok(empty(map, true, budget.used));
+                }
+            }
+            let mut projections = query.projections().iter();
+            let mut parent = None;
+            loop {
+                let Some(mut reader) = namespace.member_fields(record, arity)? else {
+                    return Ok(empty(map, true, budget.used));
+                };
+                let mut count = 0usize;
+                while reader.next()?.is_some() {
+                    count = count
+                        .checked_add(1)
+                        .ok_or_else(|| failure("editor field count overflow", at))?;
+                }
+                budget.charge(
+                    count
+                        .checked_mul(size_of::<FieldName>())
+                        .ok_or_else(|| failure("editor field size overflow", at))?,
+                )?;
+                let mut fields = Vec::new();
+                allocator
+                    .vector_exact(&mut fields, count, "editor record fields")
+                    .map_err(|_| failure("cannot reserve editor record fields", at))?;
+                if fields.capacity() != count {
+                    return Err(failure("editor field capacity exceeded admission", at));
+                }
+                let mut reader = namespace
+                    .member_fields(record, arity)?
+                    .ok_or_else(|| invalid(at))?;
+                let private = namespace.member_private_visible(record, requester)?;
+                let next = projections.next();
+                let mut selected = None;
+                while let Some(field) = reader.next()? {
+                    if let Some(&name) = next {
+                        if (field.public || private)
+                            && compare(field.name, name, map, work)?.is_eq()
+                        {
+                            selected = reader.record_type()?;
+                        }
+                    }
+                    fields.push(field);
+                }
+                if fields.len() != count {
+                    return Err(invalid(at));
+                }
+                sort(&mut fields, map, work)?;
+
+                if parent.is_none() {
+                    let constructor =
+                        match constructor_matches(session, &query, &fields, private, work) {
+                            Ok(matched) => matched,
+                            Err(error) if error.code == "E0101" => false,
+                            Err(error) => return Err(error),
+                        };
+                    if !constructor {
+                        return Ok(empty(map, true, budget.used));
+                    }
+                }
+                let current = identity(session, packages, record, &fields, private, work, parent)?;
+                if next.is_none() {
+                    break (Members::Fields(fields, private), current);
+                }
+                // A generic field name can refer to a type parameter that shadows a
+                // module item. No substitution is available in this declaration query.
+                if arity != 0 {
+                    return Ok(empty(map, true, budget.used));
+                }
+                let Some((path, child_arity)) = selected else {
+                    return Ok(empty(map, true, budget.used));
+                };
+                if let Some(kind) = FloatTypeSyntax::from_spelling(map.text(path.span())) {
+                    if child_arity != 0 || projections.len() != 0 {
+                        return Ok(empty(map, true, budget.used));
+                    }
+                    break (
+                        Members::Float(kind),
+                        float_identity(kind, Some(current), path.span(), work)?,
+                    );
+                }
+                let Some(child) = namespace.projected_record(record, path, requester)? else {
+                    return Ok(empty(map, true, budget.used));
+                };
+                parent = Some(current);
+                record = child;
+                arity = child_arity;
+            }
+        }
     };
-    let mut count = 0usize;
-    while reader.next()?.is_some() {
-        count = count
-            .checked_add(1)
-            .ok_or_else(|| failure("editor field count overflow", at))?;
-    }
-    budget.charge(
-        count
-            .checked_mul(size_of::<FieldName>())
-            .ok_or_else(|| failure("editor field size overflow", at))?,
-    )?;
-    let mut fields = Vec::new();
-    allocator
-        .vector_exact(&mut fields, count, "editor record fields")
-        .map_err(|_| failure("cannot reserve editor record fields", at))?;
-    if fields.capacity() != count {
-        return Err(failure("editor field capacity exceeded admission", at));
-    }
-    let mut reader = namespace
-        .member_fields(record)?
-        .ok_or_else(|| invalid(at))?;
-    while let Some(field) = reader.next()? {
-        fields.push(field);
-    }
-    if fields.len() != count {
-        return Err(invalid(at));
-    }
-    sort(&mut fields, map, work)?;
-    let private = namespace.member_private_visible(record, requester)?;
-    let constructor = match constructor_matches(session, &query, &fields, private, work) {
-        Ok(matched) => matched,
-        Err(error) if error.code == "E0101" => false,
-        Err(error) => return Err(error),
-    };
-    if !constructor {
-        return Ok(empty(map, true, budget.used));
-    }
     let prefix = &source.text()[query.replacement().start..query.cursor()];
     let (mut candidates, mut names, mut output_bytes) = (0usize, 0usize, 0usize);
-    for &field in &fields {
-        if matches(field, private, prefix, map, work)? {
+    for index in 0..members.len() {
+        if let Some(candidate) = members.matching(index, prefix, map, query.replacement(), work)? {
             candidates += 1;
             names = names
-                .checked_add(map.text(field.name).len())
+                .checked_add(candidate.label.len())
                 .ok_or_else(|| failure("editor field size overflow", at))?;
             if candidates > MAX_CANDIDATES || names > MAX_BYTES {
                 return Err(failure(
@@ -526,7 +657,6 @@ fn complete_limited(
         .and_then(|bytes| bytes.checked_add(source.path().len()))
         .ok_or_else(|| failure("editor field result size overflow", at))?;
     budget.charge(payload)?;
-    let identity = identity(session, packages, record, &fields, private, work)?;
     let replacement = query.replacement();
     let (start, end) = positions(source, replacement, work)?;
     let mut entries = Vec::new();
@@ -539,15 +669,16 @@ fn complete_limited(
             at,
         ));
     }
-    for &field in &fields {
+    for index in 0..members.len() {
         if entries.len() == count {
             break;
         }
-        if matches(field, private, prefix, map, work)? {
+        if let Some(candidate) = members.matching(index, prefix, map, query.replacement(), work)? {
             entries.push(EditorCompletionItem {
-                label: copy_string(map.text(field.name), allocator, at, work)?,
-                kind: 5,
-                detail: "record field",
+                label: copy_string(candidate.label, allocator, at, work)?,
+                kind: candidate.kind,
+                detail: candidate.detail,
+                insert_call: candidate.kind == 2 && !query.followed_by_call,
             });
         }
     }

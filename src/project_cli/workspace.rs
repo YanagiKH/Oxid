@@ -517,7 +517,11 @@ impl Workspace {
             .map_or_else(|| self.defaults.clone(), |index| vec![index]))
     }
 
-    pub(super) fn execute(&self, options: &Options) -> Result<i32, String> {
+    pub(super) fn execute(
+        &self,
+        options: &Options,
+        mut sessions: Option<&mut Vec<frontend::BuildSession>>,
+    ) -> Result<i32, String> {
         options.validate_lock_options()?;
         let mut selected = self.selected(options)?;
         if options.command() == "fmt" {
@@ -550,8 +554,22 @@ impl Workspace {
             options.test_parallelism()?;
             options.validate_test_filter()?;
         }
+        let library = if options.command() == "library" {
+            let [index] = selected.as_slice() else {
+                return Err(
+                    "oxid library requires one library member; select it with --package".into(),
+                );
+            };
+            Some(library_options(
+                options,
+                &self.members[*index].snapshot.manifest,
+            )?)
+        } else {
+            None
+        };
         let build_options = match options.command() {
             "build" => validate_build_options(options)?,
+            "library" => BuildOptions::default(),
             "check" | "run" | "test" | "lock" | "doc" => {
                 if options.words.len() != 1
                     && !(matches!(options.command(), "check" | "run")
@@ -655,6 +673,9 @@ impl Workspace {
         if let Some(timings) = &mut timings {
             timings.record("Resolve dependencies");
         }
+        if let Some(caches) = sessions.as_mut() {
+            caches.resize_with(scope.len(), frontend::BuildSession::default);
+        }
         let mut prepared = Vec::new();
         let mut files = 0usize;
         let mut bytes = 0usize;
@@ -693,22 +714,25 @@ impl Workspace {
                 } else {
                     None
                 };
-            let session =
-                match frontend::prepare_package_project(&graphs[slot].specs, entry.as_deref()) {
-                    Ok(session) => session,
-                    Err(error) if options.command() == "lock" => return Err(error.message()),
-                    Err(error) => {
-                        return Ok(error.report(
-                            if options.command() == "run" {
-                                frontend::PackageCommand::Run
-                            } else {
-                                frontend::PackageCommand::Check
-                            },
-                            options.json(),
-                            process,
-                        ))
-                    }
-                };
+            let preparation = match sessions.as_mut() {
+                Some(caches) => caches[slot].prepare(&graphs[slot].specs, scope.len()),
+                None => frontend::prepare_package_project(&graphs[slot].specs, entry.as_deref()),
+            };
+            let session = match preparation {
+                Ok(session) => session,
+                Err(error) if options.command() == "lock" => return Err(error.message()),
+                Err(error) => {
+                    return Ok(error.report(
+                        if options.command() == "run" {
+                            frontend::PackageCommand::Run
+                        } else {
+                            frontend::PackageCommand::Check
+                        },
+                        options.json(),
+                        process,
+                    ))
+                }
+            };
             add_usage(&session, &mut files, &mut bytes)?;
             prepared.push(session);
         }
@@ -730,6 +754,13 @@ impl Workspace {
             return Ok(0);
         }
         project_lock::verify(&expected, existing.as_ref())?;
+        if let Some(request) = library {
+            let slot = scope
+                .iter()
+                .position(|&index| index == selected[0])
+                .expect("selected library member has a prepared graph");
+            return Ok(prepared[slot].compile_library(&request[0], &graphs[slot].specs));
+        }
         if options.test_doc {
             return test_runner::documentation(
                 options,
@@ -811,6 +842,14 @@ impl Workspace {
                 bytes,
             );
         }
+        let incremental = build_options.incremental || sessions.is_some();
+        let retain = |projects: Vec<frontend::PreparedPackageProject<'_>>| {
+            if let Some(caches) = sessions {
+                for (cache, project) in caches.iter_mut().zip(projects) {
+                    cache.retain(project);
+                }
+            }
+        };
         if options.command() != "check" {
             for (selection, &index) in selected.iter().enumerate() {
                 let slot = scope
@@ -830,6 +869,7 @@ impl Workspace {
                     prepared[slot].workspace_preflight(options.json(), process, false, process)
                 };
                 if status != 0 {
+                    retain(prepared);
                     return Ok(status);
                 }
             }
@@ -849,57 +889,66 @@ impl Workspace {
         if let Some(timings) = &mut timings {
             timings.record("Prepare sources and verify lock");
         }
+        let jobs = build_options.jobs.map_or(1, NonZeroUsize::get).min(4);
         let mut failed = 0;
-        for (selection, &index) in selected.iter().enumerate() {
-            let slot = scope
-                .iter()
-                .position(|candidate| *candidate == index)
-                .expect("selected session");
-            let member = &self.members[index];
-            let artifact =
-                member
-                    .root
-                    .join(".oxid/bin")
-                    .join(frontend::NativeBuildSettings::executable_name(
-                        member
-                            .snapshot
-                            .manifest
-                            .name
-                            .as_deref()
-                            .expect("admitted name"),
-                    ));
-            let command = if options.command() == "build" && !member.library() {
-                frontend::PackageCommand::Compile {
-                    output: artifact
-                        .to_str()
-                        .ok_or("workspace output path must be UTF-8")?,
-                    managed: true,
-                    incremental: build_options.incremental,
-                }
-            } else {
-                frontend::PackageCommand::Check
-            };
-            let status = if options.command() == "build" && !member.library() {
-                prepared[slot].execute_with_native_settings(
-                    command,
-                    options.json(),
-                    member.process(options),
-                    &native_settings[selection],
-                    &self.root,
-                )
-            } else {
-                prepared[slot].execute(command, options.json(), member.process(options))
-            };
-            failed += usize::from(status != 0);
-            let state = if status != 0 {
-                "failed"
-            } else if options.command() == "build" && member.library() {
-                "checked-library"
-            } else {
-                "ok"
-            };
-            output(options, &format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"workspace-member\",\"member\":{},\"status\":{}}}", json_string(&member.path), json_string(state)), &format!("{}: {state}", member.path))?;
+        let plan = selected
+            .iter()
+            .enumerate()
+            .map(|(selection, &index)| {
+                let slot = scope
+                    .iter()
+                    .position(|&candidate| candidate == index)
+                    .expect("selected session");
+                let member = &self.members[index];
+                let native = if options.command() == "build" && !member.library() {
+                    let name = member
+                        .snapshot
+                        .manifest
+                        .name
+                        .as_deref()
+                        .expect("admitted name");
+                    let artifact = member
+                        .root
+                        .join(".oxid/bin")
+                        .join(frontend::NativeBuildSettings::executable_name(name));
+                    let path = artifact
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| "workspace output path must be UTF-8")?;
+                    Some((path, native_settings[selection]))
+                } else {
+                    None
+                };
+                Ok::<_, String>((index, &prepared[slot], member.process(options), native))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let root = &self.root;
+        for batch in plan.chunks(jobs) {
+            let results = ordered_batch(batch, |(_, project, process, native)| {
+                native.as_ref().map(|(output, settings)| {
+                    project.compile_native(output, true, incremental, *process, settings, root)
+                })
+            })?;
+            for ((index, project, process, _), result) in batch.iter().zip(results) {
+                let member = &self.members[*index];
+                let status = match result {
+                    Some(build) => project.report_build(build, options.json()),
+                    None => {
+                        project.execute(frontend::PackageCommand::Check, options.json(), *process)
+                    }
+                };
+                failed += usize::from(status != 0);
+                let state = if status != 0 {
+                    "failed"
+                } else if options.command() == "build" && member.library() {
+                    "checked-library"
+                } else {
+                    "ok"
+                };
+                output(options, &format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"workspace-member\",\"member\":{},\"status\":{}}}", json_string(&member.path), json_string(state)), &format!("{}: {state}", member.path))?;
+            }
         }
+        retain(prepared);
         if failed == 0 {
             if let Some(mut timings) = timings {
                 timings.record("Build selected members");
@@ -1009,6 +1058,37 @@ fn verify_test_dependencies(
         );
     }
     Ok(())
+}
+
+/// The caller caps each batch and completes workspace preflight before
+/// scheduling native tools. Join in input order to keep the CLI deterministic.
+fn ordered_batch<T: Sync, R: Send>(
+    inputs: &[T],
+    build: impl Fn(&T) -> R + Sync,
+) -> Result<Vec<R>, String> {
+    if inputs.len() <= 1 {
+        return Ok(inputs.iter().map(build).collect());
+    }
+    std::thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(inputs.len());
+        let build = &build;
+        for input in inputs {
+            let worker = std::thread::Builder::new()
+                .name("oxid-build".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, move || build(input))
+                .map_err(|error| format!("cannot start build worker: {error}"))?;
+            workers.push(worker);
+        }
+        workers
+            .into_iter()
+            .map(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| "build worker stopped unexpectedly".to_owned())
+            })
+            .collect()
+    })
 }
 
 fn add_usage(

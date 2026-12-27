@@ -114,6 +114,7 @@ impl<'a> Candidates<'a> {
                 .map_err(|_| failure("cannot reserve completion name"))?;
             label.push_str(candidate.label);
             entries.push(EditorCompletionItem {
+                insert_call: false,
                 label,
                 kind: candidate.kind,
                 detail: candidate.detail,
@@ -474,6 +475,9 @@ pub(in crate::frontend) fn complete(
                     }
                     ast::StmtKind::Match { arms, .. } => {
                         for arm in arms {
+                            if !matches!(arm.variant, ast::MatchPattern::Named(_)) {
+                                continue;
+                            }
                             if function
                                 .blocks
                                 .get(arm.body.0)

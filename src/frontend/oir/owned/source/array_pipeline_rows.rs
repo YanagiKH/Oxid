@@ -482,8 +482,12 @@ impl fmt::Display for HirStatement<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use source_hir::StmtKind as S;
         match self.0 {
-            S::BorrowElementLet { .. } => Err(fmt::Error),
+            S::BorrowElementLet { .. }
+            | S::BorrowLet {
+                selector: Some(_), ..
+            } => Err(fmt::Error),
             S::BorrowLet {
+                selector: None,
                 binding,
                 kind,
                 place,
@@ -573,7 +577,11 @@ impl fmt::Display for HirStatement<'_> {
             } => write!(
                 f,
                 "[\"for-range\",{},{},{},{},{}]",
-                loop_id.0, binding.0, start.0, end.0, body.0
+                loop_id.0,
+                binding.0,
+                Optional(start.map(|id| id.0)),
+                end.0,
+                body.0
             ),
             S::While {
                 loop_id,
@@ -1046,10 +1054,18 @@ impl fmt::Display for Instruction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use OwnedInstruction as I;
         match self.0 {
-            I::AcquireLocalElementBorrow { .. } | I::OwnedVector { .. } => Err(fmt::Error),
+            I::AcquireLocalElementBorrow { .. }
+            | I::AcquireLocalRange { .. }
+            | I::OwnedVector { .. } => Err(fmt::Error),
             I::AcquireLocalBorrow(id) => write!(f, "[\"acquire-local-borrow\",{}]", id.0),
             I::ReleaseLocalBorrow(id) => write!(f, "[\"release-local-borrow\",{}]", id.0),
-            I::CopyInitialize { .. } | I::CopyIndexInitialize { .. } | I::CopyIndexWrite { .. } => {
+            I::CopyFieldInitialize { .. }
+            | I::CopyFieldWrite { .. }
+            | I::ReplaceField { .. }
+            | I::MoveFieldInitialize { .. }
+            | I::CopyInitialize { .. }
+            | I::CopyIndexInitialize { .. }
+            | I::CopyIndexWrite { .. } => {
                 unreachable!("Copy record observer gate")
             }
             I::DestructureRecord { .. } => unreachable!("record pattern observer gate"),

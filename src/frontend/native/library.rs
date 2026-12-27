@@ -5,8 +5,9 @@ use super::*;
 use crate::frontend::{
     native_library::{
         Delivery, Linkage, Options, ScalarResult, Signature, BATCH_SYMBOL, CALLBACK_SYMBOL,
+        HOST_SYMBOL, OWNED_BATCH_SYMBOL, RELEASE_SYMBOL,
     },
-    project::ProjectSources,
+    project::{packages::PackageSpec, ProjectSources},
 };
 use serde::ser::{Serialize, SerializeSeq, SerializeStruct, Serializer};
 use sha2::{Digest, Sha256};
@@ -32,6 +33,20 @@ const RUST: &str = "oxid_library.rs";
 const HEADER: &str = "oxid_library.h";
 const IMPORT_LIBRARY: &str = "oxid_library.lib";
 const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
+    if matches!(delivery, Delivery::Host) {
+        return if cfg!(target_os = "macos") {
+            "_oxid_library_abi_version\n_oxid_library_host_v1\n"
+        } else {
+            "{ global: oxid_library_abi_version; oxid_library_host_v1; local: *; };\n"
+        };
+    }
+    if matches!(delivery, Delivery::OwnedBatch) {
+        return if cfg!(target_os = "macos") {
+            "_oxid_library_abi_version\n_oxid_library_owned_batch_v1\n_oxid_library_release_v1\n"
+        } else {
+            "{ global: oxid_library_abi_version; oxid_library_owned_batch_v1; oxid_library_release_v1; local: *; };\n"
+        };
+    }
     if matches!(delivery, Delivery::Batch) {
         return if cfg!(target_os = "macos") {
             "_oxid_library_abi_version\n_oxid_library_batch_v1\n"
@@ -58,10 +73,8 @@ const fn exports(result: ScalarResult, delivery: Delivery) -> &'static str {
     }
 }
 
-const LINK_ARGUMENT_COUNT: usize = if cfg!(target_os = "macos") {
+const LINK_ARGUMENT_COUNT: usize = if cfg!(any(target_os = "macos", windows)) {
     16
-} else if cfg!(windows) {
-    15
 } else {
     14
 };
@@ -90,6 +103,7 @@ struct PublicationBank {
         Signature,
         &'static Options,
     ); 2],
+    package_inputs: [Option<&'static [PackageSpec]>; 2],
     version_arguments: [&'static OsStr; 1],
     verify_arguments: [&'static OsStr; 3],
     compile_arguments: [&'static OsStr; 11],
@@ -111,8 +125,11 @@ struct PublicationBank {
     source_sequence: Sources<'static>,
     source_files: [&'static crate::frontend::source::SourceFile; 2],
     source_paths: [&'static str; 2],
+    package_paths: [&'static Path; 4],
+    package: [Option<usize>; 2],
+    components: std::str::Split<'static, char>,
     status: Statuses,
-    status_values: [i32; 5],
+    status_values: [i32; 6],
     counts: [usize; 8],
 }
 pub(super) const CONTROL_BYTES: usize = size_of::<PublicationBank>();
@@ -230,46 +247,111 @@ impl Serialize for Parameters {
         sequence.end()
     }
 }
-struct Statuses;
+struct Statuses(Delivery);
 impl Serialize for Statuses {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut row = serializer.serialize_struct("Statuses", 5)?;
+        let owned = self.0 == Delivery::OwnedBatch;
+        let mut row = serializer.serialize_struct(
+            "Statuses",
+            5 + usize::from(owned || self.0 == Delivery::Host),
+        )?;
         row.serialize_field("success", &0)?;
         row.serialize_field("overflow", &1)?;
         row.serialize_field("division_by_zero", &2)?;
         row.serialize_field("fuel", &3)?;
         row.serialize_field("invalid_output", &4)?;
+        if owned {
+            row.serialize_field("allocation_failed", &5)?;
+        } else if self.0 == Delivery::Host {
+            row.serialize_field("host_failed", &5)?;
+        }
         row.end()
     }
 }
 struct SourceRow<'a> {
+    package: Option<usize>,
     path: &'a str,
     sha256: &'a str,
 }
 impl Serialize for SourceRow<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut row = serializer.serialize_struct("Source", 2)?;
-        row.serialize_field("path", self.path)?;
+        let mut row =
+            serializer.serialize_struct("Source", 2 + usize::from(self.package.is_some()))?;
+        if let Some(package) = self.package {
+            row.serialize_field("package", &package)?;
+            row.serialize_field("path", &PortablePath(self.path))?;
+        } else {
+            row.serialize_field("path", self.path)?;
+        }
         row.serialize_field("sha256", self.sha256)?;
         row.end()
     }
 }
-struct Sources<'a>(&'a ProjectSources);
+struct PortablePath<'a>(&'a str);
+impl std::fmt::Display for PortablePath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, component) in self.0.split(std::path::MAIN_SEPARATOR).enumerate() {
+            if i != 0 {
+                f.write_str("/")?;
+            }
+            f.write_str(component)?;
+        }
+        Ok(())
+    }
+}
+impl Serialize for PortablePath<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+struct Sources<'a>(&'a ProjectSources, Option<&'a [PackageSpec]>);
 impl Serialize for Sources<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut sequence = serializer.serialize_seq(Some(self.0.modules().len()))?;
+        // Loaded modules are grouped by package in graph order. Each group
+        // starts with a root and keeps paths relative to that package only.
+        let mut roots = 0usize;
         for module in self.0.modules() {
             let file = self.0.sources().get(module.file);
             let bytes = file.text().as_bytes();
             let hash = hex(&Sha256::digest(bytes).into());
+            let (package, path) = if let Some(specs) = self.1 {
+                if module.parent.is_none() {
+                    roots += 1;
+                }
+                let index = roots
+                    .checked_sub(1)
+                    .ok_or_else(|| serde::ser::Error::custom("missing source package"))?;
+                let spec = specs
+                    .get(index)
+                    .ok_or_else(|| serde::ser::Error::custom("unknown source package"))?;
+                let canonical = module
+                    .canonical_path
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new(file.path()));
+                let path = canonical
+                    .strip_prefix(&spec.root)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| serde::ser::Error::custom("source path outside package"))?;
+                (Some(index), path)
+            } else if module.relative_path.is_empty() {
+                (None, file.path())
+            } else {
+                (None, module.relative_path.as_str())
+            };
             sequence.serialize_element(&SourceRow {
-                path: if module.relative_path.is_empty() {
-                    file.path()
-                } else {
-                    &module.relative_path
-                },
+                package,
+                path,
                 sha256: ascii(&hash),
             })?;
+        }
+        if self.1.is_some_and(|s| roots != s.len()) {
+            return Err(serde::ser::Error::custom(
+                "incomplete source package inventory",
+            ));
         }
         sequence.end()
     }
@@ -277,6 +359,7 @@ impl Serialize for Sources<'_> {
 struct Metadata<'a> {
     options: &'a Options,
     project: &'a ProjectSources,
+    packages: Option<&'a [PackageSpec]>,
     signature: Signature,
     target: &'a str,
     library_sha256: &'a str,
@@ -292,6 +375,7 @@ impl Serialize for Metadata<'_> {
             "ScalarLibrary",
             17 + usize::from(self.rust_sha256.is_some())
                 + usize::from(self.options.delivery != Delivery::Output)
+                + usize::from(self.options.delivery == Delivery::Host)
                 + usize::from(self.import_library_sha256.is_some())
                 + usize::from(self.options.linkage == Linkage::Static),
         )?;
@@ -301,9 +385,16 @@ impl Serialize for Metadata<'_> {
             row.serialize_field("linkage", "static")?;
         }
         row.serialize_field("export", &self.options.export)?;
-        if self.options.delivery == Delivery::Batch {
+        if self.options.delivery == Delivery::OwnedBatch {
+            row.serialize_field("symbol", OWNED_BATCH_SYMBOL)?;
+            row.serialize_field("release", RELEASE_SYMBOL)?;
+        } else if self.options.delivery == Delivery::Batch {
             row.serialize_field("symbol", BATCH_SYMBOL)?;
             row.serialize_field("finish", "void(void*,int32_t,uint64_t)")?;
+        } else if self.options.delivery == Delivery::Host {
+            row.serialize_field("symbol", HOST_SYMBOL)?;
+            row.serialize_field("host_function", &self.options.host_function)?;
+            row.serialize_field("callback", "int32_t(void*,int32_t,int32_t*)")?;
         } else if self.options.delivery == Delivery::Callback {
             row.serialize_field("symbol", CALLBACK_SYMBOL)?;
             row.serialize_field("callback", "void(void*,int32_t)")?;
@@ -312,7 +403,7 @@ impl Serialize for Metadata<'_> {
         }
         row.serialize_field("parameters", &Parameters(self.signature.parameters))?;
         row.serialize_field("result", self.signature.result.name())?;
-        row.serialize_field("statuses", &Statuses)?;
+        row.serialize_field("statuses", &Statuses(self.options.delivery))?;
         row.serialize_field("target", self.target)?;
         row.serialize_field(
             "profile",
@@ -335,7 +426,7 @@ impl Serialize for Metadata<'_> {
         row.serialize_field("compiler_package_version", env!("CARGO_PKG_VERSION"))?;
         row.serialize_field("compiler_sha256", self.compiler_sha256)?;
         row.serialize_field("ir_sha256", self.ir_sha256)?;
-        row.serialize_field("sources", &Sources(self.project))?;
+        row.serialize_field("sources", &Sources(self.project, self.packages))?;
         row.end()
     }
 }
@@ -471,6 +562,7 @@ pub(in crate::frontend) fn compile(
     module: &str,
     header: &str,
     project: &ProjectSources,
+    packages: Option<&[PackageSpec]>,
     signature: Signature,
     options: &Options,
 ) -> Result<(), Box<Diagnostic>> {
@@ -599,8 +691,12 @@ pub(in crate::frontend) fn compile(
             "/DEFAULTLIB:libcmt",
             "/DEFAULTLIB:libvcruntime",
             "/EXPORT:oxid_library_abi_version",
-            if options.delivery == Delivery::Batch {
+            if options.delivery == Delivery::OwnedBatch {
+                "/EXPORT:oxid_library_owned_batch_v1"
+            } else if options.delivery == Delivery::Batch {
                 "/EXPORT:oxid_library_batch_v1"
+            } else if options.delivery == Delivery::Host {
+                "/EXPORT:oxid_library_host_v1"
             } else if options.delivery == Delivery::Callback {
                 "/EXPORT:oxid_library_visit_v1"
             } else {
@@ -611,8 +707,15 @@ pub(in crate::frontend) fn compile(
             },
             "program.o",
             "/OUT:complete/oxid_library.dll",
+            "/EXPORT:oxid_library_release_v1",
         ];
-        run(&builder, &arguments.map(OsStr::new), &workspace.0, None)?;
+        let count = arguments.len() - usize::from(options.delivery != Delivery::OwnedBatch);
+        run(
+            &builder,
+            &arguments.map(OsStr::new)[..count],
+            &workspace.0,
+            None,
+        )?;
     } else if cfg!(target_os = "macos") {
         // The scalar object is self-contained. Pin the Mach-O deployment
         // version without adding a dependency on a local SDK or runtime.
@@ -719,6 +822,7 @@ pub(in crate::frontend) fn compile(
     let metadata = Metadata {
         options,
         project,
+        packages,
         signature,
         target: NativeBuildSettings::new(false).target_triple(),
         library_sha256: ascii(&library_hash),

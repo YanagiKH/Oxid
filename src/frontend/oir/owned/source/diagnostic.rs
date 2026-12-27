@@ -92,7 +92,7 @@ fn classify(kind: OwnedFailureKind, facts: DenialFacts) -> Option<&'static str> 
         && matches!(facts.subject, DeniedSubject::Owner(owner)
             if named(owner) && matches!(owner.aggregate(), AggregateTy::Enum(_)));
     match kind {
-        OwnedFailureKind::Ownership(Violation::Unavailable)
+        OwnedFailureKind::Ownership(Violation::Unavailable | Violation::MissingField)
             if facts.state == ObservedState::Moved
                 && (named_move
                     || enum_match
@@ -195,6 +195,15 @@ fn present(
             "owned vector elements cannot contain owned vectors",
         ),
         _ => match source_code {
+            Some("E0310")
+                if failure.kind == OwnedFailureKind::Ownership(Violation::MissingField) =>
+            {
+                (
+                    "E0310",
+                    "ownership",
+                    "this access requires a field that has been moved",
+                )
+            }
             Some("E0310") => (
                 "E0310",
                 "ownership",
@@ -225,6 +234,13 @@ fn present(
         );
     }
     let cause_message = match source_code {
+        Some("E0310") if failure.kind == OwnedFailureKind::Ownership(Violation::MissingField) => {
+            if failure.related.get() == primary {
+                "field moved here on a previous loop iteration"
+            } else {
+                "field moved here"
+            }
+        }
         Some("E0310") => "value moved here",
         Some("E0311") => "borrow acquired here",
         _ => "related ownership operation",

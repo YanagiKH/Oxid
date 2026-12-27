@@ -94,11 +94,21 @@ fn record_field_views_rederive_composed_offsets_before_scalar_reads() {
 pub(in crate::frontend::oir) fn check_enum_source(
     owner: SourceOwner<'_>,
 ) -> Result<(SourceProgram, Option<hir::DefId>), Vec<Diagnostic>> {
+    check_enum_session(owner, None)
+}
+
+pub(in crate::frontend::oir) fn check_enum_session(
+    owner: SourceOwner<'_>,
+    cache: Option<&mut crate::frontend::oir::FunctionCache>,
+) -> Result<(SourceProgram, Option<hir::DefId>), Vec<Diagnostic>> {
     let work = WorkMeter::default();
     let mut allocator = Allocator::default();
     let facts = index::collect_originals(owner, IndexLimits::default(), &work, &mut allocator)
         .map_err(|error| vec![*error])?;
     let index = facts.finish(&work, &mut allocator)?;
+    if let Some(cache) = cache {
+        return typeck::check_index_session(&index, &work, &mut allocator, cache);
+    }
     let typed = if resolve::requires_paid_source(&index) {
         resolve::type_enum_source(&index, &work, &mut allocator)?
     } else {
@@ -191,7 +201,7 @@ pub(in crate::frontend::oir) fn check_owned_vector_candidate_typed(
         .map_err(|error| vec![*error])?;
     let limits = super::super::budget::Limits {
         metadata,
-        ..super::super::budget::Limits::DEFAULT
+        ..super::super::budget::Limits::SOURCE
     };
     match associated.into_source_domain() {
         super::association::AssociatedSourceDomain::Legacy(associated) => {

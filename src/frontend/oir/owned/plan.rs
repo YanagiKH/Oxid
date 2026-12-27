@@ -161,6 +161,9 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
     pub(super) fn uses_owned_vectors(&self) -> bool {
         self.witness.uses_owned_vectors()
     }
+    pub(super) fn replaces_fields(&self) -> bool {
+        self.scalar_mode & 16 != 0
+    }
     pub(super) fn uses_checked_copies(&self) -> bool {
         self.integer_extension & 128 != 0
     }
@@ -175,6 +178,25 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
     }
     pub(super) fn uses_enum_record_nesting(&self) -> bool {
         self.integer_extension & 16 != 0
+    }
+    // An aggregate with several owned fields repeats the same validation,
+    // move and release sequence at many source locations. Cache the strategy
+    // once so the native inventory and both emission passes always agree.
+    pub(super) fn share_resource_transfers(&mut self) {
+        if self.uses_dynamic_resources()
+            && self.witness.declarations().records().iter().any(|record| {
+                record.owned_field_count() >= 2
+                    && self
+                        .witness
+                        .contains_resources(AggregateTy::Record(record.id()))
+                        .expect("verified resource containment")
+            })
+        {
+            self.scalar_mode |= 8;
+        }
+    }
+    pub(super) fn has_multi_owner_resources(&self) -> bool {
+        self.scalar_mode & 8 != 0
     }
     pub(super) fn uses_wide_scalars(&self) -> bool {
         self.wide_scalars
@@ -399,6 +421,55 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
         self.witness
             .experimental_function(Function::OpenRegularRead)
             .is_some()
+            || self
+                .witness
+                .experimental_function(Function::TryOpenLocked)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::OpenAsync)
+                .is_some()
+    }
+    pub(super) fn has_tcp(&self) -> bool {
+        use crate::frontend::builtin_catalog::experimental::Function;
+        self.witness
+            .experimental_function(Function::ListenLoopback)
+            .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectTlsHost)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectTlsHostAsync)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectTlsIpv4)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::ConnectIpv4)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::PollConnect)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::TryAccept)
+                .is_some()
+            || self
+                .witness
+                .experimental_function(Function::EnableTls)
+                .is_some()
+    }
+    pub(super) fn has_file_wait(&self) -> bool {
+        self.witness
+            .experimental_function(
+                crate::frontend::builtin_catalog::experimental::Function::WaitReadable,
+            )
+            .is_some()
     }
     pub(super) fn has_file_seek(&self) -> bool {
         self.witness
@@ -466,7 +537,13 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             | OwnedInstruction::ConstructComposite { destination, .. } => {
                 1 + self.owner_width(f, *destination)
             }
-            OwnedInstruction::CopyInitialize { source, .. } => 1 + 2 * self.owner_width(f, *source),
+            OwnedInstruction::CopyInitialize { destination, .. }
+            | OwnedInstruction::CopyFieldInitialize { destination, .. }
+            | OwnedInstruction::MoveFieldInitialize { destination, .. }
+            | OwnedInstruction::CopyFieldWrite {
+                source: destination,
+                ..
+            } => 1 + 2 * self.owner_width(f, *destination),
             OwnedInstruction::CopyIndexWrite { source, .. } => {
                 1 + (2 * MAX_CONTAINMENT_DEPTH + 3) * self.owner_width(f, *source)
             }
@@ -478,7 +555,8 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             OwnedInstruction::DestructureRecord { source, fields } => {
                 1 + 2 * self.owner_width(f, *source) + fields.len()
             }
-            OwnedInstruction::Replace { source, .. } => 1 + 2 * self.owner_width(f, *source),
+            OwnedInstruction::Replace { source, .. }
+            | OwnedInstruction::ReplaceField { source, .. } => 1 + 2 * self.owner_width(f, *source),
             OwnedInstruction::OpenCall(c) => 1 + self.function(f).call(*c).owned_len,
             _ => 1,
         }
@@ -673,7 +751,8 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                 .iter()
                 .flat_map(|b| &b.statements)
                 .any(|s| match s.kind {
-                    OwnedInstruction::PrepareBorrowRange { loan, .. } => {
+                    OwnedInstruction::PrepareBorrowRange { loan, .. }
+                    | OwnedInstruction::AcquireLocalRange { loan, .. } => {
                         matches!(f.loans[loan.0].referent(),
                             BorrowedTy::ScalarSlice(ty) if ty != hir::Ty::U8)
                     }
@@ -901,7 +980,12 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
             for statement in f.blocks.iter().flat_map(|block| &block.statements) {
                 // The existing complete operation-cost walk also derives the
                 // final closed policy bit. No second discovery scan or carrier.
-                if matches!(statement.kind, OwnedInstruction::CopyInitialize { .. }) {
+                if matches!(
+                    statement.kind,
+                    OwnedInstruction::CopyInitialize { .. }
+                        | OwnedInstruction::CopyFieldInitialize { .. }
+                        | OwnedInstruction::CopyFieldWrite { .. }
+                ) {
                     result.integer_extension |= 128;
                 }
                 if matches!(
@@ -909,6 +993,13 @@ impl<'a, W: PlanWitness> ExecutionPlan<'a, W> {
                     OwnedInstruction::AcquireLocalElementBorrow { .. }
                 ) {
                     result.scalar_mode |= 4;
+                }
+                if matches!(
+                    statement.kind,
+                    OwnedInstruction::ReplaceField { .. }
+                        | OwnedInstruction::MoveFieldInitialize { .. }
+                ) {
+                    result.scalar_mode |= 16;
                 }
                 if let OwnedInstruction::DestructureRecord { source, fields } = &statement.kind {
                     add(

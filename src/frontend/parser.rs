@@ -605,6 +605,15 @@ fn parse_counted_with_policies(
         Err(diagnostics)
     }
 }
+// Keep reference return expressions out of the ordinary value grammar,
+// including in the nested blocks of a function with a non-reference result.
+#[derive(Clone, Copy)]
+enum ReturnContext {
+    Value,
+    Application(GenericApplicationId),
+    Reference,
+}
+
 struct Parser<'a> {
     source: &'a SourceFile,
     allocator: &'a mut Allocator,
@@ -1250,7 +1259,26 @@ impl Parser<'_> {
             Kind::Arrow,
             "function requires an explicit return type after `->`",
         )?;
-        let result = self.ty()?;
+        // A borrowed result has a single, explicit source of authority.
+        // Slices, element loans and multi-parameter lifetimes are separate
+        // forms and cannot infer their origin from this signature.
+        let result = if self.mode.owned()
+            && self.peek().kind == Kind::Ampersand
+            && matches!(params.as_slice(), [p] if p.ty.named_reference_mode().is_some())
+        {
+            let result = self.parameter_ty()?;
+            if result.named_reference_mode().is_none() {
+                return Err(self.diagnostic(
+                    "E0101",
+                    "parse",
+                    "a returned reference requires a named aggregate",
+                    Some(result.span),
+                ));
+            }
+            result
+        } else {
+            self.ty()?
+        };
         Ok((name, params, result))
     }
     fn function(
@@ -1259,7 +1287,12 @@ impl Parser<'_> {
     ) -> Result<Function, Box<Diagnostic>> {
         let (name, params, result) = self.function_header()?;
         let mut blocks = Vec::new();
-        let body = self.block(&mut blocks, 0, "expected function body `{`")?;
+        let return_context = match result.kind {
+            TypeSyntaxKind::Applied(id) => ReturnContext::Application(id),
+            _ if result.named_reference_mode().is_some() => ReturnContext::Reference,
+            _ => ReturnContext::Value,
+        };
+        let body = self.block(&mut blocks, return_context, 0, "expected function body `{`")?;
         let end = blocks[body.0].end;
         Ok(Function {
             public,
@@ -1274,6 +1307,7 @@ impl Parser<'_> {
     fn block(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_context: ReturnContext,
         depth: usize,
         opening_message: &str,
     ) -> Result<BodyBlockId, Box<Diagnostic>> {
@@ -1287,26 +1321,56 @@ impl Parser<'_> {
             span: start,
             end: start,
         });
-        let mut body = Vec::new();
+        // A binding with `?` moves the rest of this block into its success
+        // arm. Build these continuations iteratively, charging the same block
+        // depth and syntax storage as the explicit nested matches.
+        let mut current = id;
+        let mut depth = depth;
         while !matches!(self.peek().kind, Kind::RBrace | Kind::Eof) {
-            let statement = self.statement(blocks, depth + 1)?;
-            self.candidate_reserve(&mut body, MAX_NODES, "syntax statements", statement.span)?;
+            let statement = self.statement(blocks, return_context, depth + 1)?;
+            let continuation = match &statement.kind {
+                StmtKind::Match { arms, .. }
+                    if matches!(arms[0].variant, MatchPattern::Residual(_)) =>
+                {
+                    Some(arms[1].body)
+                }
+                _ => None,
+            };
+            let body = &mut blocks[current.0].body;
+            self.candidate_reserve(body, MAX_NODES, "syntax statements", statement.span)?;
             body.push(statement);
+            if let Some(next) = continuation {
+                current = next;
+                depth += 1;
+            }
         }
         let end = self
             .expect(Kind::RBrace, "expected `}` before end of file")?
             .span;
-        blocks[id.0] = BodyBlock {
-            body,
-            span: self.source.span(start.start, end.end),
-            end,
-        };
+        let mut block = id;
+        loop {
+            let body = &mut blocks[block.0];
+            body.end = end;
+            body.span.end = end.end;
+            if block == current {
+                break;
+            }
+            let Some(Stmt {
+                kind: StmtKind::Match { arms, .. },
+                ..
+            }) = body.body.last()
+            else {
+                unreachable!("continuation follows a propagation match")
+            };
+            block = arms[1].body;
+        }
         Ok(id)
     }
 
     fn else_if_block(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_context: ReturnContext,
         depth: usize,
     ) -> Result<BodyBlockId, Box<Diagnostic>> {
         let start = self.peek().span;
@@ -1317,7 +1381,7 @@ impl Parser<'_> {
             span: start,
             end: start,
         });
-        let statement = self.statement(blocks, depth + 1)?;
+        let statement = self.statement(blocks, return_context, depth + 1)?;
         let end = self.source.span(statement.span.end - 1, statement.span.end);
         let mut body = Vec::new();
         self.candidate_reserve(&mut body, MAX_NODES, "syntax statements", statement.span)?;
@@ -1565,12 +1629,13 @@ impl Parser<'_> {
     fn statement(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_context: ReturnContext,
         depth: usize,
     ) -> Result<Stmt, Box<Diagnostic>> {
         self.node()?;
         let start = self.peek().span.start;
         if self.enum_keyword("match") {
-            return self.match_statement(blocks, depth, start);
+            return self.match_statement(blocks, return_context, depth, start);
         }
         if self.enum_keyword("for")
             && self.tokens[self.cursor + 1..]
@@ -1592,12 +1657,28 @@ impl Parser<'_> {
                 ));
             }
             let first = self.expression(0, LiteralContext::ConditionRoot)?;
-            if !self.double_dot() {
-                return Err(self.error("range loop requires an exclusive `start..end` range"));
-            }
-            self.bump();
-            self.bump();
-            let end = self.expression(0, LiteralContext::ConditionRoot)?;
+            let (first, end) = if self.double_dot() {
+                self.bump();
+                self.bump();
+                (
+                    Some(first),
+                    self.expression(0, LiteralContext::ConditionRoot)?,
+                )
+            } else {
+                if !self.arrays_enabled()
+                    || !matches!(
+                        self.expressions[first.0].kind,
+                        ExprKind::Name(_) | ExprKind::FieldRead { .. }
+                    )
+                {
+                    return Err(self.error("expected a named collection or a `start..end` range"));
+                }
+                // Keep the source path and span. Resolve the length once in
+                // the outer scope, without creating a user-visible index.
+                let path = &mut self.expressions[first.0];
+                path.kind = ExprKind::ArrayLength { base: path.span };
+                (None, first)
+            };
             if depth >= MAX_BLOCK_NESTING {
                 return Err(self.diagnostic(
                     "E0400",
@@ -1606,7 +1687,12 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let body = self.block(blocks, depth, "expected range loop body `{`")?;
+            let body = self.block(
+                blocks,
+                return_context,
+                depth,
+                "expected range loop body `{`",
+            )?;
             return Ok(Stmt {
                 kind: StmtKind::ForRange {
                     name,
@@ -1627,7 +1713,7 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let body = self.block(blocks, depth, "expected while body `{`")?;
+            let body = self.block(blocks, return_context, depth, "expected while body `{`")?;
             return Ok(Stmt {
                 kind: StmtKind::While { condition, body },
                 span: self.source.span(start, blocks[body.0].end.end),
@@ -1645,14 +1731,14 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let then_block = self.block(blocks, depth, "expected if body `{`")?;
+            let then_block = self.block(blocks, return_context, depth, "expected if body `{`")?;
             let else_block = if self.take(Kind::Else).is_some() {
                 let block =
                     if self.mode == SourceMode::ProjectCandidate && self.peek().kind == Kind::If {
                         // Keep the existing lexical scope and control-flow semantics.
-                        self.else_if_block(blocks, depth)?
+                        self.else_if_block(blocks, return_context, depth)?
                     } else {
-                        self.block(blocks, depth, "expected else body `{`")?
+                        self.block(blocks, return_context, depth, "expected else body `{`")?
                     };
                 Some(block)
             } else {
@@ -1681,8 +1767,32 @@ impl Parser<'_> {
                     return Err(self.error("record patterns declare immutable bindings"));
                 }
                 let mut fields = Vec::new();
+                let mut rest = None;
                 while self.peek().kind != Kind::RBrace {
                     self.node()?;
+                    if self.peek().kind == Kind::Dot {
+                        if !self.double_dot() {
+                            return Err(self.diagnostic(
+                                "E0100",
+                                "parse",
+                                "write `..` to omit the remaining fields",
+                                Some(self.peek().span),
+                            ));
+                        }
+                        let start = self.bump().span.start;
+                        let end = self.bump().span.end;
+                        rest = Some(self.source.span(start, end));
+                        self.take(Kind::Comma);
+                        if self.peek().kind != Kind::RBrace {
+                            return Err(self.diagnostic(
+                                "E0100",
+                                "parse",
+                                "record pattern `..` must appear last",
+                                Some(self.peek().span),
+                            ));
+                        }
+                        break;
+                    }
                     let field = self
                         .expect(Kind::Ident, "expected record pattern field")?
                         .span;
@@ -1707,6 +1817,7 @@ impl Parser<'_> {
                 StmtKind::DestructureRecord {
                     record: path,
                     fields,
+                    rest,
                     init: self.expression(0, LiteralContext::Allowed)?,
                 }
             } else {
@@ -1719,26 +1830,29 @@ impl Parser<'_> {
                     ));
                 };
                 let annotation = if self.take(Kind::Colon).is_some() {
-                    let ty = self.parameter_ty()?;
-                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) {
-                        return Err(self.diagnostic(
-                            "E0101",
-                            "parse",
-                            "named slice references are only supported as parameters",
-                            Some(ty.span),
-                        ));
-                    }
-                    Some(ty)
+                    Some(self.parameter_ty()?)
                 } else {
                     None
                 };
                 self.expect(Kind::Equal, "binding requires an initializer")?;
+                let borrowed = self.mode.owned() && self.peek().kind == Kind::Ampersand;
+                if let Some(ty) = annotation {
+                    if matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. }) && !borrowed
+                    {
+                        return Err(self.diagnostic(
+                            "E0101",
+                            "parse",
+                            "a named slice needs a borrowed initializer",
+                            Some(ty.span),
+                        ));
+                    }
+                }
                 StmtKind::Let {
                     mutable,
                     name,
                     annotation,
-                    init: if self.mode.owned() && self.peek().kind == Kind::Ampersand {
-                        self.local_reference_initializer()?
+                    init: if borrowed {
+                        self.reference_initializer(false)?
                     } else {
                         self.expression(0, LiteralContext::Allowed)?
                     },
@@ -1751,6 +1865,10 @@ impl Parser<'_> {
         } else if self.take(Kind::Return).is_some() {
             StmtKind::Return(if self.peek().kind == Kind::Semi {
                 None
+            } else if matches!(return_context, ReturnContext::Reference)
+                && self.peek().kind == Kind::Ampersand
+            {
+                Some(self.reference_initializer(true)?)
             } else {
                 Some(self.expression(0, LiteralContext::Allowed)?)
             })
@@ -1826,6 +1944,15 @@ impl Parser<'_> {
                 Some(self.peek().span),
             ));
         }
+        if self.wide_scalars_enabled()
+            && self.peek().kind == Kind::Invalid
+            && self.source.text_at(self.peek().span) == "?"
+        {
+            let operator = self.bump().span;
+            let end = self.expect(Kind::Semi, "expected `;` after `?`")?.span;
+            let span = self.source.span(start, end.end);
+            return self.propagation(blocks, return_context, depth, span, operator, kind);
+        }
         let end = self.expect(Kind::Semi, "statement requires `;`")?.span.end;
         Ok(Stmt {
             kind,
@@ -1885,7 +2012,7 @@ impl Parser<'_> {
         Ok(name)
     }
 
-    fn local_reference_initializer(&mut self) -> Result<ExprId, Box<Diagnostic>> {
+    fn reference_initializer(&mut self, returned: bool) -> Result<ExprId, Box<Diagnostic>> {
         self.node()?;
         let start = self
             .expect(Kind::Ampersand, "reference requires `&`")?
@@ -1897,12 +2024,23 @@ impl Parser<'_> {
             .expect(Kind::Ident, "reference requires a binding name")?
             .span;
         let name = self.borrow_field_path(root)?;
+        if returned && self.arrays_enabled() && self.array_punctuation("[") {
+            return Err(self.error("a returned reference must select the parameter or its fields"));
+        }
+        let forwarded = forwarded || returned;
         if self.arrays_enabled() && self.array_punctuation("[") {
             if name != root {
                 return Err(self.error("local element references require a whole binding"));
             }
             self.bump();
             let index = self.expression(0, LiteralContext::Allowed)?;
+            let range_end = if self.double_dot() {
+                self.bump();
+                self.bump();
+                Some(self.expression(0, LiteralContext::Allowed)?)
+            } else {
+                None
+            };
             let end = self.array_close("element reference requires `]`")?;
             if self.peek().kind != Kind::Semi {
                 return Err(self.error("element reference must be a complete local initializer"));
@@ -1913,12 +2051,17 @@ impl Parser<'_> {
                     name,
                     forwarded,
                     index,
+                    range_end,
                 },
                 self.source.span(start, end),
             );
         }
         if self.peek().kind != Kind::Semi {
-            return Err(self.error("local reference must be a complete local initializer"));
+            return Err(self.error(if returned {
+                "a returned reference must be a single path"
+            } else {
+                "local reference must be a complete local initializer"
+            }));
         }
         self.push_expr(
             ExprKind::Borrow {
@@ -2263,9 +2406,10 @@ impl Parser<'_> {
                 .map(|element| self.heights[element.0])
                 .max()
                 .unwrap_or(0),
-            ExprKind::IndexRead { index, .. } | ExprKind::BorrowElement { index, .. } => {
-                self.heights[index.0]
-            }
+            ExprKind::IndexRead { index, .. } => self.heights[index.0],
+            ExprKind::BorrowElement {
+                index, range_end, ..
+            } => self.heights[index.0].max(range_end.map_or(0, |end| self.heights[end.0])),
             ExprKind::Bitwise { left, right, .. }
             | ExprKind::Arithmetic { left, right, .. }
             | ExprKind::Comparison { left, right, .. }
@@ -2348,51 +2492,16 @@ impl Parser<'_> {
             *end = candidate.end;
         }
         let text = self.source.text_at(candidate);
-        let kind = if text.ends_with("f32") {
-            Some(FloatTypeSyntax::F32)
-        } else if text.ends_with("f64") {
-            Some(FloatTypeSyntax::F64)
-        } else {
-            None
-        };
-        if kind.is_none() && !text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+        let Some((kind, len)) = decimal_float(text).map_err(|_| self.diagnostic(
+            "E0101", "parse", "unsupported floating-point literal; expected decimal digits and an optional exponent", Some(candidate)
+        ))? else {
             return Ok(None);
-        }
-        let digits = self.source.span(
-            candidate.start,
-            candidate.end - if kind.is_some() { 3 } else { 0 },
-        );
-        let value = self.source.text_at(digits).as_bytes();
-        let mut cursor = 0;
-        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-            cursor += 1;
-        }
-        let valid_integer = cursor != 0;
-        if value.get(cursor) == Some(&b'.') {
-            cursor += 1;
-            while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-                cursor += 1;
-            }
-        }
-        let mut valid_exponent = true;
-        if value.get(cursor).is_some_and(|b| matches!(b, b'e' | b'E')) {
-            cursor += 1;
-            if value.get(cursor).is_some_and(|b| matches!(b, b'+' | b'-')) {
-                cursor += 1;
-            }
-            let start = cursor;
-            while value.get(cursor).is_some_and(u8::is_ascii_digit) {
-                cursor += 1;
-            }
-            valid_exponent = cursor > start;
-        }
-        if !valid_integer || !valid_exponent || cursor != value.len() {
-            return Err(self.diagnostic("E0101", "parse", "unsupported floating-point literal; expected decimal digits and an optional exponent", Some(candidate)));
-        }
+        };
+        let digits = self.source.span(candidate.start, candidate.start + len);
         Ok(Some(ExprKind::FloatNumber {
             digits,
             negative,
-            kind: kind.unwrap_or(FloatTypeSyntax::F64),
+            kind,
         }))
     }
     fn primary(
@@ -2411,7 +2520,7 @@ impl Parser<'_> {
         self.node()?;
         let token = self.peek();
         let mut end = token.span.end;
-        let kind = match self.primary_start() {
+        let mut kind = match self.primary_start() {
             Some(PrimaryStart::Boolean) => {
                 self.bump();
                 ExprKind::Bool(token.kind == Kind::True)
@@ -2531,15 +2640,11 @@ impl Parser<'_> {
                     ));
                 }
                 self.expect(Kind::LParen, "from_bits requires `(`")?;
-                let name = self
-                    .expect(Kind::Ident, "from_bits requires a named integer value")?
-                    .span;
-                self.node()?;
-                let operand = self.push_expr(ExprKind::Name(name), name)?;
+                let operand = self.expression(depth + 1, LiteralContext::Allowed)?;
                 end = self
                     .expect(
                         Kind::RParen,
-                        "from_bits requires one named integer value and `)`",
+                        "from_bits requires one integer expression and `)`",
                     )?
                     .span
                     .end;
@@ -2632,7 +2737,7 @@ impl Parser<'_> {
                     };
                     ExprKind::GenericVariant {
                         application,
-                        variant,
+                        variant: Some(variant),
                         args,
                     }
                 } else if self.take(Kind::LParen).is_some() {
@@ -2724,7 +2829,10 @@ impl Parser<'_> {
                         if self.peek().kind != Kind::Dot || self.double_dot() {
                             break;
                         }
-                        if self.named_conversion_ahead(path).is_some() {
+                        if let Some(op) = self.named_conversion_ahead(path) {
+                            if op.float_method() {
+                                break;
+                            }
                             return Err(self.array_unsupported(self.peek().span));
                         }
                         if hops >= 65 {
@@ -2862,6 +2970,23 @@ impl Parser<'_> {
             }
             None => return Err(self.error("expected a bool, i32 or unit expression")),
         };
+        // Each method contributes a real expression and a level of tree
+        // height. Keep the receiver span before consuming the next dot.
+        if kind.computed_float_receiver() {
+            while let Some(op) = self.floating_method_ahead() {
+                self.node()?;
+                let operand = self.push_expr(kind, self.source.span(token.span.start, end))?;
+                self.bump();
+                let name_span = self.bump().span;
+                self.bump();
+                end = self.conversion_close()?;
+                kind = ExprKind::Conversion {
+                    op,
+                    operand,
+                    name_span,
+                };
+            }
+        }
         if (self.arrays_enabled()
             && (self.array_punctuation("[")
                 || (self.peek().kind == Kind::Dot && !self.double_dot())))
@@ -2875,6 +3000,49 @@ impl Parser<'_> {
 
 #[path = "parser/arrays.rs"]
 mod arrays;
+
+// Both executable syntax and the editor's literal bindings use the same
+// decimal grammar. The caller joins a contiguous signed exponent first.
+fn decimal_float(text: &str) -> Result<Option<(FloatTypeSyntax, usize)>, ()> {
+    let (kind, digits) = if let Some(value) = text.strip_suffix("f32") {
+        (FloatTypeSyntax::F32, value)
+    } else if let Some(value) = text.strip_suffix("f64") {
+        (FloatTypeSyntax::F64, value)
+    } else if text.bytes().any(|b| matches!(b, b'.' | b'e' | b'E')) {
+        (FloatTypeSyntax::F64, text)
+    } else {
+        return Ok(None);
+    };
+    let value = digits.as_bytes();
+    let mut cursor = 0;
+    while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+        cursor += 1;
+    }
+    let valid_integer = cursor != 0;
+    if value.get(cursor) == Some(&b'.') {
+        cursor += 1;
+        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+    }
+    let mut valid_exponent = true;
+    if value.get(cursor).is_some_and(|b| matches!(b, b'e' | b'E')) {
+        cursor += 1;
+        if value.get(cursor).is_some_and(|b| matches!(b, b'+' | b'-')) {
+            cursor += 1;
+        }
+        let start = cursor;
+        while value.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+        valid_exponent = cursor > start;
+    }
+    if !valid_integer || !valid_exponent || cursor != value.len() {
+        return Err(());
+    }
+    Ok(Some((kind, digits.len())))
+}
+
 #[path = "parser/characters.rs"]
 mod characters;
 #[path = "parser/conversions.rs"]

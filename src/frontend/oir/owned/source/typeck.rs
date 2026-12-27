@@ -1,7 +1,10 @@
 //! Complete source typing, deliberately without an ownership/loan checker.
 use super::{
     hir::*,
-    resolve::{ResolvedOwnedProgram, SourceAdmission},
+    resolve::{
+        borrowed_results::{selection, Selection},
+        ResolvedOwnedProgram, SourceAdmission,
+    },
     type_storage::{self as storage, Kind},
 };
 use crate::frontend::{
@@ -14,6 +17,10 @@ use crate::frontend::{
     project::budget::Allocator,
     source::Span,
 };
+mod incremental;
+pub(in crate::frontend::oir) use incremental::check_index_session;
+pub(in crate::frontend) use incremental::OwnedCache;
+pub(in crate::frontend::oir) use incremental::Pending;
 // Visibility-only aliases: no wrapper return or owner/inventory entry is added.
 pub(super) use self::typed_inventory::{
     bodies_carrier_bytes as body_inventory_carrier_bytes,
@@ -248,97 +255,185 @@ impl TypedOwnedProgram<'_> {
                 }
             })
     }
-    /// Read the declaration for a field token from the ordinary typed
-    /// projection, including intermediate fields in a dotted path.
+    /// Visit the original tokens of checked fields. A generic body can occur
+    /// more than once, so callers compare declarations and deduplicate spans.
+    fn visit_fields(
+        &self,
+        selected: Option<Span>,
+        mut visit: impl FnMut(Span, Span) -> Result<(), Box<Diagnostic>>,
+    ) -> Result<(), Box<Diagnostic>> {
+        for function in self.functions() {
+            let hir = function.hir();
+            let at = function.signature().span;
+            self.work().debit(1, at, "editor field function")?;
+            if selected.is_some_and(|path| {
+                path.file != hir.end.file || path.start < at.start || path.end > hir.end.end
+            }) {
+                continue;
+            }
+            let module = self.program.requester(hir.id)?;
+            let syntax = self.index().sources().ast(module)?;
+            let mut fields = |path: Span, includes_root: bool, fields: &[FieldId]| {
+                // Literal and pattern spans include the value or binding.
+                // Only the first identifier is the field in these cases.
+                if fields.is_empty() || selected.is_some_and(|name| name.start != path.start) {
+                    return Ok(());
+                }
+                self.work()
+                    .debit(u64::from(usize::BITS), path, "editor field token lookup")?;
+                let first = syntax.tokens.partition_point(projection_start(path.start));
+                let mut tokens =
+                    projection_identifiers(projection_window(&syntax.tokens[first..], path.end));
+                if includes_root {
+                    tokens.next();
+                }
+                for (token, field) in tokens.zip(fields) {
+                    self.work().debit(1, path, "editor projection segment")?;
+                    visit(
+                        token.span,
+                        self.records()[field.record.0].fields[field.index].name_span,
+                    )?;
+                }
+                Ok::<_, Box<Diagnostic>>(())
+            };
+            for (ordinal, expression) in hir.expressions.iter().enumerate() {
+                self.work().debit(1, at, "editor projection expression")?;
+                match &expression.kind {
+                    ExprKind::FieldRead { field_span, .. } => {
+                        if let Some(projection) = function.expression_projection(ExprId(ordinal)) {
+                            fields(*field_span, false, &projection.path)?;
+                        }
+                    }
+                    ExprKind::StructLiteral {
+                        fields: members, ..
+                    } => {
+                        for member in members {
+                            self.work().debit(1, at, "editor field initializer")?;
+                            fields(member.span, false, std::slice::from_ref(&member.field))?;
+                        }
+                    }
+                    ExprKind::Call { args, .. } => {
+                        for (argument, arg) in args.iter().enumerate() {
+                            self.work().debit(1, at, "editor projection argument")?;
+                            let (Argument::Borrow { name_span, .. }
+                            | Argument::BorrowRange { name_span, .. }) = arg
+                            else {
+                                continue;
+                            };
+                            if selected.is_some_and(|path| path != *name_span) {
+                                continue;
+                            }
+                            self.work().debit(
+                                u64::from(usize::BITS),
+                                *name_span,
+                                "editor borrow projection lookup",
+                            )?;
+                            if let Some(projection) =
+                                function.borrow_projection(ExprId(ordinal), argument)
+                            {
+                                fields(*name_span, true, &projection.path)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (block_id, block) in hir.blocks.iter().enumerate() {
+                self.work().debit(1, at, "editor projection block")?;
+                for (ordinal, statement) in block.body.iter().enumerate() {
+                    self.work().debit(1, at, "editor projection statement")?;
+                    let (path, includes_root) = match &statement.kind {
+                        StmtKind::DestructureRecord {
+                            fields: members, ..
+                        } => {
+                            for member in members {
+                                self.work().debit(1, at, "editor field pattern")?;
+                                fields(member.span, false, std::slice::from_ref(&member.field))?;
+                            }
+                            continue;
+                        }
+                        StmtKind::FieldAssign { field_span, .. } => (*field_span, false),
+                        // At a call, this span contains only the argument.
+                        // Zip its identifiers with the visible prefix of the
+                        // path. The return statement owns the suffix tokens.
+                        StmtKind::BorrowLet {
+                            selector,
+                            borrow_span,
+                            ..
+                        } => (selector.map_or(*borrow_span, |(_, arg)| arg), true),
+                        StmtKind::Return(None) => {
+                            let Some(selected) =
+                                selection(self.program.index(), self.work(), hir.id)?
+                            else {
+                                continue;
+                            };
+                            (selected.path, true)
+                        }
+                        _ => continue,
+                    };
+                    if let Some(projection) =
+                        function.statement_projection(BodyBlockId(block_id), ordinal)
+                    {
+                        fields(path, includes_root, &projection.path)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::frontend::oir) fn projection_definition(
         &self,
         path: Span,
         offset: usize,
     ) -> Result<Option<Span>, Box<Diagnostic>> {
         let mut target = None;
-        for function in self.functions() {
-            self.work().debit(1, path, "editor projection function")?;
-            let hir = function.hir();
-            if hir.end.file != path.file
-                || path.start < function.signature().span.start
-                || path.end > hir.end.end
-            {
-                continue;
+        let mut ambiguous = false;
+        self.visit_fields(Some(path), |name, declaration| {
+            if name.start <= offset && offset < name.end {
+                ambiguous |= target.is_some_and(|prior| prior != declaration);
+                target = Some(declaration);
             }
-            let mut projection = None;
-            let mut includes_root = false;
-            'expressions: for (ordinal, expression) in hir.expressions.iter().enumerate() {
-                self.work().debit(1, path, "editor projection expression")?;
-                if matches!(expression.kind, ExprKind::FieldRead { field_span, .. } if field_span == path)
-                {
-                    projection = function.expression_projection(ExprId(ordinal));
-                    break;
-                }
-                if let ExprKind::Call { args, .. } = &expression.kind {
-                    if expression.span.start > path.start || expression.span.end < path.end {
-                        continue;
-                    }
-                    for (argument, arg) in args.iter().enumerate() {
-                        self.work().debit(1, path, "editor projection argument")?;
-                        if matches!(arg, Argument::Borrow { name_span, .. } | Argument::BorrowRange { name_span, .. } if *name_span == path)
-                        {
-                            self.work().debit(
-                                u64::from(usize::BITS),
-                                path,
-                                "editor borrow projection lookup",
-                            )?;
-                            projection = function.borrow_projection(ExprId(ordinal), argument);
-                            includes_root = true;
-                            break 'expressions;
-                        }
-                    }
-                }
+            Ok(())
+        })?;
+        Ok(if ambiguous { None } else { target })
+    }
+
+    pub(in crate::frontend::oir) fn field_references(
+        &self,
+        selection: crate::frontend::editor::FieldSelection,
+        include_declaration: bool,
+    ) -> Result<Vec<Span>, Box<Diagnostic>> {
+        use crate::frontend::editor::{FieldSelection, MAX_REFERENCES};
+        let target = match selection {
+            FieldSelection::Declaration(name) => name,
+            FieldSelection::Use { path, offset } => {
+                let Some(name) = self.projection_definition(path, offset)? else {
+                    return Ok(Vec::new());
+                };
+                name
             }
-            if projection.is_none() {
-                'blocks: for (block_id, block) in hir.blocks.iter().enumerate() {
-                    self.work().debit(1, path, "editor projection block")?;
-                    for (ordinal, statement) in block.body.iter().enumerate() {
-                        self.work().debit(1, path, "editor projection statement")?;
-                        let selected = match statement.kind {
-                            StmtKind::FieldAssign { field_span, .. } if field_span == path => true,
-                            StmtKind::BorrowLet { borrow_span, .. } if borrow_span == path => {
-                                includes_root = true;
-                                true
-                            }
-                            _ => false,
-                        };
-                        if selected {
-                            projection =
-                                function.statement_projection(BodyBlockId(block_id), ordinal);
-                            break 'blocks;
-                        }
-                    }
-                }
-            }
-            let Some(projection) = projection else {
-                continue;
-            };
-            let module = self.program.requester(hir.id)?;
-            let syntax = self.index().sources().ast(module)?;
-            let first = syntax.tokens.partition_point(projection_start(path.start));
-            let mut tokens =
-                projection_identifiers(projection_window(&syntax.tokens[first..], path.end));
-            if includes_root {
-                tokens.next();
-            }
-            for (token, field) in tokens.zip(&projection.path) {
-                self.work().debit(1, path, "editor projection segment")?;
-                if token.span.start <= offset && offset < token.span.end {
-                    let declaration = self.records()[field.record.0].fields[field.index].name_span;
-                    if target.is_some_and(|prior| prior != declaration) {
-                        return Ok(None);
-                    }
-                    target = Some(declaration);
-                    break;
-                }
-            }
+        };
+        let mut locations = std::collections::BTreeMap::new();
+        let key = |name: Span| (name.file.0, name.start, name.end);
+        if include_declaration {
+            locations.insert(key(target), target);
         }
-        Ok(target)
+        self.visit_fields(None, |name, declaration| {
+            if declaration == target {
+                locations.insert(key(name), name);
+                if locations.len() > MAX_REFERENCES {
+                    return Err(diagnostic(
+                        "E0400",
+                        "editor",
+                        "field references exceed the result limit",
+                        Some(target),
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(locations.into_values().collect())
     }
 
     pub(super) fn validate_function_signatures(&self) -> Result<(), Box<Diagnostic>> {
@@ -349,6 +444,9 @@ impl TypedOwnedProgram<'_> {
     }
 }
 impl<'a> TypedOwnedFunction<'a> {
+    pub(super) fn pattern_fields(&self, record: RecordId) -> &'a [Field] {
+        &self.records[record.0].fields
+    }
     pub(super) fn is_copy(&self, aggregate: AggregateTy) -> bool {
         match aggregate {
             AggregateTy::Record(id) => self.records.get(id.0).is_some_and(|record| record.is_copy),
@@ -528,6 +626,13 @@ fn immutable(function: &Function, binding: BindingId, span: Span) -> Box<Diagnos
 pub(in crate::frontend::oir) fn check(
     program: ResolvedOwnedProgram<'_>,
 ) -> Result<TypedOwnedProgram<'_>, Vec<Diagnostic>> {
+    check_ordinary(program, None)
+}
+
+fn check_ordinary<'s>(
+    program: ResolvedOwnedProgram<'s>,
+    session: Option<&mut incremental::Session>,
+) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     program
         .index()
         .require_no_builtin_candidate()
@@ -556,7 +661,7 @@ pub(in crate::frontend::oir) fn check(
             None,
         )]);
     }
-    match check_bodies(&program, None) {
+    match check_bodies_in_session(&program, None, session) {
         Ok(bodies) => Ok(TypedOwnedProgram { program, bodies }),
         Err(diagnostics) => Err(diagnostics),
     }
@@ -946,6 +1051,16 @@ pub(super) fn finish_enum_source<'s>(
     allocator: &mut Allocator,
     resolver_end: usize,
 ) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    finish_enum_session(program, source, allocator, resolver_end, None)
+}
+
+pub(super) fn finish_enum_session<'s>(
+    program: ResolvedOwnedProgram<'s>,
+    source: &super::hir_budget::HirPlan,
+    allocator: &mut Allocator,
+    resolver_end: usize,
+    request: Option<&mut Pending>,
+) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     if program.admission() != SourceAdmission::Executable
         || !super::resolve::requires_paid_source(program.index())
     {
@@ -960,7 +1075,7 @@ pub(super) fn finish_enum_source<'s>(
             .validate_function_signatures()
             .map_err(|error| vec![*error])?;
     }
-    finish_paid_source(program, source, allocator, resolver_end)
+    finish_paid_source(program, source, allocator, resolver_end, request)
 }
 
 pub(super) fn finish_owned_vector_source<'s>(
@@ -968,6 +1083,7 @@ pub(super) fn finish_owned_vector_source<'s>(
     source: &super::hir_budget::HirPlan,
     allocator: &mut Allocator,
     resolver_end: usize,
+    request: Option<&mut Pending>,
 ) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     if program.admission() != SourceAdmission::OwnedVectorPipeline
         || !program.index().is_owned_vector_candidate_pipeline()
@@ -977,7 +1093,7 @@ pub(super) fn finish_owned_vector_source<'s>(
     program
         .validate_function_signatures()
         .map_err(|error| vec![*error])?;
-    finish_paid_source(program, source, allocator, resolver_end)
+    finish_paid_source(program, source, allocator, resolver_end, request)
 }
 
 /// Private construction-local completion; no executable admission is minted.
@@ -998,7 +1114,7 @@ pub(super) fn finish_builtin_source<'s>(
     program
         .validate_function_signatures()
         .map_err(|error| vec![*error])?;
-    finish_paid_source(program, source, allocator, resolver_end)
+    finish_paid_source(program, source, allocator, resolver_end, None)
 }
 
 /// Negative-only qualification: no owner, raw payload, or witness escapes.
@@ -1021,7 +1137,7 @@ pub(super) fn assert_paid_source_rejected_before_completion_and_lowering(
     assert_eq!(super::budget::guard_counts(), [0; 7]);
     let TypedOwnedProgram { program, bodies } = typed;
     drop(bodies);
-    assert!(finish_paid_source(program, source, allocator, before).is_err());
+    assert!(finish_paid_source(program, source, allocator, before, None).is_err());
     assert_eq!(allocator.attempts, before);
 }
 
@@ -1032,6 +1148,7 @@ fn finish_paid_source<'s>(
     source: &super::hir_budget::HirPlan,
     allocator: &mut Allocator,
     resolver_end: usize,
+    request: Option<&mut Pending>,
 ) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     // Completion independently checks the same exact source/admission pair,
     // including a private Output candidate with an empty inventory.
@@ -1065,6 +1182,7 @@ fn finish_paid_source<'s>(
                 at,
             ) {
                 Ok(mut plan) => {
+                    let mut session = request.and_then(|request| request.start(&program));
                     let mut observed = storage::TypedObserved::new();
                     bodies = {
                         let mut context = ProgramPaid {
@@ -1074,14 +1192,18 @@ fn finish_paid_source<'s>(
                             observed: &mut observed,
                         };
                         // A Vec failure was already recorded by the shared core.
-                        check_bodies(&program, Some(&mut context))?
+                        check_bodies_in_session(
+                            &program,
+                            Some(&mut context),
+                            session.as_deref_mut(),
+                        )?
                     };
                     match typed_inventory::bodies(&program, &bodies) {
                         Ok(inventory) => {
                             let attempts_after = allocator.attempts;
                             let delta_option = attempts_after.checked_sub(attempts_before);
                             match delta_option {
-                                Some(delta) => match storage::reconcile_typed_storage(
+                                Some(delta) => match storage::reconcile_session_storage(
                                     &observed,
                                     &inventory,
                                     plan.counts(),
@@ -1090,6 +1212,7 @@ fn finish_paid_source<'s>(
                                     delta,
                                     work,
                                     at,
+                                    session.as_deref().map(|s| &s.transferred),
                                 ) {
                                     Ok(observation) => _typed_observation = observation,
                                     Err(error) => {
@@ -1175,9 +1298,18 @@ pub(super) const fn borrowed_type_observation_return_bytes() -> usize {
 /// One borrowed semantic checker. Only the private fixed-statistics path may
 /// supply paid state. Policy/context equality is not provenance; that authority
 /// comes from the single fresh resolver construction and its lexical lifetime.
+#[cfg(test)]
 fn check_bodies(
     program: &ResolvedOwnedProgram<'_>,
+    paid: Option<&mut ProgramPaid<'_, '_>>,
+) -> Result<Vec<TypedBody>, Vec<Diagnostic>> {
+    check_bodies_in_session(program, paid, None)
+}
+
+fn check_bodies_in_session(
+    program: &ResolvedOwnedProgram<'_>,
     mut paid: Option<&mut ProgramPaid<'_, '_>>,
+    mut session: Option<&mut incremental::Session>,
 ) -> Result<Vec<TypedBody>, Vec<Diagnostic>> {
     let enum_types = match program.admission() {
         SourceAdmission::OwnedVectorPipeline => true,
@@ -1242,7 +1374,10 @@ fn check_bodies(
                             projection_bytes: paid.projection_bytes,
                             observed: &mut *paid.observed,
                         };
-                        check_body(program, function, Some(&mut context))
+                        match session.as_deref_mut() {
+                            Some(session) => session.check(program, function, Some(&mut context)),
+                            None => check_body(program, function, Some(&mut context)),
+                        }
                     };
                     // The context borrow has ended, but the completed body's
                     // buffers remain owned by body_result during completion.
@@ -1263,7 +1398,10 @@ fn check_bodies(
                     break;
                 }
             },
-            None => check_body(program, function, None),
+            None => match session.as_deref_mut() {
+                Some(session) => session.check(program, function, None),
+                None => check_body(program, function, None),
+            },
         };
         match checked {
             Ok(body) => {
@@ -1465,6 +1603,15 @@ pub(super) mod semantic_carriers {
     };
 
     type ArrayProjection = (Option<Projection>, AccessBase, Option<ValueTy>);
+    type MatchValidationInputs = (
+        &'static ResolvedOwnedProgram<'static>,
+        &'static Function,
+        MatchInput,
+        &'static [MatchArm],
+        &'static [Option<ParameterTy>],
+        &'static [Option<ValueTy>],
+        Span,
+    );
     type FrameState = (BodyBlockId, usize, FlowSummary, Option<LoopId>);
     type CallComparison =
         Enumerate<Zip<vec::IntoIter<(ParameterTy, Span)>, slice::Iter<'static, ParameterTy>>>;
@@ -1681,14 +1828,7 @@ pub(super) mod semantic_carriers {
     // Actual new enum branch controls. Coverage's [u64;4] is already paid per
     // source match in T0, so it is deliberately not duplicated in this bank.
     pub(in crate::frontend::oir::owned::source) struct EnumMatchCarriers {
-        validation_inputs: (
-            &'static ResolvedOwnedProgram<'static>,
-            &'static Function,
-            BindingId,
-            &'static [MatchArm],
-            &'static [Option<ParameterTy>],
-            Span,
-        ),
+        validation_inputs: MatchValidationInputs,
         scrutinee_option: Option<ParameterTy>,
         enumeration: crate::frontend::oir::owned_types::EnumId,
         declaration_result:
@@ -1726,7 +1866,7 @@ pub(super) mod semantic_carriers {
         scheduled: &'static MatchArm,
         resumed_statement: &'static Stmt,
         resumed_arms: &'static Vec<MatchArm>,
-        statement_scrutinee: BindingId,
+        statement_scrutinee: MatchInput,
         statement_arms: &'static Vec<MatchArm>,
     }
     pub(in crate::frontend::oir::owned::source) struct EnumConstructorCarriers {
@@ -2028,7 +2168,8 @@ pub(super) mod semantic_carriers {
         );
         roles!(EnumMatchCarriers, 33, true;
             validation_inputs: (&'static ResolvedOwnedProgram<'static>, &'static Function,
-                BindingId, &'static [MatchArm], &'static [Option<ParameterTy>], Span),
+                MatchInput, &'static [MatchArm], &'static [Option<ParameterTy>],
+                &'static [Option<ValueTy>], Span),
             scrutinee_option: Option<ParameterTy>,
             enumeration: crate::frontend::oir::owned_types::EnumId,
             declaration_result: Result<crate::frontend::declaration_index::EnumView<'static>, Box<Diagnostic>>,
@@ -2046,7 +2187,7 @@ pub(super) mod semantic_carriers {
             helper_returns_and_callers: [Result<(), Box<Diagnostic>>; 4], next_arm: usize,
             combined: FlowSummary, previous: &'static MatchArm, scheduled: &'static MatchArm,
             resumed_statement: &'static Stmt, resumed_arms: &'static Vec<MatchArm>,
-            statement_scrutinee: BindingId, statement_arms: &'static Vec<MatchArm>,
+            statement_scrutinee: MatchInput, statement_arms: &'static Vec<MatchArm>,
         );
         roles!(ProjectionSemanticCarriers, 61, true;
             programs: [&'static ResolvedOwnedProgram<'static>; 2],
@@ -2382,7 +2523,23 @@ fn projection(
     base_span: Span,
     field_span: Span,
     bindings: &[Option<ParameterTy>],
+    paid: Option<&mut BodyPaid<'_>>,
+) -> Result<Projection, Box<Diagnostic>> {
+    projection_with_result(
+        program, function, binding, base_span, field_span, bindings, paid, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn projection_with_result(
+    program: &ResolvedOwnedProgram<'_>,
+    function: &Function,
+    binding: BindingId,
+    base_span: Span,
+    field_span: Span,
+    bindings: &[Option<ParameterTy>],
     mut paid: Option<&mut BodyPaid<'_>>,
+    result: Option<(DefId, BorrowKind)>,
 ) -> Result<Projection, Box<Diagnostic>> {
     let (record, base) = match bindings[binding.0].expect("resolved field base initialized") {
         ParameterTy::Value(ValueTy::Owned(AggregateTy::Record(record))) => {
@@ -2405,7 +2562,35 @@ fn projection(
         .tokens
         .partition_point(projection_start(field_span.start));
     let tokens = projection_window(&ast.tokens[start..], field_span.end);
-    let length = projection_identifiers(tokens.clone()).count();
+    let mut length = projection_identifiers(tokens.clone()).count();
+    // Charge a single path. Its first fields belong to the argument and its
+    // remaining fields (if any) are visible to the declaring module.
+    let mut tail = None;
+    if let Some((target, _)) = result {
+        let selected = selection(program.index(), program.work(), target)?
+            .ok_or_else(|| error("E0500", "missing reference result", field_span))?;
+        if let Some((_, span)) =
+            local_fields(program, &program.functions()[target.0], selected.path)?
+        {
+            let module = program.requester(target)?;
+            let syntax = program.index().sources().ast(module)?;
+            let start = syntax.tokens.partition_point(projection_start(span.start));
+            let extra =
+                projection_identifiers(projection_window(&syntax.tokens[start..], span.end))
+                    .count();
+            length = length
+                .checked_add(extra)
+                .ok_or_else(|| error("E0400", "record projection length overflow", span))?;
+            tail = Some((module, span));
+        }
+        if length > 64 {
+            return Err(error(
+                "E0400",
+                "record access path depth limit exceeded",
+                field_span,
+            ));
+        }
+    }
     let mut path = match paid.as_deref_mut() {
         Some(paid) => storage::projection_fields_metered(
             paid.projection_bytes,
@@ -2426,7 +2611,57 @@ fn projection(
         // The successful reserve has len0; sample before semantic field walking.
         paid.observed.path(&path, field_span)?;
     }
-    let mut current = ValueTy::Owned(AggregateTy::Record(record));
+    let paid_length = paid.is_some().then_some(length);
+    let current = append_fields(
+        program,
+        requester,
+        tokens,
+        ValueTy::Owned(AggregateTy::Record(record)),
+        &mut path,
+        paid_length,
+    )?;
+    if let Some((target, kind)) = result {
+        let ValueTy::Owned(value) = current else {
+            return Err(error(
+                "E0300",
+                "borrowed argument must be an aggregate field",
+                field_span,
+            ));
+        };
+        let actual = ParameterTy::Reference {
+            kind,
+            referent: BorrowedTy::Exact(value),
+        };
+        if !value.supports_local_field_borrow()
+            || program.signatures()[target.0].params.as_slice() != [actual]
+        {
+            return Err(error(
+                "E0300",
+                "borrowed field must match the reference parameter exactly",
+                field_span,
+            ));
+        }
+        if let Some((module, span)) = tail {
+            let syntax = program.index().sources().ast(module)?;
+            let start = syntax.tokens.partition_point(projection_start(span.start));
+            let suffix = projection_window(&syntax.tokens[start..], span.end);
+            append_fields(program, module, suffix, current, &mut path, paid_length)?;
+        }
+    }
+    let field = *path
+        .last()
+        .ok_or_else(|| error("E0500", "empty resolved field path", field_span))?;
+    Ok(Projection { base, field, path })
+}
+
+fn append_fields<'a>(
+    program: &ResolvedOwnedProgram<'_>,
+    requester: crate::frontend::project::ModuleId,
+    tokens: impl Iterator<Item = &'a Token>,
+    mut current: ValueTy,
+    path: &mut Vec<FieldId>,
+    paid_length: Option<usize>,
+) -> Result<ValueTy, Box<Diagnostic>> {
     for token in tokens {
         if token.kind != crate::frontend::lexer::Kind::Ident {
             continue;
@@ -2467,15 +2702,71 @@ fn projection(
                 .private_field_diagnostic(field, token.span, "type")?);
         }
         current = field.ty;
-        if paid.is_some() {
-            storage::room(&path, length, token.span)?;
+        if let Some(length) = paid_length {
+            storage::room(path, length, token.span)?;
         }
         path.push(field.id);
     }
-    let field = *path
-        .last()
-        .ok_or_else(|| error("E0500", "empty resolved field path", field_span))?;
-    Ok(Projection { base, field, path })
+    Ok(current)
+}
+
+/// Look up fields with the declaring module's visibility. The caller
+/// receives the selected authority, never direct access to the other fields.
+fn checked_selection(
+    program: &ResolvedOwnedProgram<'_>,
+    target: DefId,
+    selected: &Selection,
+    paid: Option<&mut BodyPaid<'_>>,
+) -> Result<Option<Projection>, Box<Diagnostic>> {
+    let function = &program.functions()[target.0];
+    let [receiver @ ParameterTy::Reference { kind, .. }] =
+        program.signatures()[target.0].params.as_slice()
+    else {
+        return Err(error(
+            "E0312",
+            "a returned path requires one reference parameter",
+            selected.path,
+        ));
+    };
+    let path = local_borrow_projection(
+        program,
+        function,
+        BindingId(0),
+        selected.path,
+        &[Some(*receiver)],
+        paid,
+    )?;
+    let actual = if let Some(projection) = &path {
+        let field = projection.field;
+        let ValueTy::Owned(value) = program.records()[field.record.0].fields[field.index].ty else {
+            return Err(error(
+                "E0300",
+                "a returned field reference requires an aggregate",
+                selected.path,
+            ));
+        };
+        if !value.supports_local_field_borrow() {
+            return Err(error(
+                "E0300",
+                "this field cannot be returned by reference",
+                selected.path,
+            ));
+        }
+        ParameterTy::Reference {
+            referent: BorrowedTy::Exact(value),
+            kind: *kind,
+        }
+    } else {
+        *receiver
+    };
+    if actual != selected.result {
+        return Err(error(
+            "E0300",
+            "returned path does not match the declared reference type",
+            selected.path,
+        ));
+    }
+    Ok(path)
 }
 
 fn local_borrow_projection(
@@ -2486,6 +2777,17 @@ fn local_borrow_projection(
     bindings: &[Option<ParameterTy>],
     paid: Option<&mut BodyPaid<'_>>,
 ) -> Result<Option<Projection>, Box<Diagnostic>> {
+    let Some((root, field_span)) = local_fields(program, function, borrow_span)? else {
+        return Ok(None);
+    };
+    projection(program, function, binding, root, field_span, bindings, paid).map(Some)
+}
+
+fn local_fields(
+    program: &ResolvedOwnedProgram<'_>,
+    function: &Function,
+    borrow_span: Span,
+) -> Result<Option<(Span, Span)>, Box<Diagnostic>> {
     if !program.text(borrow_span).contains('.') {
         return Ok(None);
     }
@@ -2507,7 +2809,7 @@ fn local_borrow_projection(
     };
     let mut field_span = first.span;
     field_span.end = borrow_span.end;
-    projection(program, function, binding, root, field_span, bindings, paid).map(Some)
+    Ok(Some((root, field_span)))
 }
 #[allow(clippy::too_many_arguments)] // Existing projection inputs plus the construction-local context.
 fn projected_array_access(
@@ -2538,9 +2840,18 @@ fn projected_array_access(
     let mut field_span = first.span;
     field_span.end = base_span.end;
     let projection = projection(program, function, binding, root, field_span, bindings, paid)?;
-    let element = match program.records()[projection.field.record.0].fields[projection.field.index]
-        .ty
-    {
+    let ty = program.records()[projection.field.record.0].fields[projection.field.index].ty;
+    let element = projected_element(ty, borrow, base_span)?;
+    let base = projection.base;
+    Ok((Some(projection), base, element))
+}
+
+fn projected_element(
+    ty: ValueTy,
+    borrow: bool,
+    base_span: Span,
+) -> Result<Option<ValueTy>, Box<Diagnostic>> {
+    Ok(match ty {
         ValueTy::Owned(AggregateTy::FixedArray(array)) => Some(ValueTy::Scalar(array.element())),
         ValueTy::Owned(AggregateTy::ByteBuf) if borrow => Some(ValueTy::Scalar(Ty::U8)),
         ValueTy::Owned(AggregateTy::Vector(element)) => Some(ValueTy::Scalar(element)),
@@ -2564,9 +2875,7 @@ fn projected_array_access(
                 base_span,
             ))
         }
-    };
-    let base = projection.base;
-    Ok((Some(projection), base, element))
+    })
 }
 
 fn array_access(
@@ -2610,6 +2919,51 @@ fn array_access(
         )
         .owned_secondary(function.bindings[binding.0].span, "binding declared here")),
     }
+}
+
+fn range_type(actual: ParameterTy, span: Span) -> Result<ParameterTy, Box<Diagnostic>> {
+    Ok(match actual {
+        ParameterTy::Reference { referent, kind } if referent.element() == Some(Ty::U8) => {
+            ParameterTy::Reference {
+                referent: BorrowedTy::ScalarSlice(Ty::U8),
+                kind,
+            }
+        }
+        ParameterTy::Reference {
+            referent:
+                BorrowedTy::Exact(AggregateTy::Vector(element)) | BorrowedTy::ScalarSlice(element),
+            kind,
+        } if crate::frontend::builtin_catalog::vector::scalar_admitted(element) => {
+            ParameterTy::Reference {
+                referent: BorrowedTy::ScalarSlice(element),
+                kind,
+            }
+        }
+        ParameterTy::Reference {
+            referent:
+                BorrowedTy::Exact(AggregateTy::RecordVector(record)) | BorrowedTy::RecordSlice(record),
+            kind,
+        } => ParameterTy::Reference {
+            referent: BorrowedTy::RecordSlice(record),
+            kind,
+        },
+        ParameterTy::Reference {
+            referent: BorrowedTy::Exact(AggregateTy::FixedArray(array)),
+            kind,
+        } if crate::frontend::builtin_catalog::vector::scalar_admitted(array.element()) => {
+            ParameterTy::Reference {
+                referent: BorrowedTy::ScalarSlice(array.element()),
+                kind,
+            }
+        }
+        _ => {
+            return Err(error(
+                "E0300",
+                "element subranges require a scalar array, scalar slice, Vec or ByteBuf",
+                span,
+            ))
+        }
+    })
 }
 
 fn borrow_type(
@@ -2975,6 +3329,13 @@ fn expression_type(
         }
         ExprKind::Call { target, args } => {
             let called = &program.signatures()[target.0];
+            if selection(program.index(), program.work(), *target)?.is_some() {
+                return Err(error(
+                    "E0312",
+                    "bind a returned reference with let before using it",
+                    expr.span,
+                ));
+            }
             // Visit all well-formed argument values in source order, including
             // statically skipped logical branches and ignored helper results.
             let mut actuals = match paid.as_deref_mut() {
@@ -3132,40 +3493,7 @@ fn expression_type(
                             whole
                         };
                         let actual = if matches!(arg, Argument::BorrowRange { .. }) {
-                            match actual {
-                                ParameterTy::Reference { referent, kind }
-                                    if referent.element() == Some(Ty::U8) =>
-                                {
-                                    ParameterTy::Reference {
-                                        referent: BorrowedTy::ScalarSlice(Ty::U8),
-                                        kind,
-                                    }
-                                }
-                                ParameterTy::Reference {
-                                    referent: BorrowedTy::Exact(AggregateTy::Vector(element))
-                                        | BorrowedTy::ScalarSlice(element),
-                                    kind,
-                                } if crate::frontend::builtin_catalog::vector::scalar_admitted(element) => {
-                                    ParameterTy::Reference {
-                                        referent: BorrowedTy::ScalarSlice(element), kind,
-                                    }
-                                }
-                                ParameterTy::Reference { referent: BorrowedTy::Exact(AggregateTy::RecordVector(record)) | BorrowedTy::RecordSlice(record), kind } => ParameterTy::Reference { referent: BorrowedTy::RecordSlice(record), kind },
-                                ParameterTy::Reference {
-                                    referent: BorrowedTy::Exact(AggregateTy::FixedArray(array)), kind,
-                                } if crate::frontend::builtin_catalog::vector::scalar_admitted(array.element()) => {
-                                    ParameterTy::Reference {
-                                        referent: BorrowedTy::ScalarSlice(array.element()), kind,
-                                    }
-                                }
-                                _ => {
-                                    return Err(error(
-                                        "E0300",
-                                        "element subranges require a scalar array, scalar slice, Vec or ByteBuf",
-                                        *span,
-                                    ))
-                                }
-                            }
+                            range_type(actual, *span)?
                         } else {
                             actual
                         };
@@ -3384,10 +3712,10 @@ fn expression_type(
                 paid,
             )?;
             let ty = program.records()[projection.field.record.0].fields[projection.field.index].ty;
-            if !matches!(ty, ValueTy::Scalar(_)) {
+            if !copy_field(program, ty) && !matches!(projection.base, AccessBase::Owner(_)) {
                 return Err(error(
                     "E0305",
-                    "aggregate field extraction is unavailable; move or borrow the whole root",
+                    "cannot move a field out of a borrowed record",
                     *field_span,
                 ));
             }
@@ -3407,6 +3735,13 @@ fn expression_type(
     };
     finish_expression_type(program, function, id, ty, expressions, projections);
     Ok(ty)
+}
+fn copy_field(program: &ResolvedOwnedProgram<'_>, ty: ValueTy) -> bool {
+    match ty {
+        ValueTy::Scalar(_) => true,
+        ValueTy::Owned(AggregateTy::Record(id)) => program.records()[id.0].is_copy,
+        _ => false,
+    }
 }
 fn finish_expression_type(
     program: &ResolvedOwnedProgram<'_>,
@@ -3487,20 +3822,36 @@ fn initializer_type(
 fn check_enum_match(
     program: &ResolvedOwnedProgram<'_>,
     function: &Function,
-    scrutinee: BindingId,
+    scrutinee: MatchInput,
     arms: &[MatchArm],
     bindings: &[Option<ParameterTy>],
+    expressions: &[Option<ValueTy>],
     span: Span,
 ) -> Result<(), Box<Diagnostic>> {
     program.work().debit(1, span, "enum match type")?;
-    let Some(ParameterTy::Value(ValueTy::Owned(AggregateTy::Enum(enumeration)))) =
-        bindings.get(scrutinee.0).copied().flatten()
-    else {
-        return Err(error(
-            "E0300",
-            "match requires a by-value enum binding",
-            span,
-        ));
+    let input = match scrutinee {
+        MatchInput::Binding(binding) => bindings.get(binding.0).copied().flatten(),
+        MatchInput::Value(value) => expressions
+            .get(value.0)
+            .copied()
+            .flatten()
+            .map(ParameterTy::Value),
+    };
+    let Some(ParameterTy::Value(ValueTy::Owned(AggregateTy::Enum(enumeration)))) = input else {
+        return Err(match scrutinee {
+            MatchInput::Binding(_) => {
+                error("E0300", "match requires a by-value enum binding", span)
+            }
+            MatchInput::Value(value) => error(
+                "E0300",
+                "match requires an enum value",
+                function
+                    .expressions
+                    .get(value.0)
+                    .ok_or_else(|| paid_state(span))?
+                    .span,
+            ),
+        });
     };
     let declared = program.index().enum_view(enumeration)?;
     let variants = declared.variant_count();
@@ -3921,10 +4272,29 @@ fn check_body(
         }
         let root = match statement.kind {
             StmtKind::BorrowLet { .. } => None,
-            StmtKind::BorrowElementLet { index, .. } => Some(index),
-            StmtKind::Match { .. } => None,
+            StmtKind::BorrowElementLet {
+                index, range_end, ..
+            } => {
+                for root in [Some(index), range_end].into_iter().flatten() {
+                    expression_type(
+                        program,
+                        function,
+                        root,
+                        &bindings,
+                        &mut expressions,
+                        &mut projections,
+                        &mut borrow_projections,
+                        paid.as_deref_mut(),
+                    )?;
+                }
+                None
+            }
+            StmtKind::Match { scrutinee, .. } => match scrutinee {
+                MatchInput::Binding(_) => None,
+                MatchInput::Value(input) => Some(input),
+            },
             StmtKind::ForRange { start, end, .. } => {
-                for root in [start, end] {
+                for root in start.into_iter().chain([end]) {
                     expression_type(
                         program,
                         function,
@@ -3996,6 +4366,7 @@ fn check_body(
             StmtKind::DestructureRecord {
                 record,
                 ref fields,
+                rest,
                 init,
             } => {
                 let actual = expressions[init.0].expect("typed record pattern initializer");
@@ -4011,7 +4382,17 @@ fn check_body(
                 let declared = program.records().get(record.0).ok_or_else(|| {
                     error("E0500", "invalid record pattern identity", statement.span)
                 })?;
-                if fields.len() != declared.fields.len() {
+                if let Some(at) = rest {
+                    // Count and emit passes each walk the declaration and
+                    // compare the named fields before retiring the rest.
+                    program.work().debit(
+                        (declared.fields.len() as u64 + 1)
+                            .saturating_mul(fields.len() as u64 + 1)
+                            .saturating_mul(3),
+                        at,
+                        "record pattern omitted fields",
+                    )?;
+                } else if fields.len() != declared.fields.len() {
                     return Err(error(
                         "E0300",
                         "record pattern must bind every field",
@@ -4065,6 +4446,7 @@ fn check_body(
                     scrutinee,
                     arms,
                     &bindings,
+                    &expressions,
                     statement.span,
                 )?;
                 if let Some(paid) = paid.as_deref() {
@@ -4085,6 +4467,7 @@ fn check_body(
                 kind,
                 place,
                 index,
+                range_end,
                 borrow_span,
                 annotation,
             } => {
@@ -4096,29 +4479,40 @@ fn check_body(
                     ));
                 }
                 let whole = borrow_type(function, kind, place, borrow_span, &bindings)?;
-                let ParameterTy::Reference {
-                    referent: BorrowedTy::Exact(AggregateTy::OwnedRecordVector(record)),
-                    ..
-                } = whole
-                else {
-                    return Err(error(
-                        "E0300",
-                        "local element references require a concrete non-Copy record vector",
-                        borrow_span,
-                    ));
-                };
-                if program.admission() != SourceAdmission::OwnedVectorPipeline
-                    || !program.index().is_owned_vector_candidate_pipeline()
-                {
-                    return Err(error(
-                        "E0300",
-                        "local element references require checked owned vector source",
-                        borrow_span,
-                    ));
-                }
-                let actual = ParameterTy::Reference {
-                    referent: BorrowedTy::Exact(AggregateTy::Record(record)),
-                    kind,
+                let actual = if let Some(end) = range_end {
+                    if expressions[end.0] != Some(ValueTy::Scalar(Ty::I32)) {
+                        return Err(error(
+                            "E0300",
+                            "slice end must be i32",
+                            function.expressions[end.0].span,
+                        ));
+                    }
+                    range_type(whole, borrow_span)?
+                } else {
+                    let ParameterTy::Reference {
+                        referent: BorrowedTy::Exact(AggregateTy::OwnedRecordVector(record)),
+                        ..
+                    } = whole
+                    else {
+                        return Err(error(
+                            "E0300",
+                            "local element references require a concrete non-Copy record vector",
+                            borrow_span,
+                        ));
+                    };
+                    if program.admission() != SourceAdmission::OwnedVectorPipeline
+                        || !program.index().is_owned_vector_candidate_pipeline()
+                    {
+                        return Err(error(
+                            "E0300",
+                            "local element references require checked owned vector source",
+                            borrow_span,
+                        ));
+                    }
+                    ParameterTy::Reference {
+                        referent: BorrowedTy::Exact(AggregateTy::Record(record)),
+                        kind,
+                    }
                 };
                 if annotation.is_some_and(|expected| expected != actual) {
                     return Err(error(
@@ -4143,19 +4537,69 @@ fn check_body(
                 place,
                 borrow_span,
                 annotation,
+                selector,
             } => {
                 let mut actual = borrow_type(function, kind, place, borrow_span, &bindings)?;
                 let root = match place {
                     BorrowPlace::Owner(id) | BorrowPlace::Forwarded(id) => id,
                 };
-                if let Some(projection) = local_borrow_projection(
-                    program,
-                    function,
-                    root,
-                    borrow_span,
-                    &bindings,
-                    paid.as_deref_mut(),
-                )? {
+                let projection = if let Some((target, argument)) = selector {
+                    if let Some((base, fields)) = local_fields(program, function, argument)? {
+                        Some(projection_with_result(
+                            program,
+                            function,
+                            root,
+                            base,
+                            fields,
+                            &bindings,
+                            paid.as_deref_mut(),
+                            Some((target, kind)),
+                        )?)
+                    } else {
+                        if program.signatures()[target.0].params.as_slice() != [actual] {
+                            return Err(error(
+                                "E0300",
+                                "borrowed argument must match the reference parameter exactly",
+                                borrow_span,
+                            ));
+                        }
+                        let selected = selection(program.index(), program.work(), target)?
+                            .ok_or_else(|| {
+                                error("E0500", "missing reference result", borrow_span)
+                            })?;
+                        let mut projection =
+                            checked_selection(program, target, &selected, paid.as_deref_mut())?;
+                        if let Some(path) = projection.as_mut() {
+                            path.base = match place {
+                                BorrowPlace::Owner(binding) => AccessBase::Owner(binding),
+                                BorrowPlace::Forwarded(binding) => {
+                                    let Some(ParameterTy::Reference { kind, .. }) =
+                                        bindings[binding.0]
+                                    else {
+                                        return Err(error(
+                                            "E0312",
+                                            "reborrow requires a reference",
+                                            borrow_span,
+                                        ));
+                                    };
+                                    AccessBase::Reference { binding, kind }
+                                }
+                            };
+                        }
+                        actual = selected.result;
+                        projection
+                    }
+                } else {
+                    local_borrow_projection(
+                        program,
+                        function,
+                        root,
+                        borrow_span,
+                        &bindings,
+                        paid.as_deref_mut(),
+                    )?
+                };
+                if let Some(projection) = projection {
                     let selected = projection.field;
                     let ValueTy::Owned(field) =
                         program.records()[selected.record.0].fields[selected.index].ty
@@ -4179,23 +4623,30 @@ fn check_body(
                     };
                     statement_projections[block.0][index] = Some(projection);
                 }
-                if let ParameterTy::Reference {
-                    referent: BorrowedTy::ScalarSlice(_) | BorrowedTy::RecordSlice(_),
-                    ..
-                } = actual
-                {
-                    return Err(error(
-                        "E0300",
-                        "local references require a complete value",
-                        borrow_span,
-                    ));
-                }
-                if annotation.is_some_and(|expected| expected != actual) {
-                    return Err(error(
-                        "E0300",
-                        "reference annotation does not match its initializer",
-                        borrow_span,
-                    ));
+                if let Some(expected) = annotation {
+                    // A named view can narrow an array or buffer to a slice.
+                    // It cannot recover a container or change the requested permission.
+                    match (actual, expected) {
+                        (
+                            ParameterTy::Reference {
+                                referent: authority,
+                                kind: granted,
+                            },
+                            ParameterTy::Reference {
+                                referent: target,
+                                kind: requested,
+                            },
+                        ) if granted == requested && target.accepts(authority) => {
+                            actual = expected;
+                        }
+                        _ => {
+                            return Err(error(
+                                "E0300",
+                                "reference annotation does not match its initializer",
+                                borrow_span,
+                            ));
+                        }
+                    }
                 }
                 bindings[binding.0] = Some(actual);
                 #[cfg(test)]
@@ -4293,13 +4744,6 @@ fn check_body(
                 }
                 let expected =
                     program.records()[projection.field.record.0].fields[projection.field.index].ty;
-                if !matches!(expected, ValueTy::Scalar(_)) {
-                    return Err(error(
-                        "E0305",
-                        "aggregate field replacement is unavailable; replace the whole root",
-                        target_span,
-                    ));
-                }
                 let actual = expressions[value.0].expect("typed field assignment");
                 if expected != actual {
                     return Err(mismatch(
@@ -4368,6 +4812,10 @@ fn check_body(
             }
             StmtKind::Expr(_) => {}
             StmtKind::Return(value) => {
+                if let Some(selected) = selection(program.index(), program.work(), function.id)? {
+                    statement_projections[block.0][index] =
+                        checked_selection(program, function.id, &selected, paid.as_deref_mut())?;
+                }
                 let actual = value.map_or(
                     ValueTy::Scalar(Ty::Unit),
                     returned_value_lookup(&expressions),
@@ -4403,27 +4851,45 @@ fn check_body(
                 end,
                 body,
             } => {
-                let expected = expressions[start.0].expect("typed range bound");
-                if !matches!(expected, ValueTy::Scalar(ty) if ty.integer_bits().is_some()) {
-                    return Err(diagnostic(
-                        "E0300",
-                        "type",
-                        "range bounds require matching integer types",
-                        Some(function.expressions[start.0].span),
-                    ));
-                }
-                for root in [start, end] {
-                    let actual = expressions[root.0].expect("typed range bound");
-                    if actual != expected {
-                        return Err(mismatch(
-                            program,
-                            expected,
-                            actual,
-                            function.expressions[root.0].span,
+                let item = if let Some(start) = start {
+                    let expected = expressions[start.0].expect("typed range bound");
+                    if !matches!(expected, ValueTy::Scalar(ty) if ty.integer_bits().is_some()) {
+                        return Err(diagnostic(
+                            "E0300",
+                            "type",
+                            "range bounds require matching integer types",
+                            Some(function.expressions[start.0].span),
                         ));
                     }
-                }
-                bindings[binding.0] = Some(ParameterTy::Value(expected));
+                    for root in [start, end] {
+                        let actual = expressions[root.0].expect("typed range bound");
+                        if actual != expected {
+                            return Err(mismatch(
+                                program,
+                                expected,
+                                actual,
+                                function.expressions[root.0].span,
+                            ));
+                        }
+                    }
+                    expected
+                } else {
+                    let expr = &function.expressions[end.0];
+                    let ExprKind::ArrayLength { base, base_span } = expr.kind else {
+                        return Err(error("E0500", "invalid collection length", expr.span));
+                    };
+                    program
+                        .work()
+                        .debit(1, base_span, "collection element type")?;
+                    if let Some(projection) = &projections[end.0] {
+                        let field = projection.field;
+                        let ty = program.records()[field.record.0].fields[field.index].ty;
+                        projected_element(ty, false, base_span)?.expect("indexed collection")
+                    } else {
+                        array_access(function, base, base_span, &bindings)?.1
+                    }
+                };
+                bindings[binding.0] = Some(ParameterTy::Value(item));
                 assert_eq!(
                     loop_id.0, body.0,
                     "resolved range loop ID is its unique body block"

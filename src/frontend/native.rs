@@ -14,6 +14,7 @@ use std::{
 const LLVM_VERSION: &str = "19.1.7";
 const TARGET: &str = NativeBuildSettings::new(false).target_triple();
 const RUNTIME: &str = include_str!("../../native/typed_preview.c");
+const FUNCTION_PROFILE: &str = include_str!("../../native/function_profile.c");
 const TERMINATION_RUNTIME: &str = include_str!("../../native/typed_termination.c");
 const CHARACTER_RUNTIME: &str = include_str!("../../native/typed_character.c");
 const FLOAT_RUNTIME: &str = include_str!("../../native/typed_float.c");
@@ -34,6 +35,11 @@ const FLOAT_FORMAT: &[u8] = &[];
 const INTEGER128_RUNTIME: &str = include_str!("../../native/typed_integer128.c");
 const BYTEBUF_RUNTIME: &str = include_str!("../../native/typed_bytebuf.c");
 const BYTEBUF_CORE: &str = include_str!("../../native/experimental_bytebuf.c");
+const CHILD_CORE: &str = include_str!("../../native/experimental_child.c");
+const SQLITE_CORE: &str = include_str!("../../native/experimental_sqlite.c");
+const TLS_CORE: &str = include_str!("../../native/experimental_tls.c");
+const CONNECT_CORE: &str = include_str!("../../native/experimental_connect.c");
+const TCP_CORE: &str = include_str!("../../native/experimental_tcp.c");
 const FILE_CORE: &str = include_str!("../../native/experimental_files.c");
 const ARGUMENT_CORE: &str = include_str!("../../native/experimental_arguments.c");
 const BYTEBUF_HEADER: &str = include_str!("../../native/experimental_bytebuf.h");
@@ -525,6 +531,39 @@ fn compile_inner(
         fs::write(workspace.0.join("experimental_files.c"), FILE_CORE).map_err(io)?;
         fs::write(workspace.0.join("experimental_arguments.c"), ARGUMENT_CORE).map_err(io)?;
         fs::write(workspace.0.join("typed_bytebuf.c"), BYTEBUF_RUNTIME).map_err(io)?;
+        let uses_file_op = |codes: &[i32]| {
+            ["__oxid_file_delivery", "__oxid_file_delivery_hosted"]
+                .iter()
+                .any(|helper| {
+                    codes
+                        .iter()
+                        .any(|code| module.contains(&format!("call i32 @{helper}(i32 {code},")))
+                })
+        };
+        let child = if uses_file_op(&[23, 24, 25]) {
+            fs::write(workspace.0.join("experimental_child.c"), CHILD_CORE).map_err(io)?;
+            "#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#define OXID_CHILD_RUNTIME 1\n"
+        } else {
+            ""
+        };
+        let sqlite = if uses_file_op(&[16, 17, 18, 19, 20, 21, 22]) {
+            fs::write(workspace.0.join("experimental_sqlite.c"), SQLITE_CORE).map_err(io)?;
+            "#define OXID_SQLITE_RUNTIME 1\n"
+        } else {
+            ""
+        };
+        let tcp = if uses_file_op(&[13, 14, 15, 26, 27, 28, 29, 30]) {
+            fs::write(workspace.0.join("experimental_connect.c"), CONNECT_CORE).map_err(io)?;
+            fs::write(workspace.0.join("experimental_tcp.c"), TCP_CORE).map_err(io)?;
+            if uses_file_op(&[15, 28, 29, 30]) {
+                fs::write(workspace.0.join("experimental_tls.c"), TLS_CORE).map_err(io)?;
+                "#define OXID_TCP_RUNTIME 1\n#define OXID_TLS_RUNTIME 1\n"
+            } else {
+                "#define OXID_TCP_RUNTIME 1\n"
+            }
+        } else {
+            ""
+        };
         let arguments = if module.contains("declare i32 @__oxid_environment_bytes(") {
             "#define OXID_READ_ENVIRONMENT 1\n#include \"experimental_arguments.c\"\n"
         } else if module.contains("declare void @__oxid_arguments_start(i32, ptr)") {
@@ -571,7 +610,7 @@ fn compile_inner(
         };
         fs::write(
             workspace.0.join("runtime.c"),
-            format!("{record_schemas}{owned_vectors}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
+            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{child}{record_schemas}{owned_vectors}{sqlite}{tcp}{RUNTIME}\n#include \"typed_bytebuf.c\"\n{arguments}"),
         )
         .map_err(io)?;
     }
@@ -652,6 +691,20 @@ fn compile_inner(
         runtime.push('\n');
         runtime.push_str(FLOAT_RUNTIME);
         fs::write(path, runtime).map_err(io)?;
+    }
+    if settings.instrument_functions() {
+        if !cfg!(target_os = "linux") {
+            return Err(failure("function profiling currently requires Linux"));
+        }
+        let path = workspace.0.join("runtime.c");
+        let mut runtime = fs::read_to_string(&path).map_err(io)?;
+        runtime.push('\n');
+        runtime.push_str(FUNCTION_PROFILE);
+        fs::write(
+            path,
+            format!("#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n{runtime}"),
+        )
+        .map_err(io)?;
     }
     let args = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
     let invoke = |path: &Path, values: Vec<OsString>| {
@@ -767,6 +820,11 @@ fn compile_inner(
             "executable",
         ])
     };
+    if cfg!(target_os = "linux")
+        && (termination || module.contains("declare void @__oxid_bytebuf_start()"))
+    {
+        link.push(OsString::from("-pthread"));
+    }
     if cfg!(target_os = "macos") && settings.reproducible() {
         // Keep archive-member debug maps independent of the private workspace.
         link.push(OsString::from("-Wl,-oso_prefix,."));
@@ -778,9 +836,18 @@ fn compile_inner(
         } else {
             "-Wl,--gc-sections"
         }));
-    }
-    if float_operations {
-        link.push(OsString::from("-lm"));
+        // Hardware floating-point arithmetic often needs no math library.
+        // Keep libm for unresolved calls such as fmod, and restore the
+        // linker's original policy before Clang adds its system libraries.
+        if cfg!(target_os = "linux") {
+            link.extend(args(&[
+                "-Wl,--push-state,--as-needed",
+                "-lm",
+                "-Wl,--pop-state",
+            ]));
+        } else {
+            link.push(OsString::from("-lm"));
+        }
     }
     let (link_tool, link) =
         link_tool_and_args(&clang, &lld, NativeBuildSettings::windows_msvc_host(), link);

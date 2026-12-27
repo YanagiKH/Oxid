@@ -104,6 +104,7 @@ class CurrentByteFixtureInventory(unittest.TestCase):
                          'portable vector fixture registration differs')
             copies = verify_repo.copy_record_fixture_data_sources(root)
             gate.require(copies == {root / 'tests/fixtures/copy_records/all_scalars.ox',
+                                    root / 'tests/fixtures/copy_records/linked_fields.ox',
                                     root / 'tests/fixtures/copy_records/wide_unicode.ox'}
                          and not copies & (current | previous | vectors),
                          'portable Copy fixture registration differs')

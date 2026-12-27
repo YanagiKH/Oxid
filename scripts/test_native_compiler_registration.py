@@ -22,8 +22,84 @@ MEMBERS = (
     "compiler/native/src/lexer.ox", "compiler/native/src/headers.ox",
     "compiler/native/src/parser.ox", "compiler/native/src/emit.ox",
     "compiler/native/src/delivery.ox", "compiler/native/src/vector_schema.ox",
+    "compiler/native/src/decimal.ox",
 )
 REJECT_NAMES = {
+    "float-mixed",
+    "float-integer",
+    "float-mixed-int",
+    "float-comparison",
+    "float-bool",
+    "float-unsupported",
+    "float-nonfloat-bits",
+    "float-wrong-width",
+    "float-signed-bits",
+    "float-constructor",
+    "float-arguments",
+    "float-root-argument",
+    "float-bit-and",
+    "float-shift",
+    "float-negate-bits",
+    "float-overflow-single",
+    "float-overflow-double",
+    "float-overflow-exponent",
+    "float-fraction",
+    "float-exponent-empty",
+    "float-exponent-sign",
+    "float-suffix-bad",
+    "float-separators",
+    "float-repeat",
+    "float-ungrouped",
+    "float-integer-postfix",
+    "float-array-types",
+    "float-cast-integer",
+    "float-bad-slice",
+    "float-assign-width",
+    "float-bad-index",
+    "float-bad-cast",
+    "float-array-mixed",
+    "float-vector-width",
+    "i8-out-of-range",
+    "i8-below-range",
+    "i8-mixed",
+    "i8-bad-suffix",
+    "i16-out-of-range",
+    "i16-below-range",
+    "i16-mixed",
+    "i16-bad-suffix",
+    "u16-out-of-range",
+    "u16-below-range",
+    "u16-mixed",
+    "u16-bad-suffix",
+    "u64-literal-range",
+    "u64-long-literal",
+    "u64-suffix",
+    "u64-negation",
+    "u64-mixed-width",
+    "u64-mixed-sign",
+    "array-field-index-type",
+    "array-field-store-type",
+    "array-field-borrow-read",
+    "array-field-borrow-write",
+    "array-field-move-index",
+    "array-field-move-store",
+    "array-field-immutable",
+    "array-field-shared",
+    "local-slice-replace-owner",
+    "local-slice-grow-vector",
+    "local-slice-replace-buffer",
+    "local-slice-move-owner",
+    "local-slice-write-owner",
+    "local-slice-read-owner",
+    "local-slice-read-parent",
+    "local-slice-write-parent",
+    "local-slice-escalate",
+    "local-slice-missing-deref",
+    "local-slice-wrong-type",
+    "local-slice-bad-bound",
+    "local-slice-mutable-binding",
+    "local-slice-escape",
+    "local-slice-stale-after-call",
     "shift-bool-count",
     "shift-character-value",
     "shift-separated-angle",
@@ -116,7 +192,12 @@ REJECT_NAMES = {
     "record-field-write-after-rhs-move",
     "copy-record-array-field",
     "owned-record-array-field-replacement",
-    "enum-match-requires-binding",
+    "enum-input-not-enum",
+    "enum-input-wrong-enum",
+    "enum-input-moved",
+    "enum-input-reuse",
+    "enum-input-alias",
+    "enum-input-missing-arm",
     "enum-wildcard-payload-rejected",
     "enum-return-type-mismatch",
     "enum-duplicate-variant",
@@ -212,12 +293,12 @@ class NativeCompilerRegistration(unittest.TestCase):
 
     def test_all_subject_cases_and_rejections_remain_active_data(self):
         cases, sources = data.load_cases(self.root)
-        self.assertEqual(len(cases), 359)
+        self.assertEqual(len(cases), 666)
         self.assertEqual(set(sources), {case["name"] for case in cases})
         self.assertEqual({case["name"] for case in cases if case["kind"] == "reject"}, REJECT_NAMES)
         self.assertEqual({kind: sum(case["kind"] == kind for case in cases)
                           for kind in ("value", "reject", "runtime")},
-                         {"value": 147, "reject": 137, "runtime": 75})
+                         {"value": 316, "reject": 217, "runtime": 133})
         self.assertEqual(len([case for case in cases if "file" in case]), 11)
         self.assertEqual(data.fixture_data_sources(self.root),
                          {self.root / row[0] for row in data.FIXTURE_INPUTS})
@@ -247,6 +328,10 @@ class NativeCompilerRegistration(unittest.TestCase):
                         (("../unregistered.ox", 1, "0" * 64), *data.FIXTURE_INPUTS[1:])):
             with self.subTest(bank=changed), patch.object(data, "FIXTURE_INPUTS", changed):
                 with self.assertRaisesRegex(RuntimeError, "inventory"):
+                    data.fixture_data_sources(self.root)
+        for length in [0, 128 * 1024 + 1]:
+            with patch.object(data, "CASES_JSON", (data.CASES_JSON[0], length, data.CASES_JSON[2])):
+                with self.assertRaisesRegex(RuntimeError, "manifest identity"):
                     data.fixture_data_sources(self.root)
         with patch.object(data, "CASES_JSON", ("compiler/native/tests/unregistered.json", 1, "0" * 64)):
             with self.assertRaisesRegex(RuntimeError, "manifest identity"):

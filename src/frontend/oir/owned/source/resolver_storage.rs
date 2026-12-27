@@ -445,9 +445,9 @@ pub(super) fn compare(
     right: Span,
 ) -> Result<Ordering, Box<Diagnostic>> {
     let sources = index.sources();
-    let left = sources.text(left)?.as_bytes();
+    let left_bytes = sources.text(left)?.as_bytes();
     let right_bytes = sources.text(right)?.as_bytes();
-    for (&a, &b) in left.iter().zip(right_bytes) {
+    for (&a, &b) in left_bytes.iter().zip(right_bytes) {
         work.debit(1, right, "paid resolver name byte")?;
         match a.cmp(&b) {
             Ordering::Equal => (),
@@ -455,7 +455,12 @@ pub(super) fn compare(
         }
     }
     work.debit(1, right, "paid resolver name length")?;
-    Ok(left.len().cmp(&right_bytes.len()))
+    // An implicit payload is private to this operator. Consecutive `?`
+    // bindings nest, and must not shadow one another or a user name.
+    if left_bytes == b"?" && right_bytes == b"?" {
+        return Ok((left.file.0, left.start).cmp(&(right.file.0, right.start)));
+    }
+    Ok(left_bytes.len().cmp(&right_bytes.len()))
 }
 impl PaidScope {
     pub(super) fn new(

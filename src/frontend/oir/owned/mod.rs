@@ -384,6 +384,32 @@ enum OwnedInstruction {
         field: FieldId,
         value: Operand,
     },
+    /// Transfer one non-Copy field of an owner to a fresh temporary.
+    /// The field and its ancestors remain unavailable until restored.
+    MoveFieldInitialize {
+        destination: OwnerPlaceId,
+        base: AccessBase,
+        path: Vec<FieldId>,
+    },
+    /// Read a nonempty path to a Copy record without moving its parent.
+    CopyFieldInitialize {
+        destination: OwnerPlaceId,
+        base: AccessBase,
+        path: Vec<FieldId>,
+    },
+    /// Replace one Copy field through a writable path. Retain the source.
+    CopyFieldWrite {
+        base: AccessBase,
+        path: Vec<FieldId>,
+        source: OwnerPlaceId,
+    },
+    /// Consume a temporary into an initialized field after validating the
+    /// complete incoming value. A replacement never moves its parent.
+    ReplaceField {
+        base: AccessBase,
+        path: Vec<FieldId>,
+        source: OwnerPlaceId,
+    },
     /// A finite checked record copied from a vector element into a new owner.
     CopyIndexInitialize {
         destination: OwnerPlaceId,
@@ -436,6 +462,12 @@ enum OwnedInstruction {
         loan: LoanId,
     },
     AcquireLocalBorrow(LoanId),
+    /// A half-open subview whose offsets are evaluated once, at the binding.
+    AcquireLocalRange {
+        loan: LoanId,
+        start: Operand,
+        end: Operand,
+    },
     /// Captures one initialized non-Copy record cell without moving its owner.
     AcquireLocalElementBorrow {
         loan: LoanId,
@@ -500,6 +532,7 @@ enum Malformed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Violation {
     Unavailable,
+    MissingField,
     Lifetime,
     Initialization,
     Permission,

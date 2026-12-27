@@ -111,7 +111,7 @@ impl<'s> SourceOwner<'s> {
         }
         Ok(None)
     }
-    pub(super) fn as_project(self) -> Option<&'s ProjectSources> {
+    pub(in crate::frontend) fn as_project(self) -> Option<&'s ProjectSources> {
         match self.kind {
             Kind::Project(p) | Kind::Package(p, _) => Some(p),
             Kind::Original { .. } => None,
@@ -344,6 +344,7 @@ impl<'s> SourceOwner<'s> {
                             ast::StmtKind::DestructureRecord { .. }
                             | ast::StmtKind::FieldAssign { .. }
                             | ast::StmtKind::IndexAssign { .. }
+                            | ast::StmtKind::ForRange { .. }
                             | ast::StmtKind::Match { .. } => owned = true,
                             _ => (),
                         }

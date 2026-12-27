@@ -7,9 +7,14 @@ fn requested_port(valid: bool) -> Option<i32> {
     return Option::<i32>::None;
 }
 
+fn checked_port(valid: bool) -> Result<i32, i32> {
+    let number = ok_or(requested_port(valid), 1)?;
+    if number < 1 || number > 65535 { return Result::<i32, i32>::Err(2); }
+    return Result::<i32, i32>::Ok(number);
+}
+
 fn main() -> i32 {
-    let port = ok_or(requested_port(true), 1);
-    match port {
+    match checked_port(true) {
         Result::Ok(number) => { return number; },
         Result::Err(code) => { return 0 - code; },
     }

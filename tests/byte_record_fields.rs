@@ -112,7 +112,7 @@ fn byte_record_restrictions_and_overlapping_loans_are_preserved() {
         ("struct R{bytes:[u8;1]}fn main()->i32{let r=R{bytes:[1]};return 0;}", "E0300"),
         ("struct R{bytes:[u8;0]}fn main()->i32{let r=R{bytes:[]};return 0;}", "E0300"),
         ("struct R{value:u8}fn main()->i32{let r=R{value:byte(1)};let next=r;let b=r.value;return b.to_i32();}", "E0310"),
-        ("struct R{bytes:[u8;1]}fn main()->i32{let r=R{bytes:[byte(1)]};let extracted=r.bytes;return 0;}", "E0305"),
+        ("struct R{bytes:[u8;1]}fn main()->i32{let r=R{bytes:[byte(1)]};let extracted=r.bytes;return r.bytes.len();}", "E0310"),
         ("struct R{bytes:[u8;1]}fn main()->i32{let r=R{bytes:[byte(1)]};let i=byte(0);let b=r.bytes[i];return b.to_i32();}", "E0300"),
         ("struct R{a:[u8;1],b:[u8;1]}fn use_both(a:&mut[u8],b:&[u8])->i32{return b.len();}fn main()->i32{let mut r=R{a:[byte(0)],b:[byte(1)]};return use_both(&mut r.a,&r.a);}", "E0311"),
         ("struct R{bytes:[u8;1]}fn exact(bytes:&[u8;1])->i32{return bytes.len();}fn main()->i32{let r=R{bytes:[byte(1)]};return exact(&r.bytes);}", "E0300"),
@@ -121,6 +121,7 @@ fn byte_record_restrictions_and_overlapping_loans_are_preserved() {
     ] {
         Package::new(&format!("{BYTE}{source}")).reject(code);
     }
+    Package::new(&format!("{BYTE}struct R{{bytes:[u8;1]}}fn main()->i32{{let r=R{{bytes:[byte(1)]}};let extracted=r.bytes;let first=extracted[0];return first.to_i32();}}")).run(None,1);
     Package::new("enum E{None}struct R{value:E}fn main()->i32{let record=R{value:E::None};let R{value}=record;match value{E::None=>{return 0;},}}")
         .run(None, 0);
 }

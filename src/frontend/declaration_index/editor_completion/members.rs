@@ -2,7 +2,7 @@
 //! session; neither spelling nor a numeric record ID is a cross-session identity.
 use super::*;
 use crate::frontend::parser::editor_query::{
-    members::{Fields, TypePath},
+    members::{Binding, Fields, Receiver, TypePath},
     EditorFile,
 };
 
@@ -124,6 +124,65 @@ impl<'a, 's> Namespace<'a, 's> {
         requester: ModuleId,
         path: TypePath,
     ) -> Result<Option<Record<'n, 's>>, Box<Diagnostic>> {
+        Ok(self
+            .member_target(requester, path, DeclarationKind::Record)?
+            .map(|row| Record {
+                owner: self.sources,
+                row,
+            }))
+    }
+
+    pub(in crate::frontend) fn member_receiver(
+        &self,
+        requester: ModuleId,
+        binding: Binding,
+    ) -> Result<Option<(ModuleId, Receiver, usize)>, Box<Diagnostic>> {
+        let call = match binding {
+            Binding::Direct(receiver, arity) => return Ok(Some((requester, receiver, arity))),
+            Binding::Call(call) => call,
+        };
+        let Some(target) = self.member_target(requester, call.callee, DeclarationKind::Function)?
+        else {
+            return Ok(None);
+        };
+        let project = self.sources.project();
+        let args = project.editor_files()[requester.0].arguments(
+            project.sources().get(call.callee.span().file),
+            call,
+            self.work,
+        )?;
+        let origin = target.module;
+        let name = target.declaration.name;
+        let result = project.editor_files()[origin.0].call_result(
+            project.sources().get(name.file),
+            name,
+            args,
+            call,
+            self.work,
+        )?;
+        Ok(result.map(|(receiver, arity)| (origin, receiver, arity)))
+    }
+
+    pub(in crate::frontend) fn returned_record<'n>(
+        &'n self,
+        requester: ModuleId,
+        origin: ModuleId,
+        path: TypePath,
+    ) -> Result<Option<Record<'n, 's>>, Box<Diagnostic>> {
+        // Resolve aliases at the declaration, but do not expose a private
+        // result type merely because the function itself is visible.
+        let Some(record) = self.member_record(origin, path)? else {
+            return Ok(None);
+        };
+        Ok((requester == origin || self.visible(record.row, requester)?).then_some(record))
+    }
+
+    fn member_target(
+        &self,
+        requester: ModuleId,
+        path: TypePath,
+        kind: DeclarationKind,
+    ) -> Result<Option<&Row>, Box<Diagnostic>> {
         let project = self.sources.project();
         let at = path.span();
         if at.file.0 != requester.0 {
@@ -140,12 +199,7 @@ impl<'a, 's> Namespace<'a, 's> {
         };
         let mut current = names.next()?;
         if current.is_none() {
-            return Ok(self
-                .local_type(requester, first, DeclarationKind::Record)?
-                .map(|row| Record {
-                    owner: self.sources,
-                    row,
-                }));
+            return self.local_type(requester, first, kind);
         }
         if source.text_at(first) != "crate" {
             return Err(bad(at));
@@ -155,15 +209,7 @@ impl<'a, 's> Namespace<'a, 's> {
         while let Some(segment) = current {
             let next = names.next()?;
             if next.is_none() {
-                let Some(row) =
-                    self.member_row(selected, segment, DeclarationKind::Record, requester)?
-                else {
-                    return Ok(None);
-                };
-                return Ok(Some(Record {
-                    owner: self.sources,
-                    row,
-                }));
+                return self.member_row(selected, segment, kind, requester);
             }
             let mut child = None;
             if first_segment {
@@ -222,9 +268,24 @@ impl<'a, 's> Namespace<'a, 's> {
     pub(in crate::frontend) fn member_fields<'n>(
         &'n self,
         record: Record<'_, '_>,
+        arity: usize,
     ) -> Result<Option<Fields<'n>>, Box<Diagnostic>> {
         let (file, source) = self.member_file(record)?;
-        file.member_fields(source, record.name(), self.work)
+        file.member_fields(source, record.name(), arity, self.work)
+    }
+    pub(in crate::frontend) fn projected_record<'n>(
+        &'n self,
+        parent: Record<'_, '_>,
+        path: TypePath,
+        requester: ModuleId,
+    ) -> Result<Option<Record<'n, 's>>, Box<Diagnostic>> {
+        self.member_file(parent)?;
+        // Resolve aliases where the field was declared. The resulting type
+        // must also be visible at the editing location.
+        let Some(child) = self.member_record(parent.module(), path)? else {
+            return Ok(None);
+        };
+        Ok(self.visible(child.row, requester)?.then_some(child))
     }
     pub(in crate::frontend) fn member_private_visible(
         &self,

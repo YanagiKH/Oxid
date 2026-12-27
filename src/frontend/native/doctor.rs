@@ -524,7 +524,7 @@ mod supported {
                         &super::super::NativeBuildSettings::new(false),
                     ))
                     .current_dir(&workspace.0),
-                TOOL_TIMEOUT,
+                BUILD_TIMEOUT,
             )?;
             artifact(&workspace.0.join("runtime.o"), false)?;
             Ok(format!(

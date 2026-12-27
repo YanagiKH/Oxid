@@ -161,7 +161,7 @@ fn builtin_std_paths_reused_as_types_calls_variants_or_detached_rows_fail_closed
     let path = program.imports[0].path;
     for statement in &mut program.functions[0].blocks[0].body {
         if let ast::StmtKind::Match { arms, .. } = &mut statement.kind {
-            arms[0].variant = path;
+            arms[0].variant = ast::MatchPattern::Named(path);
         }
     }
     reject_before_allocation(&project);

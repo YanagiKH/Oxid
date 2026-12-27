@@ -32,6 +32,8 @@ fn float_exact_memory_admission_precedes_any_argument_delivery() {
     let _scope = crate::program_arguments::install(vec!["oxid".into(), "hello".into()]).unwrap();
     for body in [
         "let n=0.5;",
+        "let values=[1,2,3,4];let n=1.0 / values.len().to_f64().sqrt();",
+        "let n=f64::from_bits(4602678819172646911u64+1u64);",
         "let bits=4602678819172646912u64;let n=f64::from_bits(bits);",
     ] {
         let checked = checked_enum_project(&format!("use std::env::arg_bytes;use std::env::ArgStatus;fn main()->f64{{{body}let mut bytes=b\"xxxxxx\";arg_bytes(1,&mut bytes);return n;}}"));

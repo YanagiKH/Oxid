@@ -10,10 +10,11 @@ mod verify;
 
 pub(in crate::frontend) use owned::debug::{DebugField, DebugRecord, DebugRecords};
 pub(in crate::frontend) use owned::process;
+pub(super) type FunctionCache = typeck::FunctionCache<owned::source::typeck::OwnedCache>;
 pub(super) use source::{
-    check_scalar_library, check_source, import_checked, import_produced,
-    record_projection_definition, CheckedScalarLibrary, CheckedSourceProgram, Imported,
-    ProcessFailure, IMPORT_BYTES,
+    check_scalar_library, check_session, check_source, import_checked, import_produced,
+    record_field_references, record_projection_definition, CheckedScalarLibrary,
+    CheckedSourceProgram, Imported, ProcessFailure, IMPORT_BYTES,
 };
 
 use super::{
@@ -760,6 +761,70 @@ impl Budget {
             .filter(|&n| n <= limit)
             .ok_or_else(|| OirFailure::new(FailureKind::ResourceLimit(name), stage, span))?;
         Ok(())
+    }
+}
+
+/// Charge each function to its declaring file, even if functions from
+/// different modules are interleaved. Raw verifier input has no authenticated
+/// module identity and uses a single bucket. The CFG bounds stay global.
+#[derive(Default)]
+struct ModuleBudgets {
+    first: Budget,
+    rest: Vec<Budget>,
+}
+
+impl ModuleBudgets {
+    fn module(
+        &mut self,
+        file: usize,
+        stage: &'static str,
+        span: Span,
+    ) -> Result<&mut Budget, OirFailure> {
+        if file == 0 {
+            return Ok(&mut self.first);
+        }
+        if file >= super::project::MAX_MODULES {
+            return Err(OirFailure::new(
+                FailureKind::ResourceLimit("modules"),
+                stage,
+                Some(span),
+            ));
+        }
+        if self.rest.len() < file {
+            self.rest.resize_with(file, Budget::default);
+        }
+        Ok(&mut self.rest[file - 1])
+    }
+
+    fn total(self, stage: &'static str, span: Option<Span>) -> Result<Budget, OirFailure> {
+        let mut total = self.first;
+        for module in self.rest {
+            Budget::add(
+                &mut total.locals,
+                module.locals,
+                2 * MAX_LOCALS,
+                "locals",
+                stage,
+                span,
+            )?;
+            Budget::add(
+                &mut total.assignments,
+                module.assignments,
+                2 * MAX_ASSIGNMENTS,
+                "assignments",
+                stage,
+                span,
+            )?;
+            Budget::add(
+                &mut total.blocks,
+                module.blocks,
+                MAX_BLOCKS,
+                "blocks",
+                stage,
+                span,
+            )?;
+        }
+        Ok(total)
     }
 }
 

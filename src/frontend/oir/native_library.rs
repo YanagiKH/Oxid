@@ -3,7 +3,10 @@
 use super::*;
 use crate::frontend::{
     declaration_index::{IndexLimits, WorkMeter},
-    native_library::{Delivery, Invocation, ScalarResult, BATCH_SYMBOL, CALLBACK_SYMBOL},
+    native_library::{
+        Delivery, Invocation, ScalarResult, BATCH_SYMBOL, CALLBACK_SYMBOL, HOST_SYMBOL,
+        OWNED_BATCH_SYMBOL, RELEASE_SYMBOL,
+    },
     project::budget::Allocator,
 };
 use std::mem::size_of;
@@ -20,7 +23,37 @@ struct LibraryBound {
     depth: usize,
     slots: usize,
     cyclic: bool,
+    calls_host: bool,
 }
+// Limit code growth from the second copy of a small, acyclic call graph.
+// This only controls specialization. Larger programs keep per-operation checks.
+const MAX_SPECIALIZED_COST: usize = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fuel {
+    Metered,
+    Prepaid,
+}
+impl Fuel {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Metered => "",
+            Self::Prepaid => "prepaid_",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BatchBudget {
+    fuel: usize,
+    covered_rows: usize,
+}
+
+struct BatchPlan {
+    covered_rows: usize,
+    reachable: [bool; MAX_FUNCTIONS],
+}
+
 struct Graph {
     incoming: [usize; MAX_NATIVE_BLOCKS],
     ready: [usize; MAX_NATIVE_BLOCKS],
@@ -45,6 +78,8 @@ struct FormatBank {
 #[allow(dead_code)]
 struct CompilerBank {
     graph: Graph,
+    host_functions: [Option<hir::DefId>; 8],
+    host_arguments: [&'static str; 4],
     bounds: [LibraryBound; MAX_FUNCTIONS],
     status: [i32; 5],
     format: FormatBank,
@@ -76,6 +111,14 @@ struct CompilerBank {
         usize,
     ); 2],
     batch_indices: [usize; 6],
+    batch_estimates: [usize; 6],
+    batch_budgets: [BatchBudget; 4],
+    batch_modes: [Fuel; 5],
+    batch_plan: BatchPlan,
+    plan_borrows: [&'static BatchPlan; 4],
+    dependency_order: [usize; MAX_FUNCTIONS],
+    order_iterator: std::iter::Rev<std::slice::Iter<'static, usize>>,
+    batch_labels: [&'static str; 5],
     batch_names: [&'static str; 3],
     call_inputs: [(&'static Function, &'static str, usize, usize); 2],
     node_inputs: [(&'static mut Sink<'static>, Span); 2],
@@ -148,7 +191,15 @@ fn cyclic(f: &Function, graph: &mut Graph, work: &WorkMeter) -> Result<bool, Box
     Ok(next != f.blocks.len())
 }
 
-fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Box<Diagnostic>> {
+fn admission(
+    program: &Program,
+    work: &WorkMeter,
+    origin: Span,
+    entry: hir::DefId,
+    host: Option<hir::DefId>,
+    invocation: Invocation,
+    plan: &mut BatchPlan,
+) -> Result<(), Box<Diagnostic>> {
     limit(
         program.functions.len(),
         MAX_FUNCTIONS,
@@ -228,6 +279,7 @@ fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Bo
     limit(locals, MAX_NATIVE_LOCALS, "aggregate locals", origin)?;
     // Allocation-free reverse topological admission. An unused recursive call
     // graph is rejected exactly as for the old bounded scalar native consumer.
+    let mut order = [0usize; MAX_FUNCTIONS];
     let mut complete = 0;
     while complete < program.functions.len() {
         let previous = complete;
@@ -253,6 +305,7 @@ fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Bo
                 depth: 1,
                 slots: f.slot_count(),
                 cyclic: cyclic(f, &mut graph, work)?,
+                calls_host: host == Some(f.id),
             };
             for block in &f.blocks {
                 visit(work, block.span)?;
@@ -264,6 +317,7 @@ fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Bo
                 {
                     let child = bounds[target.0];
                     bound.cyclic |= child.cyclic;
+                    bound.calls_host |= child.calls_host;
                     bound.cost = bound
                         .cost
                         .saturating_add(args.len())
@@ -282,11 +336,45 @@ fn admission(program: &Program, work: &WorkMeter, origin: Span) -> Result<(), Bo
             }
             limit(bound.depth, MAX_DEPTH, "call depth", f.span)?;
             limit(bound.slots, MAX_NATIVE_LOCALS, "live local slots", f.span)?;
+            order[complete] = f.id.0;
             bounds[f.id.0] = bound;
             complete += 1;
         }
         if previous == complete {
             return Err(error("scalar libraries do not support recursive call graphs, including unused functions and unchosen branches"));
+        }
+    }
+    if host.is_some() && !bounds[entry.0].calls_host {
+        return Err(error(
+            "the export must call the host function directly or through a helper",
+        ));
+    }
+    // The initial unit is charged by the caller. cost includes the frame,
+    // all blocks (both sides of branches), merges, arguments and all callees.
+    let root = bounds[entry.0];
+    if matches!(invocation.delivery, Delivery::Batch | Delivery::OwnedBatch)
+        && !root.cyclic
+        && root.cost <= MAX_SPECIALIZED_COST
+    {
+        plan.covered_rows = invocation.fuel / (1 + root.cost);
+        if plan.covered_rows > 0 {
+            // Admission visited callees first. Walk callers first now to
+            // specialize only the acyclic portion reachable from this export.
+            plan.reachable[entry.0] = true;
+            for &id in order[..complete].iter().rev() {
+                visit(work, origin)?;
+                if !plan.reachable[id] {
+                    continue;
+                }
+                for block in &program.functions[id].blocks {
+                    visit(work, block.span)?;
+                    if let TerminatorKind::Call { target, .. } =
+                        &block.terminator.as_ref().expect("verified terminator").kind
+                    {
+                        plan.reachable[target.0] = true;
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -356,7 +444,7 @@ fn module(
 ) -> Result<String, Box<Diagnostic>> {
     module_with_limits(
         witness,
-        entry,
+        (entry, None),
         sources,
         Invocation {
             fuel,
@@ -370,7 +458,7 @@ fn module(
 
 pub(in crate::frontend::oir) fn module_with_limits(
     witness: &VerifiedProgram,
-    entry: hir::DefId,
+    targets: (hir::DefId, Option<hir::DefId>),
     sources: &SourceMap,
     invocation: Invocation,
     limits: IndexLimits,
@@ -380,6 +468,32 @@ pub(in crate::frontend::oir) fn module_with_limits(
     crate::frontend::native_library::require_host()?;
     if invocation.fuel > execute::MAX_FUEL {
         return Err(error("library fuel exceeds the existing bounded maximum"));
+    }
+    let (entry, host) = targets;
+    if (invocation.delivery == Delivery::Host) != host.is_some() {
+        return Err(error(
+            "host function binding does not match the selected library ABI",
+        ));
+    }
+    if let Some(id) = host {
+        let target = witness
+            .program
+            .functions
+            .get(id.0)
+            .filter(|f| f.id == id && id != entry)
+            .ok_or_else(|| error("invalid sealed host function"))?;
+        if target.param_count != 1
+            || target
+                .locals
+                .first()
+                .is_none_or(|arg| arg.ty != hir::Ty::I32)
+            || target.result != hir::Ty::I32
+            || !sources.is_valid_span(target.span)
+        {
+            return Err(error(
+                "host function requires one i32 parameter and an i32 result",
+            ));
+        }
     }
     let root = witness
         .program
@@ -410,7 +524,19 @@ pub(in crate::frontend::oir) fn module_with_limits(
             .checked_sub(CONTROL_BYTES)
             .ok_or_else(|| error("library native carrier budget exceeded"))?,
     );
-    admission(&witness.program, work, root.span)?;
+    let mut plan = BatchPlan {
+        covered_rows: 0,
+        reachable: [false; MAX_FUNCTIONS],
+    };
+    admission(
+        &witness.program,
+        work,
+        root.span,
+        entry,
+        host,
+        invocation,
+        &mut plan,
+    )?;
     let mut count = Sink {
         text: None,
         length: 0,
@@ -419,7 +545,15 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let emitted = emit_library(&witness.program, entry, result, invocation, &mut count);
+    let emitted = emit_library(
+        &witness.program,
+        entry,
+        host,
+        result,
+        invocation,
+        &plan,
+        &mut count,
+    );
     if let Some(e) = count.failure {
         return Err(e);
     }
@@ -445,7 +579,15 @@ pub(in crate::frontend::oir) fn module_with_limits(
         origin: root.span,
         failure: None,
     };
-    let emitted = emit_library(&witness.program, entry, result, invocation, &mut render);
+    let emitted = emit_library(
+        &witness.program,
+        entry,
+        host,
+        result,
+        invocation,
+        &plan,
+        &mut render,
+    );
     if let Some(e) = render.failure {
         return Err(e);
     }
@@ -558,19 +700,38 @@ fn arithmetic_result(out: &mut Sink<'_>, f: &Function, n: usize) -> std::fmt::Re
     )
 }
 
-fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Result {
+fn function(
+    out: &mut Sink<'_>,
+    program: &Program,
+    f: &Function,
+    host: Option<hir::DefId>,
+    fuel: Fuel,
+) -> std::fmt::Result {
     out.node(f.span)?;
+    let prefix = fuel.prefix();
     let t = ty(f.result);
     write!(
         out,
-        "define internal {{ i32, {t} }} @__oxid_library_fn_{}(ptr %fuel",
+        "define internal {{ i32, {t} }} @__oxid_library_{prefix}fn_{}(ptr %fuel",
         f.id.0
     )?;
+    if host.is_some() {
+        out.write_str(", ptr %host, ptr %context")?;
+    }
     for (i, p) in f.locals.iter().take(f.param_count).enumerate() {
         out.node(p.span)?;
         write!(out, ", {} %v{i}", ty(p.ty))?;
     }
-    writeln!(out, ") noinline {{\nentry:")?;
+    let attribute = match fuel {
+        Fuel::Metered => "noinline",
+        Fuel::Prepaid => "inlinehint",
+    };
+    writeln!(out, ") {attribute} {{\nentry:")?;
+    if host == Some(f.id) {
+        // The result cell belongs to this invocation. Even a host that
+        // returns success without writing it cannot expose uninitialized IR.
+        return out.write_str(HOST_BODY);
+    }
     for (i, place) in f.places.iter().enumerate() {
         out.node(place.span)?;
         writeln!(out, "  %p{i} = alloca {}", ty(place.ty))?;
@@ -591,11 +752,15 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
                 b.value.local.0,
                 b.predecessor.0
             )?;
-            guard(out, f, i, 0, 1)?;
+            if fuel == Fuel::Metered {
+                guard(out, f, i, 0, 1)?;
+            }
         }
         for (j, statement) in block.statements.iter().enumerate() {
             out.node(statement.span())?;
-            guard(out, f, i, j + 1, 1)?;
+            if fuel == Fuel::Metered {
+                guard(out, f, i, j + 1, 1)?;
+            }
             match statement {
                 Statement::Assign(a) => assignment(out, f, a)?,
                 Statement::Initialize { place, value, .. }
@@ -616,7 +781,9 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
         } else {
             1
         };
-        guard(out, f, i, block.statements.len() + 1, cost)?;
+        if fuel == Fuel::Metered {
+            guard(out, f, i, block.statements.len() + 1, cost)?;
+        }
         if let TerminatorKind::Call {
             target,
             args,
@@ -628,9 +795,12 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
             let ct = ty(child.result);
             write!(
                 out,
-                "  %call{i} = call {{ i32, {ct} }} @__oxid_library_fn_{}(ptr %fuel",
+                "  %call{i} = call {{ i32, {ct} }} @__oxid_library_{prefix}fn_{}(ptr %fuel",
                 target.0
             )?;
+            if host.is_some() {
+                out.write_str(", ptr %host, ptr %context")?;
+            }
             for arg in args {
                 out.node(arg.span)?;
                 write!(out, ", {} %v{}", ty(f.locals[arg.local.0].ty), arg.local.0)?;
@@ -651,18 +821,129 @@ fn function(out: &mut Sink<'_>, program: &Program, f: &Function) -> std::fmt::Re
 
 // The host transfers one completion context for the whole call. All paths
 // after acceptance converge at finish; nothing accesses host storage later.
+// The public owner is a C struct (pointer, u64, pointer, function pointer).
+// On every admitted 64-bit host it has an 8-byte alignment. Keep the helper
+// private so static archives cannot interpose another library's batch code.
+fn emit_owned_batch(
+    out: &mut Sink<'_>,
+    root: &Function,
+    result: ScalarResult,
+    budget: BatchBudget,
+) -> std::fmt::Result {
+    emit_batch(out, root, result, budget, "internal ")?;
+    let arity = root.param_count;
+    writeln!(
+        out,
+        "%oxid_results = type {{ ptr, i64, ptr, ptr }}
+define internal void @__oxid_batch_finish(ptr %context, i32 %status, i64 %count) {{
+  ret void
+}}
+define internal i1 @__oxid_aligned_owner(ptr %owner) {{
+  %live = icmp ne ptr %owner, null
+  %addr = ptrtoint ptr %owner to i64
+  %bits = and i64 %addr, 7
+  %aligned = icmp eq i64 %bits, 0
+  %valid = and i1 %live, %aligned
+  ret i1 %valid
+}}
+define i32 @{RELEASE_SYMBOL}(ptr %owner) {{
+entry:
+  %valid = call i1 @__oxid_aligned_owner(ptr %owner)
+  br i1 %valid, label %inspect, label %reject
+inspect:
+  %record = load %oxid_results, ptr %owner, align 8
+  %data = extractvalue %oxid_results %record, 0
+  %rows = extractvalue %oxid_results %record, 1
+  %context = extractvalue %oxid_results %record, 2
+  %release = extractvalue %oxid_results %record, 3
+  %empty = icmp eq ptr %data, null
+  br i1 %empty, label %done, label %check
+check:
+  %missing = icmp eq ptr %release, null
+  br i1 %missing, label %reject, label %drop
+drop:
+  store %oxid_results zeroinitializer, ptr %owner, align 8
+  call void %release(ptr %context, ptr %data, i64 %rows)
+  br label %done
+done:
+  ret i32 0
+reject:
+  ret i32 4
+}}
+define i32 @{OWNED_BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %owner, ptr %allocate, ptr %release, ptr %context) {{
+entry:
+  %valid = call i1 @__oxid_aligned_owner(ptr %owner)
+  br i1 %valid, label %inspect, label %reject
+inspect:
+  %old = load ptr, ptr %owner, align 8
+  %occupied = icmp ne ptr %old, null
+  %no_alloc = icmp eq ptr %allocate, null
+  %no_release = icmp eq ptr %release, null
+  %missing = or i1 %no_alloc, %no_release
+  %invalid = or i1 %missing, %occupied
+  %oversize = icmp ugt i64 %rows, 1000000
+  %required = mul i64 %rows, {arity}
+  %wrong_count = icmp ne i64 %required, %arg_count
+  %bad_shape = or i1 %oversize, %wrong_count
+  %bad = or i1 %invalid, %bad_shape
+  br i1 %bad, label %reject, label %shape
+shape:
+  %empty = icmp eq i64 %rows, 0
+  br i1 %empty, label %done, label %validate
+validate:
+  %has_args = icmp ne i64 %arg_count, 0
+  %null = icmp eq ptr %args, null
+  %address = ptrtoint ptr %args to i64
+  %bits = and i64 %address, 3
+  %misaligned = icmp ne i64 %bits, 0
+  %unreadable = or i1 %null, %misaligned
+  %bad_input = and i1 %has_args, %unreadable
+  br i1 %bad_input, label %reject, label %reserve
+reserve:
+  %data = call ptr %allocate(ptr %context, i64 %rows)
+  %failed = icmp eq ptr %data, null
+  br i1 %failed, label %unavailable, label %invoke
+invoke:
+  %status = call i32 @{BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %data, ptr @__oxid_batch_finish, ptr null)
+  %ok = icmp eq i32 %status, 0
+  br i1 %ok, label %publish, label %discard
+discard:
+  call void %release(ptr %context, ptr %data, i64 %rows)
+  ret i32 %status
+publish:
+  %buffer = insertvalue %oxid_results zeroinitializer, ptr %data, 0
+  %sized = insertvalue %oxid_results %buffer, i64 %rows, 1
+  %tagged = insertvalue %oxid_results %sized, ptr %context, 2
+  %owned = insertvalue %oxid_results %tagged, ptr %release, 3
+  store %oxid_results %owned, ptr %owner, align 8
+  br label %done
+done:
+  ret i32 0
+reject:
+  ret i32 4
+unavailable:
+  ret i32 5
+}}"
+    )
+}
+
 fn emit_batch(
     out: &mut Sink<'_>,
     root: &Function,
     result: ScalarResult,
-    fuel: usize,
+    budget: BatchBudget,
+    linkage: &str,
 ) -> std::fmt::Result {
     let arity = root.param_count;
     let max_rows = i64::MAX as usize / size_of::<i32>() / arity.max(1);
-    let result_type = ty(root.result);
+    let BatchBudget { fuel, covered_rows } = budget;
+    emit_rows(out, root, result, fuel, Fuel::Metered)?;
+    if covered_rows > 0 {
+        emit_rows(out, root, result, fuel, Fuel::Prepaid)?;
+    }
     writeln!(
         out,
-        "define i32 @{BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %out, ptr %finish, ptr %context) {{
+        "define {linkage}i32 @{BATCH_SYMBOL}(ptr %args, i64 %arg_count, i64 %rows, ptr %out, ptr %finish, ptr %context) {{
 entry:
   %missing = icmp eq ptr %finish, null
   br i1 %missing, label %reject, label %accept
@@ -698,19 +979,83 @@ validate:
     } else {
         "%invalid"
     };
-    let charge = 1 + root.slot_count();
     writeln!(
         out,
         "  br i1 {invalid}, label %complete, label %begin
+begin:"
+    )?;
+    // Compare against a quotient so even a hostile row count cannot wrap.
+    // Never precharge part of a batch. If the bound is too large, the whole
+    // call takes the exact path, preserving short branches and partial output.
+    let (status, completed) = if covered_rows > 0 {
+        writeln!(
+            out,
+            "  %covered = icmp ule i64 %rows, {covered_rows}
+  br i1 %covered, label %prepaid, label %metered
+prepaid:
+  %fast = call {{ i32, i64 }} @__oxid_library_prepaid_rows(ptr %args, i64 %rows, ptr %out)
+  %fast_code = extractvalue {{ i32, i64 }} %fast, 0
+  %fast_count = extractvalue {{ i32, i64 }} %fast, 1
+  br label %complete
+metered:"
+        )?;
+        (
+            "[ %fast_code, %prepaid ], [ %slow_code, %metered ]",
+            "[ %fast_count, %prepaid ], [ %slow_count, %metered ]",
+        )
+    } else {
+        ("[ %slow_code, %begin ]", "[ %slow_count, %begin ]")
+    };
+    writeln!(
+        out,
+        "  %slow = call {{ i32, i64 }} @__oxid_library_rows(ptr %args, i64 %rows, ptr %out)
+  %slow_code = extractvalue {{ i32, i64 }} %slow, 0
+  %slow_count = extractvalue {{ i32, i64 }} %slow, 1
+  br label %complete
+complete:
+  %code = phi i32 [ 4, %accept ], [ 0, %shape ], [ 4, %validate ], {status}
+  %count = phi i64 [ 0, %accept ], [ 0, %shape ], [ 0, %validate ], {completed}
+  call void %finish(ptr %context, i32 %code, i64 %count)
+  ret i32 %code
+}}"
+    )
+}
+
+fn emit_rows(
+    out: &mut Sink<'_>,
+    root: &Function,
+    result: ScalarResult,
+    fuel: usize,
+    mode: Fuel,
+) -> std::fmt::Result {
+    let prefix = mode.prefix();
+    let arity = root.param_count;
+    let result_type = ty(root.result);
+    let charge = 1 + root.slot_count();
+    writeln!(out, "define internal {{ i32, i64 }} @__oxid_library_{prefix}rows(ptr %args, i64 %rows, ptr %out) {{
 begin:
   %fuel = alloca i64, align 8
   store i64 {fuel}, ptr %fuel, align 8
   br label %row
 row:
-  %index = phi i64 [ 0, %begin ], [ %next, %publish ]
-  %ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {charge})
-  br i1 %ready, label %invoke, label %complete
-invoke:
+  %index = phi i64 [ 0, %begin ], [ %next, %publish ]")?;
+    let (exhausted, count) = match mode {
+        Fuel::Metered => {
+            writeln!(
+                out,
+                "  %ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {charge})
+  br i1 %ready, label %invoke, label %complete"
+            )?;
+            ("[ 3, %row ], ", "[ %index, %row ], ")
+        }
+        Fuel::Prepaid => {
+            writeln!(out, "  br label %invoke")?;
+            ("", "")
+        }
+    };
+    writeln!(
+        out,
+        "invoke:
   %base = mul i64 %index, {arity}"
     )?;
     for i in 0..arity {
@@ -723,7 +1068,7 @@ invoke:
     }
     write!(
         out,
-        "  %answer = call {{ i32, {result_type} }} @__oxid_library_fn_{}(ptr %fuel",
+        "  %answer = call {{ i32, {result_type} }} @__oxid_library_{prefix}fn_{}(ptr %fuel",
         root.id.0
     )?;
     for i in 0..arity {
@@ -745,36 +1090,65 @@ publish:
             "%flag"
         }
     };
-    writeln!(out, "  %slot = getelementptr i32, ptr %out, i64 %index
+    writeln!(
+        out,
+        "  %slot = getelementptr i32, ptr %out, i64 %index
   store i32 {value}, ptr %slot, align 4
   %next = add i64 %index, 1
   %done = icmp eq i64 %next, %rows
   br i1 %done, label %complete, label %row
 complete:
-  %code = phi i32 [ 4, %accept ], [ 0, %shape ], [ 4, %validate ], [ {FUEL}, %row ], [ %status, %invoke ], [ 0, %publish ]
-  %count = phi i64 [ 0, %accept ], [ 0, %shape ], [ 0, %validate ], [ %index, %row ], [ %index, %invoke ], [ %next, %publish ]
-  call void %finish(ptr %context, i32 %code, i64 %count)
-  ret i32 %code
-}}")
+  %code = phi i32 {exhausted}[ %status, %invoke ], [ 0, %publish ]
+  %count = phi i64 {count}[ %index, %invoke ], [ %next, %publish ]
+  %partial = insertvalue {{ i32, i64 }} zeroinitializer, i32 %code, 0
+  %completed = insertvalue {{ i32, i64 }} %partial, i64 %count, 1
+  ret {{ i32, i64 }} %completed
+}}"
+    )
 }
+
+const HOST_BODY: &str = "  %result = alloca i32, align 4
+  store i32 0, ptr %result, align 4
+  %status = call i32 %host(ptr %context, i32 %v0, ptr %result)
+  %succeeded = icmp eq i32 %status, 0
+  br i1 %succeeded, label %done, label %failed
+failed:
+  ret { i32, i32 } { i32 5, i32 0 }
+done:
+  %value = load i32, ptr %result, align 4
+  %answer = insertvalue { i32, i32 } zeroinitializer, i32 %value, 1
+  ret { i32, i32 } %answer
+}
+";
 
 fn emit_library(
     program: &Program,
     entry: hir::DefId,
+    host: Option<hir::DefId>,
     result: ScalarResult,
     invocation: Invocation,
+    plan: &BatchPlan,
     out: &mut Sink<'_>,
 ) -> std::fmt::Result {
     writeln!(out, "; Oxid scalar library ABI 1\nsource_filename = \"oxid-library\"\ntarget triple = \"{}\"\ndeclare {{ i32, i1 }} @llvm.sadd.with.overflow.i32(i32, i32)\ndeclare {{ i32, i1 }} @llvm.ssub.with.overflow.i32(i32, i32)\ndeclare {{ i32, i1 }} @llvm.smul.with.overflow.i32(i32, i32)", crate::frontend::build_config::NativeBuildSettings::new(false).target_triple())?;
     out.write_str(DEBIT)?;
     for f in &program.functions {
-        function(out, program, f)?;
+        function(out, program, f, host, Fuel::Metered)?;
+        if plan.reachable[f.id.0] {
+            function(out, program, f, None, Fuel::Prepaid)?;
+        }
     }
     let root = &program.functions[entry.0];
     let Invocation { fuel, delivery } = invocation;
     out.write_str("define i32 @oxid_library_abi_version() {\nentry:\n  ret i32 1\n}\n")?;
+    let budget = BatchBudget {
+        fuel,
+        covered_rows: plan.covered_rows,
+    };
     let symbol = match delivery {
-        Delivery::Batch => return emit_batch(out, root, result, fuel),
+        Delivery::OwnedBatch => return emit_owned_batch(out, root, result, budget),
+        Delivery::Batch => return emit_batch(out, root, result, budget, ""),
+        Delivery::Host => HOST_SYMBOL,
         Delivery::Callback => CALLBACK_SYMBOL,
         Delivery::Output => result.symbol(),
     };
@@ -784,7 +1158,10 @@ fn emit_library(
     for i in 0..root.param_count {
         write!(out, "i32 %arg{i}, ")?;
     }
-    let invalid = if callback {
+    let invalid = if delivery == Delivery::Host {
+        out.write_str("ptr %host, ptr %context, ptr %out) {\nentry:\n  %no_host = icmp eq ptr %host, null\n  %no_out = icmp eq ptr %out, null\n  %null = or i1 %no_host, %no_out\n  %address = ptrtoint ptr %out to i64\n  %low_bits = and i64 %address, 3\n  %misaligned = icmp ne i64 %low_bits, 0\n  %invalid = or i1 %null, %misaligned\n")?;
+        "%invalid"
+    } else if callback {
         out.write_str("ptr %visit, ptr %context) {\nentry:\n  %null = icmp eq ptr %visit, null\n")?;
         "%null"
     } else {
@@ -799,11 +1176,14 @@ fn emit_library(
     };
     writeln!(out, "  br i1 {invalid}, label %invalid_output, label %begin\ninvalid_output:\n  ret i32 4\nbegin:")?;
     writeln!(out, "  %fuel = alloca i64, align 8\n  store i64 {fuel}, ptr %fuel, align 8\n  %root_ready = call i1 @__oxid_library_debit(ptr %fuel, i64 {})\n  br i1 %root_ready, label %invoke, label %exhausted\nexhausted:\n  ret i32 {FUEL}\ninvoke:\n  %answer = call {{ i32, {result_type} }} @__oxid_library_fn_{}(ptr %fuel", 1 + root.slot_count(), entry.0)?;
+    if delivery == Delivery::Host {
+        out.write_str(", ptr %host, ptr %context")?;
+    }
     for i in 0..root.param_count {
         write!(out, ", i32 %arg{i}")?;
     }
     writeln!(out, ")\n  %status = extractvalue {{ i32, {result_type} }} %answer, 0\n  %ok = icmp eq i32 %status, 0\n  br i1 %ok, label %publish, label %failed\nfailed:\n  ret i32 %status\npublish:\n  %value = extractvalue {{ i32, {result_type} }} %answer, 1")?;
-    if callback {
+    if callback || delivery == Delivery::Host {
         let value = match result {
             ScalarResult::I32 => "%value",
             ScalarResult::Bool => {
@@ -811,7 +1191,11 @@ fn emit_library(
                 "%flag"
             }
         };
-        writeln!(out, "  call void %visit(ptr %context, i32 {value})")?;
+        if callback {
+            writeln!(out, "  call void %visit(ptr %context, i32 {value})")?;
+        } else {
+            writeln!(out, "  store i32 {value}, ptr %out, align 4")?;
+        }
     } else {
         match result {
             ScalarResult::I32 => out.write_str("  store i32 %value, ptr %out, align 4\n")?,
@@ -889,6 +1273,71 @@ mod tests {
                 assert!(!text.contains(forbidden), "{forbidden}");
             }
         }
+    }
+
+    fn batch_ir(source: &str, entry: usize, delivery: Delivery, fuel: usize) -> String {
+        let (program, sources) = verified(source);
+        module_with_limits(
+            &program,
+            (hir::DefId(entry), None),
+            &sources,
+            Invocation { fuel, delivery },
+            IndexLimits::default(),
+            &WorkMeter::new(IndexLimits::default().work),
+            &mut Allocator::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn batches_require_a_bound_for_every_row_before_eliding_fuel_checks() {
+        for delivery in [Delivery::Batch, Delivery::OwnedBatch] {
+            for (fuel, rows) in [(0, 0), (3, 0), (4, 1), (7, 1), (8, 2), (999999, 249999)] {
+                let text = batch_ir("fn main()->i32{return 42;}", 0, delivery, fuel);
+                assert!(text.contains("@__oxid_library_debit(ptr %fuel, i64 2)"));
+                assert_eq!(text.matches("call void %finish(").count(), 1);
+                if rows == 0 {
+                    assert!(!text.contains("prepaid"));
+                } else {
+                    assert!(text.contains(&format!("icmp ule i64 %rows, {rows}\n")));
+                    let fast = text
+                        .split_once("@__oxid_library_prepaid_fn_0(")
+                        .unwrap()
+                        .1
+                        .split_once("\n}")
+                        .unwrap()
+                        .0;
+                    assert!(!fast.contains("__oxid_library_debit"));
+                    assert!(text.contains("call { i32, i64 } @__oxid_library_rows("));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batch_specialization_follows_calls_and_never_elides_a_loop() {
+        let source = "fn step(n:i32)->i32{return 42/n;}
+            fn repeat(n:i32)->i32{let mut i=0;while i<n {i=i+1;}return i;}
+            fn call(n:i32)->i32{return step(n);}
+            fn main()->i32{return call(0);}";
+        let text = batch_ir(source, 3, Delivery::Batch, execute::MAX_FUEL);
+        for id in [0, 2, 3] {
+            assert!(text.contains(&format!(
+                "define internal {{ i32, i32 }} @__oxid_library_prepaid_fn_{id}("
+            )));
+        }
+        assert!(!text.contains("__oxid_library_prepaid_fn_1"));
+        assert_eq!(text.matches("ret { i32, i32 } { i32 2, i32 0 }").count(), 2);
+        let text = batch_ir(source, 1, Delivery::Batch, execute::MAX_FUEL);
+        assert!(!text.contains("prepaid"));
+        let text = batch_ir(
+            "fn step()->i32{let mut i=0;while i<3 {i=i+1;}return i;}
+            fn main()->i32{return step();}",
+            1,
+            Delivery::Batch,
+            execute::MAX_FUEL,
+        );
+        assert!(!text.contains("prepaid"));
     }
 
     #[test]
@@ -995,7 +1444,7 @@ mod tests {
         let work = WorkMeter::new(limits.work);
         let actual = module_with_limits(
             &program,
-            hir::DefId(0),
+            (hir::DefId(0), None),
             &sources,
             Invocation {
                 fuel: 4,
@@ -1026,7 +1475,7 @@ mod tests {
             let mut allocator = Allocator::default();
             assert!(module_with_limits(
                 &program,
-                hir::DefId(0),
+                (hir::DefId(0), None),
                 &sources,
                 Invocation {
                     fuel: 4,

@@ -41,6 +41,12 @@ pub(crate) struct EditorSymbols {
     pub bytes: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FieldSelection {
+    Declaration(Span),
+    Use { path: Span, offset: usize },
+}
+
 pub(crate) const MAX_REFERENCES: usize = 512;
 
 #[derive(Clone, Copy)]
@@ -72,6 +78,7 @@ pub(crate) struct EditorSignature {
 }
 
 pub(crate) struct EditorCompletionItem {
+    pub insert_call: bool,
     pub label: String,
     pub kind: u8,
     pub detail: &'static str,

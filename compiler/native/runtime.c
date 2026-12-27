@@ -1,3 +1,6 @@
+#if defined(OXID_CHILD_RUNTIME) && defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #if (defined(OXID_SCALAR_TIME) || defined(OXID_SCALAR_TERMINATION) || defined(OXID_RANDOM_U32)) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -20,8 +23,48 @@
 #include "../../native/typed_termination.c"
 #endif
 
+/* Read into private storage so an I/O error leaves every i32 cell intact.
+ * The input may point into an unaligned field of a record. */
+static uint64_t scalar_read_stdin(uint8_t *cells, int32_t length) {
+    uint8_t staged[1024];
+    if (length < 0 || length > 1024 || (length && !cells)) return 2;
+    int32_t count = 0;
+    while (count < length) {
+        int32_t status = __oxid_read_stdin_byte(staged + count);
+        if (status == -1) continue;
+        if (status < 0) return 2;
+        if (status == 0) break;
+        ++count;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        const int32_t value = staged[i];
+        memcpy(cells + i * sizeof value, &value, sizeof value);
+    }
+    return count == length ? 0 : ((uint64_t)count << 32) | 1;
+}
+
+static uint64_t scalar_write_stdout(const uint8_t *cells, int32_t length) {
+    uint8_t staged[1024];
+    if (length < 0 || length > 1024 || (length && !cells)) return 1;
+    for (int32_t i = 0; i < length; ++i) {
+        int32_t value;
+        memcpy(&value, cells + i * sizeof value, sizeof value);
+        if (value < 0 || value > 255) return 1;
+        staged[i] = (uint8_t)value;
+    }
+    for (int32_t i = 0; i < length;) {
+        const int32_t status = __oxid_write_stdout_byte(staged + i);
+        if (status == -1) continue;
+        if (status != 1) return ((uint64_t)i << 32) | 2;
+        ++i;
+    }
+    return 0;
+}
+
 /* The low word selects the status variant. The high word holds its i32 value. */
 uint64_t __oxid_scalar_binary_io(int32_t operation, uint8_t *bytes, int32_t length) {
+    if (operation == 3) return scalar_read_stdin(bytes, length);
+    if (operation == 4) return scalar_write_stdout(bytes, length);
     const uint32_t error_tag = operation == 0 ? 2 : 1;
     if (operation < 0 || operation > 2 || length < 0 || (length && !bytes)) {
         return ((uint64_t)EINVAL << 32) | error_tag;
@@ -205,5 +248,160 @@ void __oxid_scalar_vector_unpack(uint32_t element, const uint8_t *packed, uint8_
 void __oxid_scalar_vector_write(uint32_t element, const uint8_t *packed, uint8_t *destination) {
     int32_t status = __oxid_record_vector_write(element, packed, destination);
     if (status != 0) invalid_heap_resource(status);
+}
+#endif
+
+#ifdef OXID_SCALAR_FLOAT_OUTPUT
+/* A binary64 needs at most 1076 bits for its scaled denominator and
+ * 17 decimal digits to distinguish it from both neighbors. Leave room
+ * for normalization and one extra digit. No floating-point environment
+ * or locale settings participate in formatting. */
+typedef struct {
+    uint32_t words[40];
+    unsigned length;
+} decimal_uint;
+
+static decimal_uint decimal_init(uint64_t value) {
+    decimal_uint result = {{(uint32_t)value, (uint32_t)(value >> 32)}, 1 + (value > UINT32_MAX)};
+    return result;
+}
+
+static void decimal_mul(decimal_uint *value, uint32_t factor) {
+    uint64_t carry = 0;
+    for (unsigned i = 0; i < value->length; ++i) {
+        carry += (uint64_t)value->words[i] * factor;
+        value->words[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    if (carry) value->words[value->length++] = (uint32_t)carry;
+}
+
+static void decimal_shift(decimal_uint *value, unsigned bits) {
+    while (bits >= 30) {
+        decimal_mul(value, 1u << 30);
+        bits -= 30;
+    }
+    if (bits) decimal_mul(value, 1u << bits);
+}
+
+static int decimal_cmp(const decimal_uint *a, const decimal_uint *b) {
+    if (a->length != b->length) return a->length < b->length ? -1 : 1;
+    for (unsigned i = a->length; i > 0; --i) {
+        uint32_t x = a->words[i - 1], y = b->words[i - 1];
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return 0;
+}
+
+/* Caller guarantees a >= b. */
+static void decimal_sub(decimal_uint *a, const decimal_uint *b) {
+    uint64_t borrow = 0;
+    for (unsigned i = 0; i < a->length; ++i) {
+        uint64_t next = (uint64_t)a->words[i] - borrow - (i < b->length ? b->words[i] : 0);
+        a->words[i] = (uint32_t)next;
+        borrow = next >> 63;
+    }
+    while (a->length > 1 && !a->words[a->length - 1]) --a->length;
+}
+
+/* Stop as soon as either adjacent decimal lies inside the rounding
+ * interval. An exact power of two above the smallest normal has a
+ * smaller gap below it. At a binary midpoint only an even significand
+ * owns the boundary. Choose the larger decimal on a decimal tie. */
+static int decimal_digits(uint64_t mantissa, int scale, int narrow_below,
+                          char digits[17], int *position) {
+    decimal_uint n = decimal_init(4 * mantissa), d = decimal_init(4);
+    decimal_uint low = decimal_init(narrow_below ? 1 : 2), high = decimal_init(2);
+    if (scale < 0) {
+        decimal_shift(&d, (unsigned)-scale);
+    } else {
+        decimal_shift(&n, (unsigned)scale);
+        decimal_shift(&low, (unsigned)scale);
+        decimal_shift(&high, (unsigned)scale);
+    }
+    int exponent = 0;
+    while (decimal_cmp(&n, &d) < 0) {
+        decimal_mul(&n, 10);
+        decimal_mul(&low, 10);
+        decimal_mul(&high, 10);
+        --exponent;
+    }
+    for (;;) {
+        decimal_uint next = d;
+        decimal_mul(&next, 10);
+        if (decimal_cmp(&n, &next) < 0) break;
+        d = next;
+        ++exponent;
+    }
+    int count = 0;
+    for (;;) {
+        char digit = '0';
+        while (decimal_cmp(&n, &d) >= 0) {
+            decimal_sub(&n, &d);
+            ++digit;
+        }
+        digits[count++] = digit;
+        decimal_uint gap = d;
+        decimal_sub(&gap, &n);
+        int lower = decimal_cmp(&n, &low) < (mantissa % 2 == 0);
+        int upper = decimal_cmp(&gap, &high) < (mantissa % 2 == 0);
+        if (lower || upper) {
+            if (upper && (!lower || decimal_cmp(&n, &gap) >= 0)) {
+                while (count && digits[count - 1] == '9') --count;
+                if (count) ++digits[count - 1];
+                else {
+                    digits[count++] = '1';
+                    ++exponent;
+                }
+            }
+            *position = exponent + 1;
+            return count;
+        }
+        decimal_mul(&n, 10);
+        decimal_mul(&low, 10);
+        decimal_mul(&high, 10);
+    }
+}
+
+static size_t scalar_float_text(uint64_t bits, int32_t width, char buffer[352]) {
+    unsigned fraction_bits = width == 32 ? 23 : 52;
+    unsigned exponent_mask = width == 32 ? 255 : 2047;
+    unsigned exponent = (unsigned)(bits >> fraction_bits) & exponent_mask;
+    uint64_t hidden = UINT64_C(1) << fraction_bits;
+    uint64_t fraction = bits & (hidden - 1);
+    size_t length = 0;
+    if (exponent == exponent_mask && fraction) {
+        memcpy(buffer, "NaN", 3);
+        return 3;
+    }
+    if ((bits >> (width - 1)) & 1) buffer[length++] = '-';
+    if (exponent == exponent_mask) {
+        memcpy(buffer + length, "inf", 3);
+        return length + 3;
+    }
+    if (!exponent && !fraction) {
+        buffer[length++] = '0';
+        return length;
+    }
+    uint64_t mantissa = fraction + (exponent ? hidden : 0);
+    int scale = (int)(exponent ? exponent : 1) - (int)(exponent_mask / 2) - (int)fraction_bits;
+    char digits[17];
+    int point;
+    int count = decimal_digits(mantissa, scale, exponent > 1 && !fraction, digits, &point);
+    if (point <= 0) buffer[length++] = '0';
+    for (int i = 0; i < point; ++i) buffer[length++] = i < count ? digits[i] : '0';
+    if (point < count) {
+        buffer[length++] = '.';
+        for (int i = point; i < count; ++i) buffer[length++] = i < 0 ? '0' : digits[i];
+    }
+    return length;
+}
+
+int __oxid_scalar_print_float(uint64_t bits, int32_t width) {
+    char buffer[352];
+    if (width != 32 && width != 64) return 74;
+    size_t length = scalar_float_text(bits, width, buffer);
+    buffer[length++] = '\n';
+    return output(STDOUT_FILENO, buffer, length);
 }
 #endif

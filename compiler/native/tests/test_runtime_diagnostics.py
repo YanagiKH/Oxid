@@ -78,7 +78,7 @@ class RuntimeDiagnostics(unittest.TestCase):
     def test_i32_runtime_cases_use_their_checked_family(self):
         families = {row[0] for row in FAMILIES}
         runtime = [selected for selected in self.cases if selected.get("error") in families]
-        self.assertEqual(len(runtime), 18)
+        self.assertEqual(len(runtime), 20)
         for selected in runtime:
             for family, native, code, message in FAMILIES:
                 with self.subTest(case=selected["name"], family=family):
@@ -110,6 +110,56 @@ class RuntimeDiagnostics(unittest.TestCase):
                 verifier.check_native_behavior(selected, result(stderr=native))
                 verifier.check_reference_behavior(selected, result(stdout=framed(records(code, message))))
                 self.reject_reference(selected, result(stdout=framed(records(code, message.replace("i64", "i32")))))
+
+    def test_narrow_integer_failures_keep_the_operation_and_exact_types(self):
+        for ty in ("i8", "i16", "u16"):
+            selected_cases = [row for row in self.cases
+                              if ty in row.get("error", "").split()]
+            self.assertEqual(len(selected_cases), 11 if ty != "u16" else 8)
+            for row in selected_cases:
+                family = row["error"]
+                with self.subTest(name=row["name"]):
+                    if " to " in family:
+                        target = family.split()[-1]
+                        label = "byte" if target == "u8" else target
+                        native = (label + " conversion out of range\n").encode()
+                        code, message = "E0610", f"checked {family} conversion out of range"
+                    elif family == f"{ty} overflow":
+                        native = b"integer overflow\n"
+                        code, message = "E0604", f"checked {ty} arithmetic overflow"
+                    else:
+                        self.assertEqual(family, f"{ty} division by zero")
+                        native = b"division by zero\n"
+                        code, message = "E0607", f"checked {family}"
+                    verifier.check_native_behavior(row, result(stderr=native))
+                    verifier.check_reference_behavior(row, result(stdout=framed(records(code, message))))
+                    wrong = message.replace(ty, "i64")
+                    self.reject_reference(row, result(stdout=framed(records(code, wrong))))
+                    self.reject_native(row, result(stderr=native, status=0))
+
+    def test_unsigned_long_failures_keep_both_conversion_types(self):
+        runtime = [row for row in self.cases if "u64" in row.get("error", "")]
+        self.assertEqual(len(runtime), 16)
+        for selected in runtime:
+            family = selected["error"]
+            with self.subTest(case=selected["name"]):
+                if " to " in family:
+                    destination = family.split()[-1]
+                    label = "byte" if destination == "u8" else destination
+                    native = (label + " conversion out of range\n").encode()
+                    code, message = "E0610", "checked " + family + " conversion out of range"
+                elif family == "u64 overflow":
+                    native = b"integer overflow\n"
+                    code, message = "E0604", "checked u64 arithmetic overflow"
+                else:
+                    self.assertEqual(family, "u64 division by zero")
+                    native = b"division by zero\n"
+                    code, message = "E0607", "checked u64 division by zero"
+                verifier.check_native_behavior(selected, result(stderr=native))
+                verifier.check_reference_behavior(selected, result(stdout=framed(records(code, message))))
+                self.reject_native(selected, result(stderr=b"out of range\n"))
+                wrong_width = message.replace("u64", "u32")
+                self.reject_reference(selected, result(stdout=framed(records(code, wrong_width))))
 
     def test_call_depth_limit_uses_only_the_native_error_channel(self):
         selected = next(case for case in self.cases if case["name"] == "call-frame-limit")
@@ -218,7 +268,7 @@ class RuntimeDiagnostics(unittest.TestCase):
         verifier.check_reference_behavior(case("overflow"), result(stdout=framed(valid_unicode)))
 
     def test_original_value_and_reject_reference_contracts_are_preserved(self):
-        self.assertEqual(len(self.cases), 359)
+        self.assertEqual(len(self.cases), 666)
         for selected in self.cases:
             if selected["kind"] == "value":
                 value = result(stdout=selected["stdout"].encode(), status=0)

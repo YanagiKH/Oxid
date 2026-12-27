@@ -17,6 +17,7 @@ pub(super) struct ExprId(pub(super) usize);
 pub(super) struct BodyBlockId(pub(super) usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LoopId(pub(super) usize);
+pub(super) type MatchInput = crate::frontend::ast::MatchInput<BindingId, ExprId>;
 
 #[derive(Debug)]
 pub(super) struct Record {
@@ -197,12 +198,12 @@ pub(super) enum StmtKind {
     DestructureRecord {
         record: RecordId,
         fields: Vec<RecordPatternField>,
+        rest: Option<Span>,
         init: ExprId,
     },
-    /// A named owner, never an expression that would move it before dispatch.
-    #[allow(dead_code)]
+    /// Dispatch on a named owner or on the result of evaluating one expression.
     Match {
-        scrutinee: BindingId,
+        scrutinee: MatchInput,
         arms: Vec<MatchArm>,
     },
     Let {
@@ -210,6 +211,9 @@ pub(super) enum StmtKind {
         init: ExprId,
     },
     BorrowLet {
+        // A selector returns one borrowed path of its sole parameter.
+        // Keep the full call as the loan origin and the argument for field lookup.
+        selector: Option<(DefId, Span)>,
         binding: BindingId,
         kind: BorrowKind,
         place: BorrowPlace,
@@ -221,6 +225,7 @@ pub(super) enum StmtKind {
         kind: BorrowKind,
         place: BorrowPlace,
         index: ExprId,
+        range_end: Option<ExprId>,
         borrow_span: Span,
         annotation: Option<ParameterTy>,
     },
@@ -262,7 +267,9 @@ pub(super) enum StmtKind {
     ForRange {
         loop_id: LoopId,
         binding: BindingId,
-        start: ExprId,
+        /// An integer range starts at the explicit bound. For a collection,
+        /// start at zero, use its length as the end and bind the indexed value.
+        start: Option<ExprId>,
         end: ExprId,
         body: BodyBlockId,
     },

@@ -20,11 +20,14 @@ use crate::frontend::{
 };
 use std::collections::HashMap;
 
+pub(super) mod borrowed_results;
+use borrowed_results::{reference_result, runtime_result, selection};
+
 /// Canonical resources need the paid source lane even when their minimal
 /// imports introduce no enum (for example only `new` and `len`).
 pub(in crate::frontend::oir) fn requires_paid_source(index: &DeclarationIndex<'_>) -> bool {
     index.enum_count() != 0
-        || !index.builtin_set().experimental().is_empty()
+        || index.builtin_set().has_extensions()
         || index.has_range_for()
         || index.has_element_ranges()
 }
@@ -286,7 +289,7 @@ impl<'src> ResolvedOwnedProgram<'src> {
                 if signature.span != original.name
                     || signature.params.len() != original.params.len()
                     || signature.result
-                        != index.instantiated_value(function.id, original.result, self.work())?
+                        != runtime_result(index, self.work(), function.id, original.result)?
                 {
                     return Err(invalid_signature_identity(function.end));
                 }
@@ -831,6 +834,15 @@ pub(in crate::frontend::oir) fn type_enum_source<'s>(
     work: &'s WorkMeter,
     allocator: &mut Allocator,
 ) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    type_enum_session(index, work, allocator, None)
+}
+
+pub(super) fn type_enum_session<'s>(
+    index: &'s DeclarationIndex<'s>,
+    work: &'s WorkMeter,
+    allocator: &mut Allocator,
+    request: Option<&mut super::typeck::Pending>,
+) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     index
         .require_current_source_pipeline()
         .map_err(|error| vec![*error])?;
@@ -842,7 +854,7 @@ pub(in crate::frontend::oir) fn type_enum_source<'s>(
             at,
         )]);
     }
-    type_paid_source(index, work, allocator, SourceAdmission::Executable)
+    type_paid_source_in_session(index, work, allocator, SourceAdmission::Executable, request)
 }
 
 /// Private finite-owned-vector typing only. The index remains candidate-marked;
@@ -852,11 +864,29 @@ pub(in crate::frontend::oir) fn type_owned_vector_source<'s>(
     work: &'s WorkMeter,
     allocator: &mut Allocator,
 ) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    type_owned_vector_session(index, work, allocator, None)
+}
+
+pub(in crate::frontend::oir) fn type_owned_vector_session<'s>(
+    index: &'s DeclarationIndex<'s>,
+    work: &'s WorkMeter,
+    allocator: &mut Allocator,
+    request: Option<&mut super::typeck::Pending>,
+) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     if !index.is_owned_vector_candidate_pipeline() {
         return Err(vec![*invalid_signature_identity(index.sources().eof())]);
     }
     index.validate_owned_vector_candidate(work, allocator)?;
-    type_paid_source(index, work, allocator, SourceAdmission::OwnedVectorPipeline)
+    match request {
+        Some(request) => type_paid_source_in_session(
+            index,
+            work,
+            allocator,
+            SourceAdmission::OwnedVectorPipeline,
+            Some(request),
+        ),
+        None => type_paid_source(index, work, allocator, SourceAdmission::OwnedVectorPipeline),
+    }
 }
 
 /// Sole caller is program.rs's fresh private candidate continuation. The
@@ -882,7 +912,24 @@ fn type_paid_source<'s>(
     allocator: &mut Allocator,
     admission: SourceAdmission,
 ) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
-    if !admission.allows_paid_source(index) {
+    type_paid_source_in_session(index, work, allocator, admission, None)
+}
+
+#[allow(clippy::blocks_in_conditions)]
+fn type_paid_source_in_session<'s>(
+    index: &'s DeclarationIndex<'s>,
+    work: &'s WorkMeter,
+    allocator: &mut Allocator,
+    admission: SourceAdmission,
+    request: Option<&mut super::typeck::Pending>,
+) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    if !admission.allows_paid_source(index)
+        || (request.is_some()
+            && !matches!(
+                admission,
+                SourceAdmission::Executable | SourceAdmission::OwnedVectorPipeline
+            ))
+    {
         return Err(vec![*invalid_signature_identity(index.sources().eof())]);
     }
     let at = index.sources().eof();
@@ -935,14 +982,27 @@ fn type_paid_source<'s>(
     // The scalar checkpoint detects any request inserted between reconciled
     // resolution and paid typing; it is not a caller-chosen seed or capability.
     match admission {
-        SourceAdmission::OwnedVectorPipeline => {
-            super::typeck::finish_owned_vector_source(program, &plan, allocator, resolver_end)
-        }
+        SourceAdmission::OwnedVectorPipeline => super::typeck::finish_owned_vector_source(
+            program,
+            &plan,
+            allocator,
+            resolver_end,
+            request,
+        ),
         #[cfg(test)]
         SourceAdmission::BuiltinPipeline => {
             super::typeck::finish_builtin_source(program, &plan, allocator, resolver_end)
         }
-        _ => super::typeck::finish_enum_source(program, &plan, allocator, resolver_end),
+        _ => match request {
+            Some(request) => super::typeck::finish_enum_session(
+                program,
+                &plan,
+                allocator,
+                resolver_end,
+                Some(request),
+            ),
+            None => super::typeck::finish_enum_source(program, &plan, allocator, resolver_end),
+        },
     }
 }
 
@@ -1540,6 +1600,7 @@ fn resolve_index_impl(
         }
     }
     work.phase("signatures");
+    let mut has_selectors = false;
     let mut signatures = match paid.as_deref_mut() {
         Some(paid) => paid
             .reserve(
@@ -1579,7 +1640,8 @@ fn resolve_index_impl(
                     .map(|p| index.instantiated_parameter(DefId(id), p.ty, work))
                     .collect::<Result<Vec<_>, _>>()?
             };
-            let result = index.instantiated_value(DefId(id), function.result, work)?;
+            has_selectors |= reference_result(function.result);
+            let result = runtime_result(index, work, DefId(id), function.result)?;
             for block in &function.blocks {
                 for statement in &block.body {
                     if let ast::StmtKind::Let {
@@ -1591,7 +1653,13 @@ fn resolve_index_impl(
                         if matches!(
                             sources.ast(module)?.expressions[init.0].kind,
                             ast::ExprKind::Borrow { .. } | ast::ExprKind::BorrowElement { .. }
-                        ) {
+                        ) || (reference_result(ty)
+                            && matches!(
+                                sources.ast(module)?.expressions[init.0].kind,
+                                ast::ExprKind::Call { .. }
+                                    | ast::ExprKind::QualifiedValue { args: Some(_), .. }
+                            ))
+                        {
                             index.instantiated_parameter(DefId(id), ty, work)?;
                         } else {
                             value_annotation(ty)?;
@@ -1997,8 +2065,25 @@ fn resolve_index_impl(
                         &p.ty,
                     )
                 });
+        // A returned reference exposes its referent even though execution
+        // only needs a caller-side loan and no runtime result slot.
+        let exposed_result = if reference_result(function.result) {
+            let selected = selection(index, work, DefId(id))
+                .map_err(|e| vec![*e])?
+                .ok_or_else(|| vec![*invalid_signature_identity(function.result.span)])?;
+            let ParameterTy::Reference {
+                referent: BorrowedTy::Exact(value),
+                ..
+            } = selected.result
+            else {
+                return Err(vec![*invalid_signature_identity(function.result.span)]);
+            };
+            ValueTy::Owned(value)
+        } else {
+            signature.result
+        };
         let result = (
-            match signature.result {
+            match exposed_result {
                 ValueTy::Owned(AggregateTy::ByteBuf) => Some(NominalId::ByteBuf),
                 ValueTy::Owned(AggregateTy::File) => Some(NominalId::File),
                 ValueTy::Owned(AggregateTy::Vector(_) | AggregateTy::RecordVector(_)) => {
@@ -2147,7 +2232,7 @@ fn resolve_index_impl(
             bindings: Vec::new(),
             expressions: Vec::new(),
         };
-        match resolver.function(DefId(id), &ast.functions[key.index]) {
+        match resolver.function(DefId(id), &ast.functions[key.index], has_selectors) {
             Ok(function) => {
                 storage::room(
                     &functions,
@@ -2205,7 +2290,7 @@ fn append_builtin_signature(
 // Real construction-local state, never retained in the returned program.
 // The vector backing is separately admitted by Kind::MatchArms.
 struct MatchBuilder {
-    scrutinee: BindingId,
+    scrutinee: MatchInput,
     enumeration: Option<crate::frontend::oir::owned_types::EnumId>,
     variant_count: usize,
     coverage: [u64; 4],
@@ -2348,6 +2433,7 @@ impl<'a> Resolver<'_, 'a> {
         &mut self,
         id: DefId,
         function: &ast::Function,
+        has_selectors: bool,
     ) -> Result<Function, Box<Diagnostic>> {
         let counts = if let Some(paid) = self.storage.paid.as_deref_mut() {
             let mut counts = super::hir_budget::HirCounts::default();
@@ -2603,6 +2689,7 @@ impl<'a> Resolver<'_, 'a> {
                 ast::StmtKind::DestructureRecord {
                     record,
                     fields,
+                    rest,
                     init,
                 } => {
                     let init = self.expression(*init)?;
@@ -2621,7 +2708,7 @@ impl<'a> Resolver<'_, 'a> {
                         self.work,
                     )?;
                     let declared = &self.records[record.0];
-                    if fields.len() != declared.fields.len() {
+                    if rest.is_none() && fields.len() != declared.fields.len() {
                         return Err(error(
                             "E0300",
                             format_args!("record pattern must bind every field"),
@@ -2707,6 +2794,7 @@ impl<'a> Resolver<'_, 'a> {
                     StmtKind::DestructureRecord {
                         record,
                         fields: resolved,
+                        rest: *rest,
                         init,
                     }
                 }
@@ -2722,6 +2810,7 @@ impl<'a> Resolver<'_, 'a> {
                         name: target,
                         forwarded,
                         index,
+                        range_end,
                     } = &self.ast.expressions[init.0].kind
                     {
                         if *mutable {
@@ -2733,6 +2822,7 @@ impl<'a> Resolver<'_, 'a> {
                         }
                         let root = self.lookup(*target)?;
                         let index = self.expression(*index)?;
+                        let range_end = range_end.map(|last| self.expression(last)).transpose()?;
                         let annotation = annotation
                             .map(|ty| {
                                 self.index.instantiated_parameter(
@@ -2762,15 +2852,35 @@ impl<'a> Resolver<'_, 'a> {
                                 BorrowPlace::Owner(root)
                             },
                             index,
+                            range_end,
                             borrow_span: self.ast.expressions[init.0].span,
                             annotation,
                         }
-                    } else if let ast::ExprKind::Borrow {
+                    } else if let Some((selector, kind, place)) = if let ast::ExprKind::Borrow {
                         mutable: exclusive,
                         name: target,
                         forwarded,
-                    } = &self.ast.expressions[init.0].kind
+                    } =
+                        &self.ast.expressions[init.0].kind
                     {
+                        let root = self.lookup(*target)?;
+                        Some((
+                            None,
+                            if *exclusive {
+                                BorrowKind::Exclusive
+                            } else {
+                                BorrowKind::Shared
+                            },
+                            if *forwarded {
+                                BorrowPlace::Forwarded(root)
+                            } else {
+                                BorrowPlace::Owner(root)
+                            },
+                        ))
+                    } else {
+                        self.returned_borrow(*init, has_selectors)?
+                            .map(|call| (Some((call.target, call.argument)), call.kind, call.place))
+                    } {
                         if *mutable {
                             return Err(error(
                                 "E0304",
@@ -2778,7 +2888,6 @@ impl<'a> Resolver<'_, 'a> {
                                 *name,
                             ));
                         }
-                        let root = self.lookup(*target)?;
                         let annotation = annotation
                             .map(|ty| {
                                 self.index.instantiated_parameter(
@@ -2797,16 +2906,9 @@ impl<'a> Resolver<'_, 'a> {
                         }
                         StmtKind::BorrowLet {
                             binding: local,
-                            kind: if *exclusive {
-                                BorrowKind::Exclusive
-                            } else {
-                                BorrowKind::Shared
-                            },
-                            place: if *forwarded {
-                                BorrowPlace::Forwarded(root)
-                            } else {
-                                BorrowPlace::Owner(root)
-                            },
+                            selector,
+                            kind,
+                            place,
                             borrow_span: self.ast.expressions[init.0].span,
                             annotation,
                         }
@@ -2905,7 +3007,10 @@ impl<'a> Resolver<'_, 'a> {
                 }
                 ast::StmtKind::Expr(expr) => StmtKind::Expr(self.expression(*expr)?),
                 ast::StmtKind::Match { scrutinee, arms } => {
-                    let scrutinee = self.lookup(*scrutinee)?;
+                    let scrutinee = match *scrutinee {
+                        ast::MatchInput::Binding(name) => MatchInput::Binding(self.lookup(name)?),
+                        ast::MatchInput::Value(input) => MatchInput::Value(self.expression(input)?),
+                    };
                     if arms.is_empty() || arms.len() > 256 {
                         return Err(error(
                             "E0300",
@@ -2936,12 +3041,10 @@ impl<'a> Resolver<'_, 'a> {
                     };
                     for arm in arms {
                         self.work.debit(1, arm.span, "enum resolve arm")?;
-                        let variant = self.index.query(self.work).variant(
+                        let variant = self.index.match_pattern_template(
                             self.context.module(),
-                            QualifiedPathRef {
-                                file: arm.span.file,
-                                path: arm.variant,
-                            },
+                            arm,
+                            self.work,
                         )?;
                         let variant = self.index.instantiated_match_variant(
                             self.context.function(),
@@ -3019,6 +3122,11 @@ impl<'a> Resolver<'_, 'a> {
                         arms: builder.arms,
                     }
                 }
+                ast::StmtKind::Return(_) if reference_result(function.result) => {
+                    // Shape, path and permission are checked from the source
+                    // declaration. The reborrow itself lives in its caller.
+                    StmtKind::Return(None)
+                }
                 ast::StmtKind::Return(expr) => {
                     StmtKind::Return(expr.map(|expr| self.expression(expr)).transpose()?)
                 }
@@ -3048,7 +3156,7 @@ impl<'a> Resolver<'_, 'a> {
                     body,
                 } => {
                     // Bounds resolve in the outer scope before the index exists.
-                    let start = self.expression(*start)?;
+                    let start = start.map(|first| self.expression(first)).transpose()?;
                     let end = self.expression(*end)?;
                     if let Some(scope) = &mut self.storage.scope {
                         scope.enter(function.blocks[body.0].span)?;
@@ -3178,6 +3286,38 @@ impl<'a> Resolver<'_, 'a> {
             end: function.end,
         })
     }
+    fn qualified_endpoint(
+        &self,
+        path: ast::PathId,
+        has_arguments: bool,
+        span: Span,
+    ) -> Result<QualifiedValueEndpoint, Box<Diagnostic>> {
+        // The zero-enum absolute call is the same old query over the
+        // same borrowed syntax, before any argument work or retention.
+        Ok(
+            if self.index.enum_count() == 0
+                && has_arguments
+                && self.ast.paths[path.0].root == ast::PathRoot::Crate
+            {
+                QualifiedValueEndpoint::Function(self.index.query(self.work).callee(
+                    self.context.module(),
+                    ItemPathRef {
+                        file: span.file,
+                        path: ast::ItemPath::Absolute(path),
+                    },
+                    false,
+                )?)
+            } else {
+                self.index.query(self.work).qualified_value_endpoint(
+                    self.context.module(),
+                    QualifiedPathRef {
+                        file: span.file,
+                        path,
+                    },
+                )?
+            },
+        )
+    }
     fn argument(&mut self, arg: &ast::Argument) -> Result<Argument, Box<Diagnostic>> {
         match arg {
             ast::Argument::Value(id) => self.expression(*id).map(Argument::Value),
@@ -3258,10 +3398,11 @@ impl<'a> Resolver<'_, 'a> {
                     .ast
                     .generic_application(*application)
                     .ok_or_else(|| invalid_signature_identity(expr.span))?;
-                let template = self.index.generic_variant_template(
+                let template = self.index.constructor_template(
                     self.context.module(),
-                    application.path,
+                    application,
                     *variant,
+                    expr.span,
                     self.work,
                 )?;
                 let variant =
@@ -3285,29 +3426,7 @@ impl<'a> Resolver<'_, 'a> {
                 ExprKind::ConstructEnum { variant, payload }
             }
             ast::ExprKind::QualifiedValue { path, args } => {
-                // The zero-enum absolute call is the same old query over the
-                // same borrowed syntax, before any argument work or retention.
-                let endpoint = if self.index.enum_count() == 0
-                    && args.is_some()
-                    && self.ast.paths[path.0].root == ast::PathRoot::Crate
-                {
-                    QualifiedValueEndpoint::Function(self.index.query(self.work).callee(
-                        self.context.module(),
-                        ItemPathRef {
-                            file: expr.span.file,
-                            path: ast::ItemPath::Absolute(*path),
-                        },
-                        false,
-                    )?)
-                } else {
-                    self.index.query(self.work).qualified_value_endpoint(
-                        self.context.module(),
-                        QualifiedPathRef {
-                            file: expr.span.file,
-                            path: *path,
-                        },
-                    )?
-                };
+                let endpoint = self.qualified_endpoint(*path, args.is_some(), expr.span)?;
                 match endpoint {
                     QualifiedValueEndpoint::Function(target) => {
                         let target =
@@ -4136,7 +4255,7 @@ pub(super) const fn enum_match_carrier_bytes() -> usize {
         // Row construction and the local scrutinee copy precede their moves
         // into admitted retained carriers; do not assume compiler slot reuse.
         + size_of::<MatchArm>()
-        + size_of::<BindingId>()
+        + size_of::<MatchInput>()
         + size_of::<crate::frontend::oir::owned_types::EnumId>()
         + size_of::<Span>()
         + size_of::<&Vec<ast::MatchArmSyntax>>()

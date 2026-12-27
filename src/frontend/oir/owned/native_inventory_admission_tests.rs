@@ -341,7 +341,8 @@ fn native_inventory_shared_fixed_roles_include_actual_caller() {
         Vec<Vec<usize>>,
         Vec<usize>,
         usize,
-        [usize; 3],
+        // Whole-program slots, blocks, bytes and the two retained module maxima.
+        [usize; 5],
     );
     let caller = size_of::<Caller<'_, '_>>();
     println!(

@@ -222,7 +222,7 @@ fn rejection_cases() -> Vec<(String, &'static str, &'static str)> {
         (format!("{b} fn take(p:&[i32])->(){{return;}} fn main()->(){{{init}take(&b.scalar);return;}}"), "E0305", "type"),
         (format!("{b} fn take(p:&[i32])->(){{return;}} fn main()->(){{{init}take(&b.left.unknown);return;}}"), "E0305", "type"),
         (format!("{b} fn take(p:&[i32])->(){{return;}} fn main()->(){{{init}take(&b.unknown);return;}}"), "E0305", "type"),
-        (format!("{b} fn main()->(){{{init}let extracted=b.left;return;}}"), "E0305", "type"),
+        (format!("{b} fn main()->(){{{init}let extracted=b.left;let again=b.left;return;}}"), "E0310", "ownership"),
         ("struct Inner{values:[i32;1]} struct Other{values:[i32;1]} struct B{inner:Inner} fn take(p:&Other)->(){return;} fn main()->(){let b=B{inner:Inner{values:[1]}};take(&b.inner);return;}".into(), "E0300", "type"),
     ]);
     for spelling in [

@@ -108,7 +108,8 @@ impl CfgView for RawOwnedFunction {
         visit: &mut dyn FnMut(ScalarUse) -> Result<(), OirFailure>,
     ) -> Result<(), OirFailure> {
         match &self.instruction(b, s)?.kind {
-            OwnedInstruction::PrepareBorrowRange { start, end, .. } => {
+            OwnedInstruction::PrepareBorrowRange { start, end, .. }
+            | OwnedInstruction::AcquireLocalRange { start, end, .. } => {
                 visit(ScalarUse::Operand(*start))?;
                 visit(ScalarUse::Operand(*end))?;
             }

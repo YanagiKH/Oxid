@@ -12,7 +12,7 @@ oxid --edition typed-preview library --export crate::line_total \
   --output dist/pricing-v1 src/lib.ox
 ```
 
-The output parent must exist. The command publishes a new, immutable directory
+The output parent must exist. This command publishes a new, immutable directory
 with exactly `liboxid_library.so`, `oxid_library.h`, and `metadata.json`. An
 existing file, directory or symlink at the destination is an error. Failed
 admission, compilation, linking, metadata writing or publication preserves every
@@ -25,10 +25,12 @@ LLVM is the default backend; optional `--backend llvm` is accepted. Profile
 for `dev`. Execution is bounded in every profile. `--fuel` accepts a decimal
 integer from zero through the existing scalar `MAX_FUEL`, currently 1,000,000;
 that constant supplies the default and ceiling. No manifest setting or ordinary
-executable default is changed. The command requires explicit typed edition and
-rejects entry modes, experimental input providers, other backends and unknown
-options. Initial host support is Linux, little-endian, 64-bit x86_64 or ARM64;
-other hosts receive an unsupported diagnostic before native tools are invoked.
+executable default is changed. Standalone files require an explicit typed edition.
+A library project declares its edition in the manifest. For workspace builds,
+`--package` selects a library and the lock covers the workspace. Both forms
+reject entry modes, experimental input providers, other backends and unknown
+options. See the [native library specification](../spec/typed-preview.md#scalar-native-libraries)
+for supported hosts, lookup functions, callbacks and batch delivery.
 
 Select one function by its `crate::` path. Each path component is an ASCII
 identifier up to 64 bytes. Each module on the path and the function itself must
@@ -90,6 +92,30 @@ cost from a single shared allowance. Each successful row writes one i32
 (including 0 or 1 for bool). Stop on the first failure. Only the first
 `completed` outputs are written. Empty batches succeed with zero completions.
 
+`--owned-batch` selects a separate contract. The exports are
+`oxid_library_owned_batch_v1` and `oxid_library_release_v1`, recorded in
+metadata as `symbol` and `release`. The public owner holds an i32 data pointer,
+a u64 row count, the caller's context and the deallocator, in that order.
+Initialize it to zero. A live owner is unique. Do not copy it, edit its
+fields, or reenter an allocation with the same owner.
+
+Before allocation, check the owner address and alignment, an empty data
+pointer, both callback addresses, the row count (at most 1,000,000), the
+argument count and the input array address and alignment. Empty requests
+succeed without invoking either callback. For nonempty input, request
+storage for exactly one i32 per row. The allocator provides fresh, aligned
+storage disjoint from the arguments and owner. The library returns any
+non-null storage to the paired deallocator exactly once, immediately on
+failure or on explicit release after success. Row order and fuel match
+`--batch`. Only complete results become visible through the owner.
+
+The caller must keep the library, context and callbacks live until release.
+Release clears the owner before invoking the deallocator, so repeated
+release through the same empty owner succeeds without another callback.
+Access after release is invalid. A synchronized transfer may move the owner
+to another thread if its allocator and context support that thread. No
+callback may throw or unwind through the library.
+
 The concrete header describes the selected interface. Header and
 metadata must accompany the matching library; the ABI version alone is not a
 substitute for checking its signature. Status values are:
@@ -100,7 +126,8 @@ substitute for checking its signature. Status values are:
 | 1 | checked integer overflow, including MIN/-1 division or remainder |
 | 2 | division or remainder by zero |
 | 3 | shared invocation fuel exhausted |
-| 4 | null or misaligned required buffer, invalid batch length, or null callback |
+| 4 | null or misaligned required buffer, invalid batch length, occupied owner, or null callback |
+| 5 | allocator returned null in the owned batch interface |
 
 In the default interface, `out` remains caller-owned and must otherwise identify live, writable, naturally
 aligned `int32_t` or `uint8_t` storage as declared in the header. Its memory
@@ -165,6 +192,6 @@ C, Rust and Python. Required cases include checked arithmetic boundaries, nested
 errors with unchanged output, null/misaligned output, exact fuel exhaustion,
 loops, short-circuit control flow, concurrent calls, independent load/unload,
 symbol visibility and unchanged host signal/descriptor state. Source checking
-alone does not establish these native behaviors. Resource-bearing FFI ownership,
+alone does not establish these native behaviors. Ownership of arbitrary Oxid resources,
 asynchronous callbacks and packaged Python native extensions remain outside this
 experimental contract.

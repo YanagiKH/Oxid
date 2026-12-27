@@ -19,8 +19,9 @@ fn main() -> i32 {
 
 The program returns 42. `let current = &counter;` grants shared access;
 `let current = &mut counter;` grants exclusive access. The reference binding
-itself is immutable. An optional annotation must match exactly, for example
-`let current: &mut Counter = &mut counter;`.
+itself is immutable. An annotation such as `let current: &mut Counter = &mut counter;`
+must preserve the requested access. For an array, vector or byte buffer,
+a [slice annotation](../spec/typed-preview.md#local-slice-bindings) can select a view of its elements.
 
 Use `let view = &mut value.field;` to borrow a writable struct, fixed array,
 `ByteBuf`, `File`, or a vector of scalars or `Copy` records.
@@ -41,10 +42,12 @@ The last use of a reference does not shorten its lifetime. Use an inner block
 of an `if`, loop or match arm when the owner must become available again.
 
 Reference values cannot yet be copied into another binding, stored in a record,
-returned from a function or reassigned. Local scalar, slice and
-temporary borrows remain unavailable. Enum values cannot be borrowed.
-Existing call-only field and slice
-borrows retain their own rules. General dereference expressions are unchanged.
+returned from a function or reassigned. Local scalar and temporary
+borrows remain unavailable. Enum values cannot be borrowed.
+A local slice can cover the entire collection or a half-open range on a
+named binding. A reborrow such as `let part = &*view[1..3];` uses offsets
+relative to the current view. Its lifetime and conflicts are the same as
+for the whole view. General dereference expressions are unchanged.
 
 The raw verifier checks acquisition, release, parent authority and control-flow
 joins independently of source lowering. Consumers retain the same loan identity

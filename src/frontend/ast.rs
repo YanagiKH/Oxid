@@ -206,12 +206,13 @@ pub enum ExprKind {
         name: Span,
         forwarded: bool,
     },
-    /// A lexical borrow of one initialized owned-record vector element.
+    /// A lexical borrow of an element or of a half-open slice of a binding.
     BorrowElement {
         mutable: bool,
         name: Span,
         forwarded: bool,
         index: ExprId,
+        range_end: Option<ExprId>,
     },
     BitNot {
         operand: ExprId,
@@ -287,7 +288,8 @@ pub enum ExprKind {
     },
     GenericVariant {
         application: GenericApplicationId,
-        variant: Span,
+        /// Only the residual returned by `?` has no written variant name.
+        variant: Option<Span>,
         args: Option<Vec<Argument>>,
     },
     FieldRead {
@@ -317,6 +319,27 @@ pub enum ExprKind {
         right: ExprId,
         operator_span: Span,
     },
+}
+impl ExprKind {
+    /// Numeric literals need parentheses to separate their decimal point
+    /// from a method. A bare name uses the original binding read.
+    pub(crate) fn computed_float_receiver(&self) -> bool {
+        matches!(
+            self,
+            Self::Group(_)
+                | Self::Call { .. }
+                | Self::QualifiedValue { args: Some(_), .. }
+                | Self::FieldRead { .. }
+                | Self::IndexRead { .. }
+                | Self::ArrayLength { .. }
+                | Self::Conversion { .. }
+        )
+    }
+}
+impl ConversionOp {
+    pub(crate) fn float_method(self) -> bool {
+        matches!(self, Self::ToFloat(_) | Self::FloatToBits | Self::FloatSqrt)
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Expr {
@@ -389,6 +412,15 @@ pub enum TypeSyntaxKind {
 pub struct TypeSyntax {
     pub span: Span,
     pub kind: TypeSyntaxKind,
+}
+impl TypeSyntax {
+    pub(super) fn named_reference_mode(self) -> Option<bool> {
+        match self.kind {
+            TypeSyntaxKind::Reference { mutable, .. }
+            | TypeSyntaxKind::AppliedReference { mutable, .. } => Some(mutable),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct StructField {
@@ -548,9 +580,18 @@ pub struct Param {
     pub name: Span,
     pub ty: TypeSyntax,
 }
+/// Implicit arms refer to the enclosing function's return type. They have
+/// no user-written variant path and must never participate in name lookup
+/// as if the user had spelled an identifier at the operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchPattern {
+    Named(PathId),
+    Residual(GenericApplicationId),
+    Success(GenericApplicationId),
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct MatchArmSyntax {
-    pub variant: PathId,
+    pub variant: MatchPattern,
     pub binding: Option<Span>,
     pub body: BodyBlockId,
     pub span: Span,
@@ -561,11 +602,19 @@ pub struct RecordPatternField {
     pub binding: Span,
     pub span: Span,
 }
+/// A named enum is consumed in place. An expression is evaluated once before
+/// dispatch and has no name in the surrounding scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchInput<B, E> {
+    Binding(B),
+    Value(E),
+}
 #[derive(Debug, PartialEq, Eq)]
 pub enum StmtKind {
     DestructureRecord {
         record: ItemPath,
         fields: Vec<RecordPatternField>,
+        rest: Option<Span>,
         init: ExprId,
     },
     Let {
@@ -602,7 +651,9 @@ pub enum StmtKind {
     },
     ForRange {
         name: Span,
-        start: ExprId,
+        /// An integer range starts at the explicit bound. For a collection,
+        /// start at zero, use its length as the end and bind the indexed value.
+        start: Option<ExprId>,
         end: ExprId,
         body: BodyBlockId,
     },
@@ -611,9 +662,8 @@ pub enum StmtKind {
         then_block: BodyBlockId,
         else_block: Option<BodyBlockId>,
     },
-    #[cfg_attr(not(test), allow(dead_code))] // No match parser production yet.
     Match {
-        scrutinee: Span,
+        scrutinee: MatchInput<Span, ExprId>,
         arms: Vec<MatchArmSyntax>,
     },
 }
@@ -1590,9 +1640,11 @@ impl Program {
                         StmtKind::DestructureRecord {
                             record,
                             fields,
+                            rest,
                             init,
                         } => {
                             path_valid(*record, &mut valid)
+                                && rest.is_none_or(|span| visit() && valid(span))
                                 && fields.iter().all(|field| {
                                     visit()
                                         && valid(field.field)
@@ -1609,8 +1661,24 @@ impl Program {
                         } => {
                             valid(*name)
                                 && annotation.is_none_or(|ty| {
-                                    !matches!(ty.kind, TypeSyntaxKind::GenericSliceReference { .. })
-                                        && type_valid(ty, &mut valid)
+                                    if matches!(
+                                        ty.kind,
+                                        TypeSyntaxKind::GenericSliceReference { .. }
+                                    ) {
+                                        let Some(initializer) = self.expressions.get(init.0) else {
+                                            return false;
+                                        };
+                                        if !matches!(
+                                            initializer.kind,
+                                            ExprKind::Borrow { .. }
+                                                | ExprKind::BorrowElement { .. }
+                                        ) || ty.span.start < name.end
+                                            || ty.span.end > initializer.span.start
+                                        {
+                                            return false;
+                                        }
+                                    }
+                                    type_valid(ty, &mut valid)
                                 })
                                 && expr_valid(*init)
                         }
@@ -1660,8 +1728,14 @@ impl Program {
                             range_syntax = true;
                             enum_syntax.get_or_insert(statement.span);
                             valid(*name)
-                                && expr_valid(*start)
                                 && expr_valid(*end)
+                                && match start {
+                                    Some(first) => expr_valid(*first),
+                                    None => matches!(
+                                        self.expressions[end.0].kind,
+                                        ExprKind::ArrayLength { .. }
+                                    ),
+                                }
                                 && block_valid(*body)
                         }
                         StmtKind::If {
@@ -1675,16 +1749,38 @@ impl Program {
                         }
                         StmtKind::Match { scrutinee, arms } => {
                             enum_syntax.get_or_insert(statement.span);
-                            valid(*scrutinee)
+                            let input_valid = match scrutinee {
+                                MatchInput::Binding(name) => valid(*name),
+                                MatchInput::Value(expr) => expr_valid(*expr),
+                            };
+                            input_valid
                                 && (1..=super::parser::MAX_ENUM_VARIANTS).contains(&arms.len())
                                 && arms.iter().all(|arm| {
                                     visit()
                                         && visit()
-                                        && self.paths.get(arm.variant.0).is_some_and(|path| {
-                                            path.root == PathRoot::LocalType
-                                                || (path.root == PathRoot::Crate
-                                                    && path.segment_len >= 3)
-                                        })
+                                        && match arm.variant {
+                                            MatchPattern::Named(id) => {
+                                                self.paths.get(id.0).is_some_and(|path| {
+                                                    path.root == PathRoot::LocalType
+                                                        || (path.root == PathRoot::Crate
+                                                            && path.segment_len >= 3)
+                                                })
+                                            }
+                                            MatchPattern::Residual(id)
+                                            | MatchPattern::Success(id) => {
+                                                arms.len() == 2
+                                                    && matches!(scrutinee, MatchInput::Value(_))
+                                                    && function.result.kind
+                                                        == TypeSyntaxKind::Applied(id)
+                                                    && arms[0].variant == MatchPattern::Residual(id)
+                                                    && arms[1].variant == MatchPattern::Success(id)
+                                                    && arms[0].span == arms[1].span
+                                                    && arms[1].binding == Some(arm.span)
+                                                    && arms[0]
+                                                        .binding
+                                                        .is_none_or(|name| name == arm.span)
+                                            }
+                                        }
                                         && arm.binding.is_none_or(valid)
                                         && valid(arm.span)
                                         && block_valid(arm.body)
@@ -1715,6 +1811,7 @@ impl Program {
                 ExprKind::BorrowElement {
                     name,
                     index: ordinal,
+                    range_end,
                     ..
                 } => {
                     valid(*name)
@@ -1726,11 +1823,20 @@ impl Program {
                             index.span.file == expression.span.file
                                 && name.end < index.span.start
                                 && index.span.end < expression.span.end
+                                && range_end.is_none_or(|last| {
+                                    earlier(last)
+                                        && ordinal.0 < last.0
+                                        && self.expressions.get(last.0).is_some_and(|end| {
+                                            end.span.file == expression.span.file
+                                                && index.span.end < end.span.start
+                                                && end.span.end < expression.span.end
+                                        })
+                                })
                         })
                 }
                 // Structural ID/span admission shares the established unary
                 // traversal. The source-association witness independently checks
-                // the named receiver, operation and exact authenticated origins.
+                // the receiver, operation and exact authenticated origins.
                 ExprKind::Conversion {
                     operand,
                     name_span: operator_span,
@@ -1785,8 +1891,16 @@ impl Program {
                 } => {
                     enum_syntax.get_or_insert(expression.span);
                     self.generic_application(*application)
-                        .is_some_and(|app| app.context == GenericArgumentContext::Expression)
-                        && valid(*variant)
+                        .is_some_and(|app| match variant {
+                            Some(name) => {
+                                app.context == GenericArgumentContext::Expression && valid(*name)
+                            }
+                            None => {
+                                app.context == GenericArgumentContext::Type
+                                    && expression.span.start.checked_add(1)
+                                        == Some(expression.span.end)
+                            }
+                        })
                         && args.iter().flatten().all(|arg| match arg {
                             Argument::Value(id) => earlier(*id),
                             Argument::Borrow { .. } => false,
@@ -1910,13 +2024,16 @@ impl Program {
             && ProjectSyntax::new(project_syntax, *std_syntax).with_ranges(range_syntax)
                 == self.project_syntax
     }
-    /// Float literals and annotations select the current typed checker.
+    /// Conversions can introduce floats even without a literal or type annotation.
     pub(super) fn uses_float_syntax(&self, source: &SourceFile) -> bool {
         let float_type = |ty: &TypeSyntax| {
             matches!(ty.kind,
             TypeSyntaxKind::Name(ItemPath::Unqualified(name)) if FloatTypeSyntax::from_spelling(source.text_at(name)).is_some())
         };
-        self.expressions.iter().any(|e| matches!(e.kind, ExprKind::FloatNumber { .. }))
+        self.expressions.iter().any(|e| matches!(e.kind,
+            ExprKind::FloatNumber { .. }
+            | ExprKind::Conversion { op: ConversionOp::ToFloat(_) | ConversionOp::FloatToBits
+                | ConversionOp::FloatSqrt | ConversionOp::FloatFromBits(_), .. }))
             || self.functions.iter().any(|f| float_type(&f.result)
                 || f.params.iter().any(|p| float_type(&p.ty))
                 || f.blocks.iter().any(|b| b.body.iter().any(|s| matches!(&s.kind, StmtKind::Let { annotation: Some(ty), .. } if float_type(ty)))))

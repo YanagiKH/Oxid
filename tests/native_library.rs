@@ -266,7 +266,19 @@ fn verify_callback_clients(
     python: &std::ffi::OsStr,
 ) {
     let fixture = Fixture::new(
-        "pub fn ratio(a:i32,b:i32)->i32{return a/b;} pub fn positive(a:i32,b:i32)->bool{return a/b>0;} pub fn answer()->i32{return 42;}",
+        "pub fn ratio(a:i32,b:i32)->i32{return a/b;} pub fn positive(a:i32,b:i32)->bool{return a/b>0;} pub fn answer()->i32{return 42;}
+        pub fn price(index:i32)->i32{return index - 1;}
+        fn lookup(index:i32)->i32{return price(index);}
+        pub fn quote(items:i32,divisor:i32)->i32{
+            let mut i=0;
+            let mut cost=0;
+            while i<items{
+                cost=cost+lookup(i);
+                i=i+1;
+            }
+            return cost/divisor;
+        }
+        pub fn valid()->bool{return lookup(12)>10;}",
     );
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
@@ -320,6 +332,11 @@ fn verify_callback_clients(
             "1000000",
             "shared",
         ),
+        ("two_rows", "crate::answer", "release", "8", "shared"),
+        ("one_short", "crate::answer", "dev", "7", "shared"),
+        ("before_division", "crate::ratio", "release", "18", "shared"),
+        ("before_return", "crate::ratio", "dev", "19", "shared"),
+        ("two_divisions", "crate::ratio", "release", "20", "shared"),
         ("limited", "crate::ratio", "dev", "12", "shared"),
         ("batch_archive", "crate::ratio", "dev", "1000000", "static"),
     ] {
@@ -347,6 +364,45 @@ fn verify_callback_clients(
         assert!(header.contains("int32_t oxid_library_batch_v1("));
         assert!(!header.contains("oxid_library_call"));
     }
+    for (directory, export, kind, fuel, profile) in [
+        ("owned", "crate::ratio", "shared", "1000000", "release"),
+        ("owned_archive", "crate::ratio", "static", "1000000", "dev"),
+        ("owned_flags", "crate::positive", "shared", "1000000", "dev"),
+        (
+            "owned_constant",
+            "crate::answer",
+            "shared",
+            "1000000",
+            "release",
+        ),
+        ("owned_limited", "crate::ratio", "shared", "0", "dev"),
+    ] {
+        successful(
+            fixture
+                .command(export, directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args([
+                    "--owned-batch",
+                    "--rust",
+                    "--kind",
+                    kind,
+                    "--fuel",
+                    fuel,
+                    "--profile",
+                    profile,
+                ]),
+        );
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["symbol"], "oxid_library_owned_batch_v1");
+        assert_eq!(metadata["release"], "oxid_library_release_v1");
+        assert_eq!(metadata["statuses"]["allocation_failed"], 5);
+        let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
+        assert!(header.contains("int32_t oxid_library_owned_batch_v1("));
+        assert!(header.contains("int32_t oxid_library_release_v1("));
+        assert!(!header.contains("int32_t oxid_library_batch_v1("));
+    }
     for (directory, export, kind) in [
         ("direct", "crate::ratio", "static"),
         ("direct_bool", "crate::positive", "shared"),
@@ -359,12 +415,130 @@ fn verify_callback_clients(
                 .args(["--rust", "--kind", kind]),
         );
     }
+    for (directory, export, profile, fuel, kind) in [
+        ("host", "crate::quote", "release", "1000000", "shared"),
+        ("host_flag", "crate::valid", "dev", "1000000", "shared"),
+        ("host_limited", "crate::quote", "dev", "0", "shared"),
+        ("host_archive", "crate::quote", "dev", "1000000", "static"),
+    ] {
+        successful(
+            fixture
+                .command(export, directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args([
+                    "--host-function=crate::price",
+                    "--rust",
+                    "--profile",
+                    profile,
+                    "--fuel",
+                    fuel,
+                    "--kind",
+                    kind,
+                ]),
+        );
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["symbol"], "oxid_library_host_v1");
+        assert_eq!(metadata["host_function"], "crate::price");
+        assert_eq!(metadata["callback"], "int32_t(void*,int32_t,int32_t*)");
+        assert_eq!(metadata["statuses"]["host_failed"], 5);
+        assert_eq!(
+            metadata["result"],
+            if directory == "host_flag" {
+                "bool"
+            } else {
+                "i32"
+            }
+        );
+        let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
+        assert!(header.contains("int32_t (*host)(void *context, int32_t input, int32_t *result)"));
+        assert!(!header.contains("oxid_library_call"));
+    }
+    fs::write(
+        fixture.0.join("host.c"),
+        include_str!("fixtures/native_library/host.c"),
+    )
+    .unwrap();
     let rpath = if cfg!(target_os = "macos") {
         "-Wl,-rpath,@loader_path"
     } else {
         "-Wl,-rpath,$ORIGIN"
     };
     for (directory, checks) in [
+        (
+            "host",
+            r#"
+            let mut seen=Vec::new();
+            assert_eq!(lib.call_with([4,1], |x| {seen.push(x); Some(x*3+7)}),Ok(46));
+            assert_eq!(seen, [0,1,2,3]);
+            assert_eq!(lib.call_with([4,1], |x| (x!=1).then_some(x)),Err(5));
+            assert_eq!(lib.call_with([2,1], |_| Some(i32::MAX)),Err(1));
+            assert_eq!(lib.call_with([2,0], Some),Err(2));
+            let panic = std::panic::catch_unwind(||lib.call_with([5,1], |x| {
+                if x==2 {panic!("callback panic")}
+                Some(x)
+            }));
+            assert_eq!(panic.unwrap_err().downcast_ref::<&str>(),Some(&"callback panic"));
+            assert_eq!(lib.call_with([3,1],|x|lib.call_with([x,1], Some).ok()),Ok(1));
+            std::thread::scope(|scope| {
+                for n in 0..8 {
+                    scope.spawn(move || {
+                        for _ in 0..100 {
+                            assert_eq!(lib.call_with([5,1], |i|Some(n+i)),Ok(5*n+10));
+                        }
+                    });
+                }
+            });
+        "#,
+        ),
+        (
+            "host_archive",
+            r#"assert_eq!(lib.call_with([3,2],|x|Some(x+3)),Ok(6));"#,
+        ),
+        (
+            "host_flag",
+            r#"
+            assert_eq!(lib.call_with([],Some),Ok(true));
+            assert_eq!(lib.call_with([],|_|Some(9)),Ok(false));
+        "#,
+        ),
+        (
+            "host_limited",
+            r#"assert_eq!(lib.call_with([2,1],|_|panic!()),Err(3));"#,
+        ),
+        (
+            "owned",
+            r#"
+            assert!(lib.owned_batch(&[]).unwrap().is_empty());
+            assert_eq!(lib.owned_batch(&[[4,2],[1,0]]).unwrap_err(), 2);
+            assert_eq!(lib.owned_batch(&[[i32::MIN,-1]]).unwrap_err(), 1);
+            let workers: Vec<_> = (1..=4).map(|n| std::thread::spawn(move || {
+                let rows = vec![[6*n,2]; 100];
+                lib.owned_batch(&rows).unwrap()
+            })).collect();
+            for (index, worker) in workers.into_iter().enumerate() {
+                let result = worker.join().unwrap();
+                assert_eq!(&*result, &[3*(index as i32+1);100]);
+            }
+            "#,
+        ),
+        (
+            "owned_archive",
+            "assert_eq!(&*lib.owned_batch(&[[10,2],[-7,3]]).unwrap(), &[5,-2]);",
+        ),
+        (
+            "owned_flags",
+            "assert_eq!(&*lib.owned_batch(&[[8,2],[8,-2]]).unwrap(), &[1,0]);",
+        ),
+        (
+            "owned_constant",
+            "assert_eq!(&*lib.owned_batch(&[[],[]]).unwrap(), &[42,42]);",
+        ),
+        (
+            "owned_limited",
+            "assert_eq!(lib.owned_batch(&[[4,2]]).unwrap_err(), 3);",
+        ),
         (
             "direct",
             r#"
@@ -425,6 +599,65 @@ fn verify_callback_clients(
         "#,
         ),
         (
+            "two_rows",
+            r#"
+            let mut out = [-1;3];
+            lib.batch(&[[],[]], &mut out[..2]).unwrap();
+            assert_eq!(out, [42,42,-1]);
+            out.fill(-1);
+            let err = lib.batch(&[[],[],[]], &mut out).unwrap_err();
+            assert_eq!((err.status,err.completed), (3,2));
+            assert_eq!(out, [42,42,-1]);
+        "#,
+        ),
+        (
+            "one_short",
+            r#"
+            let mut out = [-1;2];
+            lib.batch(&[[]], &mut out[..1]).unwrap();
+            out.fill(-1);
+            let err = lib.batch(&[[],[]], &mut out).unwrap_err();
+            assert_eq!((err.status,err.completed), (3,1));
+            assert_eq!(out, [42,-1]);
+        "#,
+        ),
+        // Each ratio costs ten units. The second division needs unit 19
+        // and publishing a successful result requires the return at 20.
+        (
+            "before_division",
+            r#"
+            let mut out = [-1;2];
+            let err = lib.batch(&[[18,3],[9,0]], &mut out).unwrap_err();
+            assert_eq!((err.status,err.completed), (3,1));
+            assert_eq!(out, [6,-1]);
+        "#,
+        ),
+        (
+            "before_return",
+            r#"
+            for (args,status) in [([9,0],2),([i32::MIN,-1],1),([9,3],3)] {
+                let mut out = [-1;2];
+                let err = lib.batch(&[[18,3],args], &mut out).unwrap_err();
+                assert_eq!((err.status,err.completed), (status,1));
+                assert_eq!(out, [6,-1]);
+            }
+        "#,
+        ),
+        (
+            "two_divisions",
+            r#"
+            let mut out = [-1;2];
+            lib.batch(&[[18,3],[9,3]], &mut out).unwrap();
+            assert_eq!(out, [6,3]);
+            for (args,status) in [([9,0],2),([i32::MIN,-1],1)] {
+                let mut out = [-1;2];
+                let err = lib.batch(&[[18,3],args], &mut out).unwrap_err();
+                assert_eq!((err.status,err.completed), (status,1));
+                assert_eq!(out, [6,-1]);
+            }
+        "#,
+        ),
+        (
             "batch_archive",
             r#"
             lib.batch(&[], &mut []).unwrap();
@@ -478,6 +711,11 @@ fn verify_callback_clients(
         successful(Command::new(exe).current_dir(&output));
     }
     fs::write(
+        fixture.0.join("owned.c"),
+        include_str!("fixtures/native_library/owned.c"),
+    )
+    .unwrap();
+    fs::write(
         fixture.0.join("batch.c"),
         include_str!("fixtures/native_library/batch.c"),
     )
@@ -518,10 +756,14 @@ int main(void) {
     .unwrap();
     let clang = if cfg!(windows) { "clang.exe" } else { "clang" };
     for (directory, source, archive) in [
+        ("host", "host.c", false),
+        ("host_archive", "host.c", true),
         ("shared", "visit.c", false),
         ("archive", "visit.c", true),
         ("batch", "batch.c", false),
         ("batch_archive", "batch.c", true),
+        ("owned", "owned.c", false),
+        ("owned_archive", "owned.c", true),
     ] {
         let dest = fixture.0.join(directory);
         let exe = dest.join(if cfg!(windows) {
@@ -601,6 +843,13 @@ fn main() {
     } else {
         "liboxid_library.so"
     };
+    successful(Command::new(python).current_dir(&fixture.0).args([
+        "-I",
+        "-B",
+        "-c",
+        include_str!("fixtures/native_library/host.py"),
+        shared,
+    ]));
     successful(Command::new(python).current_dir(&fixture.0).args(["-I","-B","-c",r#"
 import ctypes as c
 import sys, threading
@@ -633,6 +882,13 @@ for name in ('shared','predicate','exhausted'):
         "-B",
         "-c",
         include_str!("fixtures/native_library/batch.py"),
+        shared,
+    ]));
+    successful(Command::new(python).current_dir(&fixture.0).args([
+        "-I",
+        "-B",
+        "-c",
+        include_str!("fixtures/native_library/owned.py"),
         shared,
     ]));
 }
@@ -817,6 +1073,7 @@ fn actual_macos_library_is_called_by_c_rust_and_python() {
     verify_static_clients(&llvm, &rustc);
     verify_bool_clients(&llvm, &rustc, &python);
     verify_callback_clients(&llvm, &rustc, &python);
+    projects::verify(&llvm, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -962,6 +1219,7 @@ fn actual_windows_library_is_called_by_c_rust_and_python() {
     verify_static_clients(&llvm, &rustc);
     verify_bool_clients(&llvm, &rustc, &python);
     verify_callback_clients(&llvm, &rustc, &python);
+    projects::verify(&llvm, &python);
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{command:?}: {output:?}");
@@ -1151,6 +1409,64 @@ mod linux {
             let before = fixture.entries();
             let text = failure(fixture.without_tools(export, &[]), "E0700");
             assert!(!text.contains("E0701"), "{text}");
+            assert_eq!(fixture.entries(), before);
+        }
+    }
+
+    #[test]
+    fn host_functions_require_a_distinct_public_reachable_i32_mapping() {
+        for (source, binding, reason) in [
+            (
+                "pub fn price(n:i32)->i32{return n;}",
+                "crate::missing",
+                "does not name",
+            ),
+            (
+                "pub fn price(n:i32)->i32{return n;}",
+                "crate::price",
+                "different",
+            ),
+            (
+                "fn host(n:i32)->i32{return n;}pub fn price(n:i32)->i32{return host(n);}",
+                "crate::host",
+                "must be public",
+            ),
+            (
+                "pub fn host(n:i32)->i32{return n;} pub fn price(n:i32)->i32{return n;}",
+                "crate::host",
+                "must call",
+            ),
+            (
+                "pub fn host(n:bool)->i32{return 1;}pub fn price(n:i32)->i32{return host(n>0);}",
+                "crate::host",
+                "one i32 parameter",
+            ),
+            (
+                "pub fn host()->i32{return 1;}pub fn price(n:i32)->i32{return host();}",
+                "crate::host",
+                "one i32 parameter",
+            ),
+            (
+                "pub fn host(n:i32)->bool{return n>0;}pub fn price(n:i32)->bool{return host(n);}",
+                "crate::host",
+                "one i32 parameter",
+            ),
+            (
+                "pub fn host(n:i32)->i32{return true;}pub fn price(n:i32)->i32{return host(n);}",
+                "crate::host",
+                "type mismatch",
+            ),
+        ] {
+            let fixture = Fixture::new(source);
+            let before = fixture.entries();
+            let output = fixture.without_tools("crate::price", &["--host-function", binding]);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let message = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                message.contains(reason),
+                "{message:?} {:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             assert_eq!(fixture.entries(), before);
         }
     }
@@ -1654,6 +1970,7 @@ mod linux {
         verify_static_clients(&llvm, &rustc);
         verify_bool_clients(&llvm, &rustc, &python);
         verify_callback_clients(&llvm, &rustc, &python);
+        projects::verify(&llvm, &python);
         for profile in ["dev", "release"] {
             for fuel_only in [false, true] {
                 let fixture = Fixture::new(PRICING);
@@ -2113,6 +2430,245 @@ print("native Python 64-argument calls passed")
                 .unwrap(),
             )
             .unwrap();
+        }
+    }
+}
+
+mod projects {
+    use super::*;
+    use std::path::Path;
+
+    fn graph(workspace: bool) -> Fixture {
+        let fixture = Fixture::new("");
+        if workspace {
+            fs::write(
+                fixture.0.join("oxid.toml"),
+                "[workspace]\nedition = \"typed-preview\"\nmembers = [\"pricing\", \"rates\"]\n",
+            )
+            .unwrap();
+        }
+        for (name, settings, source) in [
+            (
+                "pricing",
+                "[build]\nprofile = \"release\"\n[dependencies]\nfees = \"../rates\"\n",
+                "pub mod invoice;\n",
+            ),
+            (
+                "rates",
+                "",
+                "pub fn total(x:i32,n:i32) -> i32 {return x*n;}\n",
+            ),
+        ] {
+            let root = fixture.0.join(name);
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::write(root.join("oxid.toml"), format!(
+                "[project]\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"lib\"\nedition = \"typed-preview\"\nentry = \"src/lib.ox\"\n{settings}"
+            )).unwrap();
+            fs::write(root.join("src/lib.ox"), source).unwrap();
+        }
+        fs::write(
+            fixture.0.join("pricing/src/invoice.ox"),
+            "use crate::fees::total; pub fn price(x:i32,n:i32)->i32{return total(x,n)+2;}\n",
+        )
+        .unwrap();
+        fixture
+    }
+
+    fn command(root: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oxid"));
+        command
+            .current_dir(root)
+            .args(args)
+            .stdin(Stdio::null())
+            .env("OXID_LLVM_BIN", root.join("absent-tools"))
+            .env("OXID_CACHE_DIR", root.join("cache"));
+        command
+    }
+
+    fn lock(root: &Path) {
+        let output = command(root, &["lock"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    fn reject(root: &Path, args: &[&str], why: &str) {
+        let result = command(
+            root,
+            &["library", "--output", "result", "--message-format=json"],
+        )
+        .args(args)
+        .output()
+        .unwrap();
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?}: {stdout}");
+        assert!(result.stderr.is_empty(), "{:?}", result.stderr);
+        assert!(
+            stdout.contains(why) && stdout.contains("\"success\":false"),
+            "{args:?}: {stdout}"
+        );
+        assert!(!root.join("result").exists());
+    }
+
+    #[test]
+    fn project_library_cli_and_lock_checks_precede_tool_discovery() {
+        let fixture = graph(false);
+        let root = fixture.0.join("pricing");
+        let export = "--export=crate::invoice::price";
+        reject(&root, &[export, "--frozen"], "lock");
+        reject(&root, &[export, "src/lib.ox"], "no source path");
+        reject(&root, &[export, "--kind", "--locked", "static"], "adjacent");
+        reject(&root, &[export, "--entry-mode=result"], "--entry-mode");
+        reject(&root, &[export, "--profile=debug"], "profile");
+        reject(&root, &[export, "--update"], "--update");
+        reject(&root, &[export, "--rust", "--rust"], "only once");
+        lock(&root);
+        let before = fs::read(root.join("oxid.lock")).unwrap();
+        fs::write(
+            fixture.0.join("rates/src/lib.ox"),
+            "pub fn total(x:i32,n:i32)->i32{return 0;}",
+        )
+        .unwrap();
+        for mode in ["--frozen", "--locked", "--offline"] {
+            reject(&root, &[export, mode], "lock");
+        }
+        assert_eq!(fs::read(root.join("oxid.lock")).unwrap(), before);
+    }
+
+    #[test]
+    fn project_library_requires_one_library_member_and_verifies_the_workspace_lock() {
+        let fixture = graph(true);
+        reject(
+            &fixture.0,
+            &["--workspace", "--export=crate::total"],
+            "one library member",
+        );
+        lock(&fixture.0);
+        fs::write(
+            fixture.0.join("rates/src/lib.ox"),
+            "pub fn total(x:i32,n:i32)->i32{return 0;}",
+        )
+        .unwrap();
+        reject(
+            &fixture.0,
+            &[
+                "--package",
+                "pricing",
+                "--export=crate::invoice::price",
+                "--frozen",
+            ],
+            "lock",
+        );
+    }
+
+    #[test]
+    fn library_projects_cannot_inherit_incompatible_target_settings() {
+        let fixture = graph(false);
+        let root = fixture.0.join("pricing");
+        let path = root.join("oxid.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        for (config, reason) in [
+            (text.replace("\"lib\"", "\"bin\""), "kind"),
+            (
+                format!("{text}\n[execution]\npolicy = \"hosted\"\n"),
+                "bounded",
+            ),
+            (text.replace("release", "custom"), "profile"),
+        ] {
+            fs::write(&path, config).unwrap();
+            reject(&root, &["--export=crate::invoice::price"], reason);
+        }
+    }
+
+    #[cfg(all(
+        target_pointer_width = "64",
+        target_endian = "little",
+        any(
+            all(
+                any(target_os = "linux", target_os = "macos"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            all(target_os = "windows", target_env = "msvc", target_arch = "x86_64")
+        )
+    ))]
+    pub(super) fn verify(llvm: &Path, python: &std::ffi::OsStr) {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("apps/parcel-rates/verify.py");
+        let result = Command::new(python)
+            .arg("-I")
+            .arg(app)
+            .arg("--oxid")
+            .arg(env!("CARGO_BIN_EXE_oxid"))
+            .arg("--llvm-bin")
+            .arg(llvm)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+
+        for workspace in [false, true] {
+            let fixture = graph(workspace);
+            let root = if workspace {
+                fixture.0.clone()
+            } else {
+                fixture.0.join("pricing")
+            };
+            let select: &[&str] = if workspace {
+                &["--package", "pricing", "--profile=dev"]
+            } else {
+                &[]
+            };
+            lock(&root);
+            let mut invalid = vec!["--export=crate::fees::total", "--frozen"];
+            invalid.extend_from_slice(select);
+            reject(&root, &invalid, "unknown module");
+            let build = || {
+                command(
+                    &root,
+                    &[
+                        "library",
+                        "--frozen",
+                        "--export=crate::invoice::price",
+                        "--output",
+                        "dist",
+                        "--rust",
+                        "--message-format=json",
+                    ],
+                )
+                .args(select)
+                .env("OXID_LLVM_BIN", llvm)
+                .output()
+                .unwrap()
+            };
+            let output = build();
+            assert!(output.status.success(), "{output:?}");
+            let bundle = root.join("dist");
+            let metadata = fs::read(bundle.join("metadata.json")).unwrap();
+            let info: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+            assert_eq!(info["profile"], if workspace { "dev" } else { "release" });
+            let sources = info["sources"].as_array().unwrap();
+            assert_eq!(sources.len(), 3);
+            for (source, (package, path)) in
+                sources
+                    .iter()
+                    .zip([(0, "src/lib.ox"), (0, "src/invoice.ox"), (1, "src/lib.ox")])
+            {
+                assert_eq!(source["package"], package);
+                assert_eq!(source["path"], path);
+            }
+            assert!(!String::from_utf8_lossy(&metadata).contains("oxid-native-library-"));
+            assert!(bundle.join("oxid_library.rs").is_file());
+            assert!(!build().status.success());
+            assert_eq!(fs::read(bundle.join("metadata.json")).unwrap(), metadata);
+            fs::remove_dir_all(fixture.0.join("rates")).unwrap();
+            fs::remove_dir_all(fixture.0.join("pricing/src")).unwrap();
+            let result=Command::new(python).current_dir(&bundle).args(["-I","-c",r#"
+import ctypes as c, os, sys
+name = "oxid_library.dll" if os.name == "nt" else ("liboxid_library.dylib" if sys.platform == "darwin" else "liboxid_library.so")
+price = c.CDLL(os.path.abspath(name)).oxid_library_call_v1
+price.argtypes = [c.c_int32, c.c_int32, c.POINTER(c.c_int32)]
+price.restype = c.c_int32
+value = c.c_int32()
+assert price(20, 2, c.byref(value)) == 0 and value.value == 42
+assert price(2147483647, 2, c.byref(value)) == 1 and value.value == 42
+"#]).output().unwrap();
+            assert!(result.status.success(), "{result:?}");
         }
     }
 }
