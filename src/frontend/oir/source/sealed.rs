@@ -314,7 +314,7 @@ fn check_source_with_cache<'s>(
     source: &SourceFile,
     ast: &ast::Program,
     sources: &'s SourceMap,
-    mut cache: Option<&mut typeck::FunctionCache>,
+    mut cache: Option<&mut crate::frontend::oir::FunctionCache>,
 ) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
     let owner =
         SourceOwner::original(source, ast, SourceView::Map(sources)).map_err(|e| vec![*e])?;
@@ -502,7 +502,7 @@ fn owned_vector_fallback<'s>(
     depth: CheckDepth,
     route: ProjectRoute,
     original: Vec<Diagnostic>,
-    mut cache: Option<&mut typeck::FunctionCache>,
+    mut cache: Option<&mut crate::frontend::oir::FunctionCache>,
     #[cfg(test)] mut observations: index::SemanticObservationTransaction<'_>,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     if route != ProjectRoute::Owned || original.is_empty() {
@@ -738,7 +738,7 @@ pub(in crate::frontend) fn record_field_references(
 pub(in crate::frontend) fn check_session<'s>(
     project: &'s ProjectSources,
     package: Option<&'s crate::frontend::project::packages::PackageSources<'s>>,
-    cache: &mut typeck::FunctionCache,
+    cache: &mut crate::frontend::oir::FunctionCache,
 ) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
     let sources = match package {
         Some(package) => {
@@ -777,7 +777,7 @@ fn check_project_owner<'s>(
     work: &WorkMeter,
     allocator: &mut Allocator,
     depth: CheckDepth,
-    mut cache: Option<&mut typeck::FunctionCache>,
+    mut cache: Option<&mut crate::frontend::oir::FunctionCache>,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     let route = if sources.owned(work).map_err(|e| vec![*e])? {
         ProjectRoute::Owned

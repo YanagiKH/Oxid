@@ -4,12 +4,12 @@ use super::{
     declaration_index::{IndexLimits, WorkMeter},
     diagnostic::{json_string, Diagnostic},
     oir,
+    oir::FunctionCache,
     options::{self, EntryPolicy, Operation, Route},
     project::{
         budget::Allocator, incremental::ModuleCache, ProjectLimits, ProjectSources, SyntaxFlavor,
     },
     source::SourceMap,
-    typeck::FunctionCache,
 };
 mod session_ir;
 use session_ir::ModuleText;

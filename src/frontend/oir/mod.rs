@@ -10,7 +10,7 @@ mod verify;
 
 pub(in crate::frontend) use owned::debug::{DebugField, DebugRecord, DebugRecords};
 pub(in crate::frontend) use owned::process;
-pub(super) use owned::source::typeck::OwnedCache;
+pub(super) type FunctionCache = typeck::FunctionCache<owned::source::typeck::OwnedCache>;
 pub(super) use source::{
     check_scalar_library, check_session, check_source, import_checked, import_produced,
     record_field_references, record_projection_definition, CheckedScalarLibrary,

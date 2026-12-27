@@ -13,8 +13,9 @@ use super::{
 use crate::frontend::{
     builtin_catalog::BuiltinSet,
     declaration_index::{DeclarationIndex, SessionTypes, WorkMeter},
+    oir::FunctionCache,
     project::{budget::Allocator, ModuleId, SyntaxFlavor},
-    typeck::FunctionCache,
+    typeck::Retained,
 };
 use std::mem::size_of;
 use std::ops::Range;
@@ -217,8 +218,8 @@ pub(in crate::frontend) struct OwnedCache {
     retained: usize,
 }
 
-impl OwnedCache {
-    pub(in crate::frontend) fn bytes(&self) -> usize {
+impl Retained for OwnedCache {
+    fn bytes(&self) -> usize {
         self.retained
     }
 }
