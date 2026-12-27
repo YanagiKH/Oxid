@@ -1271,6 +1271,133 @@
       "source": "struct P{x:i32}struct H{p:P,q:P}\nfn main()->i32{let mut h=H{p:P{x:20},q:P{x:22}};let a=&h.p;let b=h.p;return b.x;}\n",
       "reject": "E0311",
       "at": "h.p;return"
+    },
+    {
+      "name": "return-borrow-add",
+      "section": "Reference results",
+      "source": "struct Point { x: i32 }\nstruct Pair { left: Point, right: Point }\n\nfn first(pair: &mut Pair) -> &mut Point {\n    return &mut pair.left;\n}\n\nfn add_right(pair: &mut Pair) -> () {\n    let point = first(&mut *pair);\n    point.x = point.x + pair.right.x;\n    return;\n}\n\nfn main() -> i32 {\n    let mut pair = Pair { left: Point { x: 20 }, right: Point { x: 22 } };\n    add_right(&mut pair);\n    return pair.left.x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-bytes",
+      "section": "Reference results",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::try_resize;\nuse alloc::bytes::len;\nstruct Packet { bytes: ByteBuf, code: i32 }\nfn data(p: &mut Packet) -> &mut ByteBuf { return &mut p.bytes; }\nfn main() -> i32 {\n    let mut p = Packet { bytes: new(), code: 2 };\n    if true {\n        let buf = data(&mut p);\n        try_resize(&mut *buf, 40, 7u8);\n    }\n    return len(&p.bytes) + p.code;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-exclusive",
+      "section": "Reference results",
+      "source": "struct Point { x: i32 }\nstruct Pair { a: Point, b: Point }\nfn first(p: &mut Pair) -> &mut Point {\n    return &mut p.a;\n}\nfn bump(p: &mut Point) -> () {\n    p.x = p.x + 1;\n    return;\n}\nfn adjust(pair: &mut Pair) -> () {\n    let left = first(&mut *pair);\n    bump(&mut *left);\n    left.x = left.x + 1;\n    return;\n}\nfn main() -> i32 {\n    let mut pair = Pair { a: Point { x: 1 }, b: Point { x: 20 } };\n    if true {\n        let p: &mut Point = first(&mut pair);\n        p.x = 20;\n        pair.b.x = 20;\n    }\n    adjust(&mut pair);\n    return pair.a.x + pair.b.x;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-generic",
+      "section": "Reference results",
+      "source": "struct Holder<T> { item: T, other: i32 }\nstruct Point { x: i32 }\nfn get<T>(v: &Holder<T>) -> &T { return &v.item; }\nfn read(v: &Holder<Point>) -> i32 {\n    let point = get(&*v);\n    return point.x;\n}\nfn main() -> i32 {\n    let h = Holder { item: Point { x: 21 }, other: 0 };\n    let p = get(&h);\n    return p.x + read(&h);\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-identity",
+      "section": "Reference results",
+      "source": "struct Value { n: i32 }\nfn same(v: &Value) -> &Value { return &*v; }\nfn same_mut(v: &mut Value) -> &mut Value { return &mut *v; }\nfn main() -> i32 {\n    let mut value = Value { n: 10 };\n    for i in 0..16 {\n        let current = same_mut(&mut value);\n        current.n = current.n + 2;\n    }\n    let a = same(&value);\n    let b = same(&*a);\n    return b.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-nested",
+      "section": "Reference results",
+      "source": "struct Leaf { n: i32 }\nstruct Branch { a: Leaf, b: Leaf }\nstruct Tree { branch: Branch, middle: i32 }\nfn leaf(tree: &Tree) -> &Leaf { return &*tree.branch.a; }\nfn update(tree: &mut Tree) -> &mut Leaf { return &mut *tree.branch.b; }\nfn main() -> i32 {\n    let mut tree = Tree { branch: Branch { a: Leaf { n: 20 }, b: Leaf { n: 0 } }, middle: 1 };\n    let a = leaf(&tree);\n    let b = update(&mut tree);\n    b.n = a.n + tree.middle + 1;\n    return a.n + b.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-shared",
+      "section": "Reference results",
+      "source": "struct Point { n: i32 }\nstruct Pair { left: Point, right: Point }\nfn left(pair: &Pair) -> &Point {\n    return &pair.left;\n}\nfn value(p: &Point) -> i32 {\n    return p.n;\n}\nfn main() -> i32 {\n    let pair = Pair { left: Point { n: 20 }, right: Point { n: 22 } };\n    let a = left(&pair);\n    let b: &Point = left(&pair);\n    if a.n != value(&*b) { return 1; }\n    let other = pair.right;\n    return a.n + other.n;\n}\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-cross-module",
+      "section": "Reference results",
+      "source": "mod helper;\nuse crate::helper::first;\nfn main() -> i32 {\n    let mut r = crate::helper::make();\n    let x = first(&r);\n    let y = crate::helper::second(&mut r);\n    return x.x + y.x;\n}\n",
+      "helper": "pub struct P { pub x: i32 }\npub struct R { a: P, b: P }\npub fn make() -> R { return R { a: P { x: 20 }, b: P { x: 22 } }; }\npub fn first(r: &R) -> &P { return &r.a; }\npub fn second(r: &mut R) -> &mut P { return &mut r.b; }\n",
+      "value": "42"
+    },
+    {
+      "name": "return-borrow-private",
+      "section": "Reference results",
+      "source": "mod helper;\nfn bad(r:&crate::helper::R)->&crate::helper::P{return &r.a;}\nfn main()->i32{return 0;}\n",
+      "helper": "pub struct P { pub x: i32 }\npub struct R { a: P, b: P }\npub fn make() -> R { return R { a: P { x: 20 }, b: P { x: 22 } }; }\npub fn first(r: &R) -> &P { return &r.a; }\npub fn second(r: &mut R) -> &mut P { return &mut r.b; }\n",
+      "reject": "E0206",
+      "at": "a;}"
+    },
+    {
+      "name": "return-borrow-local",
+      "section": "Reference results",
+      "source": "struct P{x:i32}\nfn bad(p:&P)->&P{let temp=P{x:42};return &temp;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0312",
+      "at": "&P{let"
+    },
+    {
+      "name": "return-borrow-generic-unused",
+      "section": "Reference results",
+      "source": "struct H<T>{a:T}\nfn bad<T>(p:&H<T>)->&T{let n=20;return &p.a;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0312",
+      "at": "&T{let"
+    },
+    {
+      "name": "return-borrow-permission",
+      "section": "Reference results",
+      "source": "struct P{x:i32}\nfn bad(p:&P)->&mut P{return &mut *p;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0312",
+      "at": "&mut *p"
+    },
+    {
+      "name": "return-borrow-type",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P}\nfn bad(p:&R)->&Q{return &p.a;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0300",
+      "at": "&p.a"
+    },
+    {
+      "name": "return-borrow-alias-write",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left(&r);r.a.x=3;return x.x;}\n",
+      "reject": "E0311",
+      "at": "r.a.x"
+    },
+    {
+      "name": "return-borrow-alias-replace",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left_mut(&mut r);r.a=P{x:3};return x.x;}\n",
+      "reject": "E0311",
+      "at": "r.a"
+    },
+    {
+      "name": "return-borrow-alias-whole",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left_mut(&mut r);let p=&r;return p.b.x;}\n",
+      "reject": "E0311",
+      "at": "&r"
+    },
+    {
+      "name": "return-borrow-move-first",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let y=r.a;let x=left(&r);return x.x;}\n",
+      "reject": "E0310",
+      "at": "left(&r)"
+    },
+    {
+      "name": "return-borrow-discard",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};left(&r);return 0;}\n",
+      "reject": "E0312",
+      "at": "left(&r)"
+    },
+    {
+      "name": "return-borrow-wrong-mode",
+      "section": "Reference results",
+      "source": "struct P{x:i32}struct Q{x:i32}struct R{a:P,b:P}fn left(p:&R)->&P{return &p.a;}fn left_mut(p:&mut R)->&mut P{return &mut p.a;}fn val(p:&P)->i32{return p.x;}\nfn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};let x=left(&mut r);return x.x;}\n",
+      "reject": "E0300",
+      "at": "left(&mut r)"
     }
   ]
 }

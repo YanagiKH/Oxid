@@ -1324,7 +1324,7 @@
       "edition": "typed-preview",
       "backend": "Reference execution and LLVM native compilation at O0/O2.",
       "target_scope": "Reference execution on compiler hosts; native Linux x86_64 with LLVM/Clang/LLD 19.1.7.",
-      "limitations": "Requires an exclusive ByteBuf borrow and existing whole-root ownership rules. No general partial field moves, escaping references or stable ABI. Compiler, execution and live-memory limits remain.",
+      "limitations": "Requires an exclusive ByteBuf borrow. Moving a buffer field requires an unborrowed path. Compiler, execution and live-memory limits apply.",
       "spec": [
         "rfcs/0046-owned-buffer-transfer.md",
         "spec/typed-preview.md"
@@ -1659,7 +1659,7 @@
       "edition": "typed-preview",
       "backend": "Typed source checking, verified owned OIR, reference execution and LLVM native compilation at O0/O2.",
       "target_scope": "Reference compiler hosts; native execution on Linux x86_64 with LLVM 19.1.7.",
-      "limitations": "References cannot escape calls. Different field paths may be borrowed together; overlapping paths and whole-owner movement during a borrow remain rejected. Returned references and partial field moves are unavailable.",
+      "limitations": "Disjoint fields can be borrowed or moved independently. A reference result can select one parameter or a path through its fields. Overlapping exclusive access and moving a borrowed owner are rejected.",
       "spec": [
         "rfcs/0057-record-field-borrows.md"
       ],
@@ -2092,7 +2092,7 @@
         "src/frontend/oir/owned/verified.rs"
       ],
       "evidence": [],
-      "limitations": "Call-only aggregate field references. Same-field and parent/child paths overlap. Whole-owner moves, replacement and destruction remain forbidden during a field borrow. No stored or returned references, scalar-place borrowing or disjoint ranges within one array field."
+      "limitations": "A field can be borrowed for a call, bound locally or returned from a single reference parameter. Same-field and parent/child paths overlap. Whole-owner moves, replacement and destruction require all field loans to end. References cannot be stored inside records."
     },
     {
       "id": "optimized-native-function-selection",

@@ -23,7 +23,7 @@
         "No known blocking miscompilation, soundness, data-corruption or security defect in the supported scope; applicable fuzzing and dynamic checks."
       ],
       "remaining": [
-        "Fixed arrays, scalar and record slices, growable vectors, text maps, single-value boxes and arenas with checked handles for trees and graphs have ownership checks. General recursive types, general destructors, retained and returned references, and cross-thread ownership remain incomplete."
+        "Fixed arrays, scalar and record slices, growable vectors, text maps, single-value boxes and arenas with checked handles for trees and graphs have ownership checks. Record fields can move independently and be reinitialized. A function can return a borrow of its single parameter or a field path. General recursive types, user destructors, stored references, references with more than one possible origin and cross-thread ownership remain incomplete."
       ]
     },
     {

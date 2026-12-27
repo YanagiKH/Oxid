@@ -211,6 +211,8 @@ pub(super) enum StmtKind {
         init: ExprId,
     },
     BorrowLet {
+        // A selector returns one borrowed path of its sole parameter.
+        selector: Option<DefId>,
         binding: BindingId,
         kind: BorrowKind,
         place: BorrowPlace,

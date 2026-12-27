@@ -1480,6 +1480,51 @@ allocating its metadata. Native builds validate each complete incoming value
 before transferring fields; generated helper code follows declarations rather
 than expanding every path through shared nested types.
 
+## Reference results
+
+A function with one named aggregate reference parameter can return that
+reference or a reference to one of its fields. The body must consist of
+a single `return` with a borrow of the parameter or a nonempty path
+through its record fields. Both `&p.left` and `&*p.left` name a reborrow
+of the parameter here. For exclusive access use `&mut p.left` or
+`&mut *p.left`. The parameter, return type and returned borrow must have
+the same mode. The selected type must match the result exactly.
+
+```text
+struct Point { n: i32 }
+struct Pair { left: Point, right: Point }
+fn left(pair: &Pair) -> &Point {
+    return &pair.left;
+}
+fn value(p: &Point) -> i32 {
+    return p.n;
+}
+fn main() -> i32 {
+    let pair = Pair { left: Point { n: 20 }, right: Point { n: 22 } };
+    let a = left(&pair);
+    let b: &Point = left(&pair);
+    if a.n != value(&*b) { return 1; }
+    let other = pair.right;
+    return a.n + other.n;
+}
+```
+
+The initializer of a local `let` calls the function with a whole borrowed
+owner or an explicit reborrow. The selected path becomes a local loan
+of the caller, with the same lifetime, aliasing and cleanup rules as a
+direct field borrow. The declaration determines the path. Its fields
+are resolved with the declaring module's permissions, and a public
+signature can only expose types visible to its callers. The function
+creates no runtime frame or independent storage for this selection.
+An identity result borrows the whole input. In generic definitions a
+call can conservatively keep the entire argument borrowed.
+
+The result can refer to a record, buffer, file or supported vector.
+It cannot refer to a temporary, a local owner, a scalar, an enum, a
+slice or an indexed element. Multiple inputs, conditional selection,
+other statements in the function body, storing references inside
+records and immediate use as another call's argument are unsupported.
+
 ## Partial record moves
 
 A non-Copy field can move out of a named owned record, including an
@@ -1883,8 +1928,9 @@ borrowed independently within the block.
 An annotation must match the borrow mode and either preserve the source type
 or select a compatible [slice view](#local-slice-bindings). Early
 returns and loop exits release references in reverse declaration order before
-ending owner storage. This does not add reference returns, references stored
-inside values or lifetimes shortened to the last use.
+ending owner storage. A [reference result](#reference-results) creates
+a local borrow in the caller. References cannot be stored inside values.
+Their lifetimes do not shorten to the last use.
 
 The owned contract is [RFC 0014](../rfcs/0014-owned-structs-call-borrows.md).
 Type names have a separate namespace from functions/locals; fields belong to

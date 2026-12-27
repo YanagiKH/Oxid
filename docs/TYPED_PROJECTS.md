@@ -1490,8 +1490,44 @@ fields and fields that own buffers or vectors. A record can move once its field
 references have ended. Whole values can also have [local reference bindings](../rfcs/0068-local-reference-bindings.md)
 such as `let current = &mut value;`. A local reference lasts until its declaring
 block ends; `return`, `break` and `continue` also end the scopes they leave.
-Forward it to a helper with `&*current` or `&mut *current`. References cannot
-yet be returned from functions or stored in records.
+Forward it to a helper with `&*current` or `&mut *current`.
+
+### Returning a field by reference
+
+Use a reference result to read or update a field without copying it.
+Here `first` lends the left point to `add_right`. The right point stays
+readable, and the caller can use the entire pair again when `add_right`
+returns.
+
+```oxid
+struct Point { x: i32 }
+struct Pair { left: Point, right: Point }
+
+fn first(pair: &mut Pair) -> &mut Point {
+    return &mut pair.left;
+}
+
+fn add_right(pair: &mut Pair) -> () {
+    let point = first(&mut *pair);
+    point.x = point.x + pair.right.x;
+    return;
+}
+
+fn main() -> i32 {
+    let mut pair = Pair { left: Point { x: 20 }, right: Point { x: 22 } };
+    add_right(&mut pair);
+    return pair.left.x;
+}
+```
+
+Give the function one reference parameter and return that parameter or a
+path through its fields in a single `return` statement. Use `&` for a shared
+view or `&mut` for exclusive access throughout the signature and return.
+Bind the result with `let`. To select a field of an inner record, first bind
+a reference to that record and pass it with `&*inner` or `&mut *inner`.
+
+See [reference results](../spec/typed-preview.md#reference-results) for
+the supported types and lifetime rules.
 
 ### Moving one field
 

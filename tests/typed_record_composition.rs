@@ -1091,3 +1091,145 @@ fn partial_moves_in_uncalled_generic_functions_join_both_branch_and_loop_exits()
         Project::new(&s).run("42\n");
     }
 }
+
+mod borrowed_results {
+    use super::*;
+
+    const SELECTORS: &str = r#"
+struct Point { x: i32 }
+struct Pair { left: Point, right: Point }
+fn left(pair: &Pair) -> &Point { return &pair.left; }
+fn right(pair: &mut Pair) -> &mut Point { return &mut pair.right; }
+fn add(pair: &mut Pair) -> () {
+    let a = left(&*pair);
+    let b = right(&mut *pair);
+    b.x = b.x + a.x;
+    return;
+}
+fn main() -> i32 {
+    let mut pair = Pair { left: Point { x: 2 }, right: Point { x: 0 } };
+    for i in 0..21 { add(&mut pair); }
+    let other = pair.left;
+    let result = right(&mut pair);
+    return result.x;
+}
+"#;
+
+    const NESTED: &str = r#"
+struct P { x: i32 }
+struct Pair { first: P, last: P }
+struct Wrap<T> { item: T }
+fn same<T>(v: &Wrap<T>) -> &Wrap<T> { return &*v; }
+fn first(v: &Wrap<Pair>) -> &P { return &v.item.first; }
+fn main() -> i32 {
+    let w = Wrap { item: Pair { first: P { x: 21 }, last: P { x: 0 } } };
+    let p = same(&w);
+    let a = first(&*p);
+    let b = first(&w);
+    return a.x + b.x;
+}
+"#;
+
+    const BUFFER: &str = r#"
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new;
+use alloc::bytes::try_resize;
+use alloc::bytes::len;
+struct Packet { bytes: ByteBuf, code: i32 }
+fn data(p: &mut Packet) -> &mut ByteBuf { return &mut p.bytes; }
+fn main() -> i32 {
+    let mut p = Packet { bytes: new(), code: 2 };
+    for i in 0..41 {
+        let buf = data(&mut p);
+        if i == 0 { continue; }
+        try_resize(&mut *buf, i, 7u8);
+    }
+    return len(&p.bytes) + p.code;
+}
+"#;
+    const CASES: &[(&str, &str)] = &[
+        ("selectors", SELECTORS),
+        ("nested", NESTED),
+        ("buffer", BUFFER),
+    ];
+
+    #[test]
+    fn returned_loans_end_with_the_callers_scope() {
+        run_field_programs(CASES, &["interpreter"]);
+    }
+
+    #[test]
+    #[ignore = "requires LLVM 19.1.7"]
+    fn returned_loans_native_profiles_preserve_ownership_and_cleanup() {
+        run_field_programs(CASES, &["dev", "release"]);
+    }
+
+    #[test]
+    fn returned_loans_check_the_declaring_module_and_public_visibility() {
+        let lib = "pub struct P{pub x:i32}pub struct H{item:P}\
+            pub fn make()->H{return H{item:P{x:42}};}pub fn get(h:&H)->&P{return &h.item;}";
+        let p=Project::new("mod state;fn main()->i32{let h=crate::state::make();let p=crate::state::get(&h);return p.x;}");
+        fs::write(p.0.join("state.ox"), lib).unwrap();
+        p.run("42\n");
+        fs::write(
+            p.0.join("state.ox"),
+            lib.replace("pub struct P", "struct P"),
+        )
+        .unwrap();
+        p.reject("E0207", "resolve");
+        fs::write(p.0.join("state.ox"), lib).unwrap();
+        fs::write(p.0.join("main.ox"),"mod state;fn bad(h:&crate::state::H)->&crate::state::P{return &h.item;}fn main()->i32{return 0;}").unwrap();
+        p.reject("E0206", "type");
+    }
+
+    #[test]
+    fn returned_loans_reject_unrelated_origins_and_hidden_side_effects() {
+        let types = "struct P{x:i32}struct Q{x:i32}struct H<T>{item:T}";
+        for bad in [
+            "fn bad(p:&P)->&P{let local=P{x:0};return &local;}",
+            "fn bad(p:&P)->&P{return &missing;}",
+            "fn bad<T>(h:&H<T>)->&T{let n=0;return &h.item;}",
+            "fn bad<T>(h:&H<T>)->&H<T>{return h;}",
+            "fn bad<T>(h:&mut H<T>)->&T{return &h.item;}",
+            "fn bad(p:&mut P)->&mut P{p.x=42;return &mut p;}",
+            "fn bad(p:&P)->&P{if true{return &p;}return &p;}",
+        ] {
+            Project::new(&format!("{types}{bad}fn main()->i32{{return 0;}}"))
+                .reject("E0312", "resolve");
+        }
+        Project::new(
+            "struct P{x:i32}struct Q{x:i32}fn bad(p:&P)->&Q{return &p;}fn main()->i32{return 0;}",
+        )
+        .reject("E0300", "type");
+    }
+
+    #[test]
+    fn returned_loans_reject_overlaps_before_and_after_the_call() {
+        let head = "struct P{x:i32}struct R{a:P,b:P}fn get(r:&R)->&P{return &r.a;}\
+            fn edit(r:&mut R)->&mut P{return &mut r.a;}\
+            fn main()->i32{let mut r=R{a:P{x:20},b:P{x:22}};";
+        for (body, code) in [
+            ("let p=get(&r);r.a.x=1;return p.x;", "E0311"),
+            ("let p=edit(&mut r);let q=get(&r);return q.x;", "E0311"),
+            ("let p=&r.a;let q=edit(&mut r);return q.x;", "E0311"),
+            ("let p=get(&r);let old=r;return p.x;", "E0311"),
+            ("let p=edit(&mut r);r.a=P{x:0};return p.x;", "E0311"),
+            ("let p=get(&r);p.x=1;return p.x;", "E0313"),
+            ("let p=r.a;let other=get(&r);return other.x;", "E0310"),
+        ] {
+            Project::new(&format!("{head}{body}}}")).reject(code, "ownership");
+        }
+        Project::new(&format!("{head}get(&r);return 0;}}")).reject("E0312", "type");
+    }
+
+    #[test]
+    fn returned_loans_round_trip_through_the_formatter() {
+        let p = Project::new(&NESTED.replace("&v.item.first", "&v /* keep */ . item . first"));
+        let formatted = p.command("fmt").output().unwrap();
+        assert!(formatted.status.success(), "{formatted:?}");
+        assert!(String::from_utf8_lossy(&formatted.stdout).contains("/* keep */"));
+        fs::write(p.0.join("main.ox"), &formatted.stdout).unwrap();
+        p.run("42\n");
+        assert_eq!(p.command("fmt").output().unwrap().stdout, formatted.stdout);
+    }
+}

@@ -1250,7 +1250,26 @@ impl Parser<'_> {
             Kind::Arrow,
             "function requires an explicit return type after `->`",
         )?;
-        let result = self.ty()?;
+        // A borrowed result has a single, explicit source of authority.
+        // Slices, element loans and multi-parameter lifetimes are separate
+        // forms and cannot infer their origin from this signature.
+        let result = if self.mode.owned()
+            && self.peek().kind == Kind::Ampersand
+            && matches!(params.as_slice(), [p] if p.ty.named_reference_mode().is_some())
+        {
+            let result = self.parameter_ty()?;
+            if result.named_reference_mode().is_none() {
+                return Err(self.diagnostic(
+                    "E0101",
+                    "parse",
+                    "a returned reference requires a named aggregate",
+                    Some(result.span),
+                ));
+            }
+            result
+        } else {
+            self.ty()?
+        };
         Ok((name, params, result))
     }
     fn function(
@@ -1829,7 +1848,7 @@ impl Parser<'_> {
                     name,
                     annotation,
                     init: if borrowed {
-                        self.local_reference_initializer()?
+                        self.reference_initializer(false)?
                     } else {
                         self.expression(0, LiteralContext::Allowed)?
                     },
@@ -1842,6 +1861,8 @@ impl Parser<'_> {
         } else if self.take(Kind::Return).is_some() {
             StmtKind::Return(if self.peek().kind == Kind::Semi {
                 None
+            } else if self.mode.owned() && self.peek().kind == Kind::Ampersand {
+                Some(self.reference_initializer(true)?)
             } else {
                 Some(self.expression(0, LiteralContext::Allowed)?)
             })
@@ -1985,7 +2006,7 @@ impl Parser<'_> {
         Ok(name)
     }
 
-    fn local_reference_initializer(&mut self) -> Result<ExprId, Box<Diagnostic>> {
+    fn reference_initializer(&mut self, returned: bool) -> Result<ExprId, Box<Diagnostic>> {
         self.node()?;
         let start = self
             .expect(Kind::Ampersand, "reference requires `&`")?
@@ -1997,6 +2018,10 @@ impl Parser<'_> {
             .expect(Kind::Ident, "reference requires a binding name")?
             .span;
         let name = self.borrow_field_path(root)?;
+        if returned && self.arrays_enabled() && self.array_punctuation("[") {
+            return Err(self.error("a returned reference must select the parameter or its fields"));
+        }
+        let forwarded = forwarded || returned;
         if self.arrays_enabled() && self.array_punctuation("[") {
             if name != root {
                 return Err(self.error("local element references require a whole binding"));
@@ -2026,7 +2051,11 @@ impl Parser<'_> {
             );
         }
         if self.peek().kind != Kind::Semi {
-            return Err(self.error("local reference must be a complete local initializer"));
+            return Err(self.error(if returned {
+                "a returned reference must be a single path"
+            } else {
+                "local reference must be a complete local initializer"
+            }));
         }
         self.push_expr(
             ExprKind::Borrow {

@@ -1837,6 +1837,9 @@ struct Checked {
 // Definitions need the moved paths for abstract ownership checks. Concrete
 // instances need the selected calls for lowering. Their storage is disjoint
 // in time and each vector grows through the same metered allocator.
+// An explicit discriminant preserves the historical walker layout even
+// when the plan pointer has a niche for the definition case.
+#[repr(u8)]
 enum WalkMode<'a> {
     Definition {
         moved: Vec<flow::Missing>,
@@ -1954,6 +1957,9 @@ impl<'a, 's> Walker<'a, 's> {
             self.ty(self.function.result)?
         };
         self.exposure(result, self.function.result.span)?;
+        if self.function.result.named_reference_mode().is_some() {
+            returned_path(self.index.sources(), self.program, self.function, self.work)?;
+        }
         let flow = self.block(self.function.body, 0)?;
         if flow.falls && self.ty(self.function.result)? != Type::scalar(Ty::Unit) {
             return Err(error("not all paths return a value", self.function.end));
@@ -2370,10 +2376,17 @@ impl<'a, 's> Walker<'a, 's> {
                     } else {
                         self.expression(*init)?
                     };
-                    if !matches!(
-                        self.program.expressions[init.0].kind,
-                        ExprKind::Borrow { .. } | ExprKind::BorrowElement { .. }
-                    ) {
+                    let borrowed_call = matches!(ty, Type::Reference { .. })
+                        && matches!(
+                            self.program.expressions[init.0].kind,
+                            ExprKind::Call { .. } | ExprKind::QualifiedValue { args: Some(_), .. }
+                        );
+                    if !borrowed_call
+                        && !matches!(
+                            self.program.expressions[init.0].kind,
+                            ExprKind::Borrow { .. } | ExprKind::BorrowElement { .. }
+                        )
+                    {
                         ty.value(statement.span)?;
                     } else if *mutable {
                         return Err(error("reference bindings cannot be reassigned", *name));
@@ -3540,7 +3553,11 @@ impl<'a, 's> Walker<'a, 's> {
     ) -> Result<Type, Box<Diagnostic>> {
         let before = self.loans.len();
         let result = self.call_inner(expression, definition, arguments, at);
-        self.loans.truncate(before);
+        // A returned loan lives in the receiving block. Generic definitions
+        // keep the complete input borrowed until the instance proves a path.
+        if !matches!(result, Ok(Type::Reference { .. })) {
+            self.loans.truncate(before);
+        }
         result
     }
     fn borrow_conflict(

@@ -87,6 +87,8 @@ mod slice_raw_tests;
 mod slice_tests;
 
 #[cfg(test)]
+mod borrowed_result_tests;
+#[cfg(test)]
 mod projected_slice_raw_tests;
 
 #[cfg(test)]
