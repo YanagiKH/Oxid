@@ -102,6 +102,7 @@ class ProjectRegistrationTests(unittest.TestCase):
                      Path('tests/fixtures/typed_vectors')):
             shutil.copytree(verify_repo.ROOT / data, self.root / data)
         copy_names = ('tests/fixtures/copy_records/all_scalars.ox',
+                      'tests/fixtures/copy_records/linked_fields.ox',
                       'tests/fixtures/copy_records/wide_unicode.ox')
         for name in copy_names:
             destination = self.root / name

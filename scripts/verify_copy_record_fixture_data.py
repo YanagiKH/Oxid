@@ -1,4 +1,4 @@
-"""Authenticate the two Copy record oracle inputs without executing the compiler."""
+"""Authenticate the Copy record oracle inputs without executing the compiler."""
 from __future__ import annotations
 
 import hashlib
@@ -9,6 +9,8 @@ import stat
 INPUTS = {
     "tests/fixtures/copy_records/all_scalars.ox": (
         1592, "7358d3a9976c5b5f500687d4e02f9ca039d834628f425bdc33b41dc7c232927c"),
+    "tests/fixtures/copy_records/linked_fields.ox": (
+        2183, "6c3f6617b767c82264d7151588b0c9693817b6b0a718eec1946ca0f9f3736066"),
     "tests/fixtures/copy_records/wide_unicode.ox": (
         573, "1178c5b8ef43a75e8527936f76be6ee3b138e2512132f1776dbeea701c1a2b03"),
 }

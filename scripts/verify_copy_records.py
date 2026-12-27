@@ -13,17 +13,18 @@ EXAMPLE = Path('examples/copy-records')
 FIXTURES = Path('tests/fixtures/copy_records')
 SOURCES = (EXAMPLE / 'oxid.toml', EXAMPLE / 'src/main.ox',
            EXAMPLE / 'tests/copies.ox', FIXTURES / 'wide_unicode.ox',
-           FIXTURES / 'all_scalars.ox')
+           FIXTURES / 'all_scalars.ox', FIXTURES / 'linked_fields.ox')
 
 
 def main():
     cases = [('example', (ROOT / SOURCES[1]).read_text(), b'42\n'),
              ('independent-copies', (ROOT / SOURCES[2]).read_text(), b'0\n'),
              ('wide-unicode', (ROOT / SOURCES[3]).read_text(), b'42\n'),
-             ('all-scalars', (ROOT / SOURCES[4]).read_text(), b'42\n')]
+             ('all-scalars', (ROOT / SOURCES[4]).read_text(), b'42\n'),
+             ('copy-fields', (ROOT / SOURCES[5]).read_text(), b'42\n')]
     main_for_package(
         ROOT, EXAMPLE, SOURCES, 'copy-records-example', 'copies', cases,
-        {'scalar_types': 17, 'copy_cases': 4}, __file__,
+        {'scalar_types': 17, 'copy_cases': 5}, __file__,
         description=__doc__, finalize=False,
         native_guard=macos_native_limits if sys.platform == 'darwin' else None,
         warm_cache_status='unavailable' if sys.platform == 'darwin' else 'hit',

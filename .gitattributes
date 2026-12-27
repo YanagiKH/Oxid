@@ -100,6 +100,7 @@ tests/fixtures/typed_vectors/scenarios/dynamic-range.ox -text
 tests/fixtures/typed_vectors/scenarios/projected-vector.ox -text
 
 tests/fixtures/copy_records/all_scalars.ox -text
+tests/fixtures/copy_records/linked_fields.ox -text
 tests/fixtures/copy_records/wide_unicode.ox -text
 
 # Owned-record vector acceptance sources retain exact bytes on every host.

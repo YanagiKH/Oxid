@@ -120,6 +120,7 @@ OWNED_TEXT_DATA_SOURCES = tuple("examples/typed-owned-text/tests/reject/" + name
                                 ("moved-text", "private-bytes", "returned-borrow", "self-append"))
 COPY_DATA = Path("tests/fixtures/copy_records")
 COPY_DATA_SOURCES = ("tests/fixtures/copy_records/all_scalars.ox",
+                     "tests/fixtures/copy_records/linked_fields.ox",
                      "tests/fixtures/copy_records/wide_unicode.ox")
 VECTOR_DATA = Path("tests/fixtures/typed_vectors")
 VECTOR_DATA_SOURCES = tuple((VECTOR_DATA / group / (name + ".ox")).as_posix()
