@@ -265,3 +265,74 @@ fn record_pattern_failed_initialization_and_later_traps_release_all_resources() 
         }
     }
 }
+
+#[test]
+fn rest_pattern_correspondence_checks_same_type_fields_and_immediate_reverse_cleanup() {
+    let text = "struct R{a:[i32;1],b:[i32;1],c:[i32;1]}\
+        fn main()->i32{let r=R{a:[1],b:[42],c:[3]};let R{b,..}=r;return b[0];}";
+    with_typed(text, |typed, map| {
+        let baseline = association::associate(lower::lower(typed).unwrap(), typed).unwrap();
+        let witness = verified::verify_associated(baseline).unwrap();
+        assert_eq!(
+            execute::run(&witness, typed.entry()).unwrap(),
+            Scalar::I32(42)
+        );
+        for mutation in 0..5 {
+            let mut raw = lower::lower(typed).unwrap();
+            let (named, first, last) = {
+                let OwnedInstruction::DestructureRecord { fields, .. } = pattern(&mut raw) else {
+                    unreachable!()
+                };
+                assert_eq!(fields.len(), 3);
+                assert_eq!(
+                    [fields[0].0.index, fields[1].0.index, fields[2].0.index],
+                    [1, 0, 2]
+                );
+                let slots = (fields[0].1, fields[1].1, fields[2].1);
+                if mutation == 0 {
+                    let temp = fields[0].0;
+                    fields[0].0 = fields[1].0;
+                    fields[1].0 = temp;
+                } else if mutation == 1 {
+                    fields.swap(1, 2);
+                }
+                slots
+            };
+            let function = &mut raw.functions[0];
+            let block = function
+                .blocks
+                .iter_mut()
+                .find(|b| {
+                    b.statements
+                        .iter()
+                        .any(|s| matches!(s.kind, OwnedInstruction::DestructureRecord { .. }))
+                })
+                .unwrap();
+            let at = block
+                .statements
+                .iter()
+                .position(|s| matches!(s.kind, OwnedInstruction::DestructureRecord { .. }))
+                .unwrap();
+            assert!(
+                matches!(block.statements[at+1].kind,OwnedInstruction::StorageEnd(id) if id == last)
+            );
+            assert!(
+                matches!(block.statements[at+2].kind,OwnedInstruction::StorageEnd(id) if id == first)
+            );
+            match mutation {
+                0 | 1 => {}
+                2 => block.statements.swap(at + 1, at + 2),
+                3 => function.owners[first.0].span = function.owners[named.0].span,
+                4 => {
+                    block.statements.remove(at + 2);
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                association::associate(raw, typed).is_err(),
+                "mutation {mutation}"
+            );
+        }
+        verified::verify_owned(lower::lower(typed).unwrap(), map).unwrap();
+    });
+}

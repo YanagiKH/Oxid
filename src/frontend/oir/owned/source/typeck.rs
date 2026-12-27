@@ -422,6 +422,9 @@ impl TypedOwnedProgram<'_> {
     }
 }
 impl<'a> TypedOwnedFunction<'a> {
+    pub(super) fn pattern_fields(&self, record: RecordId) -> &'a [Field] {
+        &self.records[record.0].fields
+    }
     pub(super) fn is_copy(&self, aggregate: AggregateTy) -> bool {
         match aggregate {
             AggregateTy::Record(id) => self.records.get(id.0).is_some_and(|record| record.is_copy),
@@ -4133,6 +4136,7 @@ fn check_body(
             StmtKind::DestructureRecord {
                 record,
                 ref fields,
+                rest,
                 init,
             } => {
                 let actual = expressions[init.0].expect("typed record pattern initializer");
@@ -4148,7 +4152,17 @@ fn check_body(
                 let declared = program.records().get(record.0).ok_or_else(|| {
                     error("E0500", "invalid record pattern identity", statement.span)
                 })?;
-                if fields.len() != declared.fields.len() {
+                if let Some(at) = rest {
+                    // Count and emit passes each walk the declaration and
+                    // compare the named fields before retiring the rest.
+                    program.work().debit(
+                        (declared.fields.len() as u64 + 1)
+                            .saturating_mul(fields.len() as u64 + 1)
+                            .saturating_mul(3),
+                        at,
+                        "record pattern omitted fields",
+                    )?;
+                } else if fields.len() != declared.fields.len() {
                     return Err(error(
                         "E0300",
                         "record pattern must bind every field",

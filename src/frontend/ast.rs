@@ -605,6 +605,7 @@ pub enum StmtKind {
     DestructureRecord {
         record: ItemPath,
         fields: Vec<RecordPatternField>,
+        rest: Option<Span>,
         init: ExprId,
     },
     Let {
@@ -1630,9 +1631,11 @@ impl Program {
                         StmtKind::DestructureRecord {
                             record,
                             fields,
+                            rest,
                             init,
                         } => {
                             path_valid(*record, &mut valid)
+                                && rest.is_none_or(|span| visit() && valid(span))
                                 && fields.iter().all(|field| {
                                     visit()
                                         && valid(field.field)

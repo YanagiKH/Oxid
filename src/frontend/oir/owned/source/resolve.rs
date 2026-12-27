@@ -2603,6 +2603,7 @@ impl<'a> Resolver<'_, 'a> {
                 ast::StmtKind::DestructureRecord {
                     record,
                     fields,
+                    rest,
                     init,
                 } => {
                     let init = self.expression(*init)?;
@@ -2621,7 +2622,7 @@ impl<'a> Resolver<'_, 'a> {
                         self.work,
                     )?;
                     let declared = &self.records[record.0];
-                    if fields.len() != declared.fields.len() {
+                    if rest.is_none() && fields.len() != declared.fields.len() {
                         return Err(error(
                             "E0300",
                             format_args!("record pattern must bind every field"),
@@ -2707,6 +2708,7 @@ impl<'a> Resolver<'_, 'a> {
                     StmtKind::DestructureRecord {
                         record,
                         fields: resolved,
+                        rest: *rest,
                         init,
                     }
                 }
