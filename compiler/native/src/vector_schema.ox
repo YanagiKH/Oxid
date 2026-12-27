@@ -92,7 +92,7 @@ fn catalog(c: &mut Compiler, count: i32) -> () {
 
 pub fn write(c: &mut Compiler) -> () {
     let mut needed = c.uses_record_slices;
-    for index in 9..len(&*c.vector_types) {
+    for index in 12..len(&*c.vector_types) {
         if c.vector_types[index] >= 0 { needed = true; }
     }
     if !needed { return; }

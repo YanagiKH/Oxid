@@ -74,6 +74,12 @@ fn keyword(source: &[u8], start: i32, end: i32) -> i32 {
 fn pattern_keyword(source: &[u8], start: i32, end: i32) -> i32 {
     let unsigned_long = b"u64";
     if word(&*source, start, end, &unsigned_long) { return 71; }
+    let signed_byte = b"i8";
+    let signed_short = b"i16";
+    let unsigned_short = b"u16";
+    if word(&*source, start, end, &signed_byte) { return 73; }
+    if word(&*source, start, end, &signed_short) { return 75; }
+    if word(&*source, start, end, &unsigned_short) { return 77; }
     let enum_word = b"enum";
     let match_word = b"match";
     if word(&*source, start, end, &enum_word) { return 62; }
@@ -143,6 +149,25 @@ fn unsigned_long_bits(c: &mut Compiler, start: i32, end: i32) -> i64 {
     // Subtract 2^64 as 1844674407370955160 * 10 + 16 without overflowing.
     return (prefix - 1844674407370955160i64) * 10i64 + last - 16i64;
 }
+fn small_suffix(c: &mut Compiler, start: i32, at: i32, size: i32, value: i64) -> i32 {
+    let signed_byte = b"i8";
+    let signed_short = b"i16";
+    let unsigned_short = b"u16";
+    let mut tag = 0;
+    let mut end = at + 3;
+    let mut minimum = -32768i64;
+    if at + 2 <= size && word(&*c.source, at, at + 2, &signed_byte) {
+        tag = 74; minimum = -128i64; end = at + 2;
+    }
+    if end <= size && word(&*c.source, at, end, &signed_short) { tag = 76; }
+    if end <= size && word(&*c.source, at, end, &unsigned_short) { tag = 78; minimum = -65535i64; }
+    if tag == 0 { return at; }
+    if !suffix_end(&mut *c, start, end, size) { return end; }
+    if value < minimum { c.error = 65; c.error_start = start; return end; }
+    push(&mut *c, tag, start, end, value);
+    return end;
+}
+
 fn integer(c: &mut Compiler, start: i32, size: i32) -> i32 {
     let byte_suffix = b"u8";
     let long_suffix = b"i64";
@@ -169,6 +194,8 @@ fn integer(c: &mut Compiler, start: i32, size: i32) -> i32 {
         value = value * 10i64 - d;
         i = i + 1;
     }
+    let small_end = small_suffix(&mut *c, start, i, size, value);
+    if small_end != i { return small_end; }
     if i + 2 <= size && word(&*c.source, i, i + 2, &byte_suffix) {
         let end = i + 2;
         if !suffix_end(&mut *c, start, end, size) { return end; }
