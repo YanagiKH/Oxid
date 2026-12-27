@@ -187,7 +187,6 @@ impl EditorFile {
             tokens,
             cursor: 0,
             pending_equal: None,
-            return_application: None,
             expressions: Vec::new(),
             paths: Vec::new(),
             path_segments: Vec::new(),

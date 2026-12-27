@@ -397,6 +397,7 @@ impl Parser<'_> {
     pub(super) fn match_statement(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_application: Option<GenericApplicationId>,
         depth: usize,
         start: usize,
     ) -> Result<Stmt, Box<Diagnostic>> {
@@ -475,7 +476,12 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let body = self.block(blocks, depth, "match arm requires a braced block")?;
+            let body = self.block(
+                blocks,
+                return_application,
+                depth,
+                "match arm requires a braced block",
+            )?;
             let span = self.source.span(arm_start, blocks[body.0].end.end);
             self.candidate_reserve(&mut arms, MAX_ENUM_VARIANTS, "enum match arms", span)?;
             arms.push(MatchArmSyntax {
@@ -507,12 +513,13 @@ impl Parser<'_> {
     pub(super) fn propagation(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_application: Option<GenericApplicationId>,
         depth: usize,
         span: Span,
         operator: Span,
         mut statement: StmtKind,
     ) -> Result<Stmt, Box<Diagnostic>> {
-        let Some(application) = self.return_application else {
+        let Some(application) = return_application else {
             return Err(self.diagnostic(
                 "E0300",
                 "parse",
