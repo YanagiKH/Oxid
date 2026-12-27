@@ -1538,6 +1538,15 @@ pub(super) mod semantic_carriers {
     };
 
     type ArrayProjection = (Option<Projection>, AccessBase, Option<ValueTy>);
+    type MatchValidationInputs = (
+        &'static ResolvedOwnedProgram<'static>,
+        &'static Function,
+        MatchInput,
+        &'static [MatchArm],
+        &'static [Option<ParameterTy>],
+        &'static [Option<ValueTy>],
+        Span,
+    );
     type FrameState = (BodyBlockId, usize, FlowSummary, Option<LoopId>);
     type CallComparison =
         Enumerate<Zip<vec::IntoIter<(ParameterTy, Span)>, slice::Iter<'static, ParameterTy>>>;
@@ -1754,15 +1763,7 @@ pub(super) mod semantic_carriers {
     // Actual new enum branch controls. Coverage's [u64;4] is already paid per
     // source match in T0, so it is deliberately not duplicated in this bank.
     pub(in crate::frontend::oir::owned::source) struct EnumMatchCarriers {
-        validation_inputs: (
-            &'static ResolvedOwnedProgram<'static>,
-            &'static Function,
-            MatchInput,
-            &'static [MatchArm],
-            &'static [Option<ParameterTy>],
-            &'static [Option<ValueTy>],
-            Span,
-        ),
+        validation_inputs: MatchValidationInputs,
         scrutinee_option: Option<ParameterTy>,
         enumeration: crate::frontend::oir::owned_types::EnumId,
         declaration_result:
