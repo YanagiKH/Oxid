@@ -1269,6 +1269,17 @@ Use a [text map](../packages/text_map/README.md) for UTF-8 names or an
 insertion, replacement, lookup, removal and reading entries in key order.
 Try the [tea price example](../examples/typed-text-map/src/main.ox).
 
+## Link nodes in a tree or graph
+
+Use an [arena](../packages/arena/README.md) to keep nodes in one growable
+collection. A node can store a `Handle` to another node. Moving the arena
+or adding more nodes keeps existing handles valid. Removing a node makes
+its old handle return `None`, even when a new node takes its place.
+
+The [tree example](../examples/typed-arena/src/main.ox) stores a score and
+two child handles in each node. Run `oxid run` in `examples/typed-arena` to
+sum the scores.
+
 ## Range loops
 
 Use `for` to visit each integer before the end of a range:
