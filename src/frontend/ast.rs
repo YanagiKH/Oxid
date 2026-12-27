@@ -642,7 +642,6 @@ pub enum StmtKind {
         then_block: BodyBlockId,
         else_block: Option<BodyBlockId>,
     },
-    #[cfg_attr(not(test), allow(dead_code))] // No match parser production yet.
     Match {
         scrutinee: MatchInput<Span, ExprId>,
         arms: Vec<MatchArmSyntax>,

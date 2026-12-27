@@ -200,8 +200,7 @@ pub(super) enum StmtKind {
         fields: Vec<RecordPatternField>,
         init: ExprId,
     },
-    /// A named owner, never an expression that would move it before dispatch.
-    #[allow(dead_code)]
+    /// Dispatch on a named owner or on the result of evaluating one expression.
     Match {
         scrutinee: MatchInput,
         arms: Vec<MatchArm>,
