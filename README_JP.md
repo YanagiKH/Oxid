@@ -98,7 +98,7 @@ oxid test
 
 配布する前に対象の OS と CPU を確認してください。必要なツールや対応機能は [Linux と macOS](docs/TYPED_PROJECTS.md)、[Windows x64](docs/windows-native.md) のガイドにまとめています。
 
-値を借用して読むには `&T`、変更するには `&mut T` を使います。コピーできない値を移動した後は、新しい所有者からアクセスします。[所有権と借用](spec/typed-preview.md)と[関数の戻り値を `match` で取り出す例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)をご覧ください。[Result](packages/core_types/README.md) では、`let value = read()?;` で成功時の値を取り出し、失敗時は呼び出し元にエラーを返せます。
+値を借用して読むには `&T`、変更するには `&mut T` を使います。[フィールドを 1 つ移動](docs/TYPED_PROJECTS.md#moving-one-field)しても、ほかのフィールドは引き続き使えます。関数から[フィールドへの参照を返す](docs/TYPED_PROJECTS.md#returning-a-field-by-reference)こともできます。[所有権と借用](spec/typed-preview.md)と[関数の戻り値を `match` で取り出す例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)をご覧ください。[Result](packages/core_types/README.md) では、`let value = read()?;` で成功時の値を取り出し、失敗時は呼び出し元にエラーを返せます。
 
 エントリーファイル、依存関係、テストは `oxid.toml` に設定します。規模が大きくなったら[モジュールに分け](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)、必要な関数だけを公開します。[プロジェクト設定](docs/TYPED_PROJECTS.md)を参照してください。
 
@@ -147,7 +147,7 @@ Windows、リリースアーカイブ、Cargo インストール、Docker につ
 
 [ファイル処理ワーカー](apps/file-worker/README.md)でバイト数を数え、ファイルが見つからない場合の再試行や処理のキャンセルを試せます。`--jobs 4 --timeout-ms 2000` を指定すると、最大4ファイルを同時に読み込み、1ファイルあたりの制限時間を2秒に設定できます。Linux では [retry](apps/retry/README.md) でコマンドを再試行し、実行ごとに制限時間を設定できます。
 
-C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。`--rust` で Rust バインディングを生成し、`--batch` で複数の行をまとめて処理できます。`i32` と `bool` を使う [Rust 関数を Oxid に変換](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)できます。可変ローカル変数とループに対応し、`--modules` で非公開モジュールもまとめて変換できます。
+C、Rust、Python から [Oxid のネイティブライブラリ](docs/NATIVE_LIBRARIES.md)を呼び出せます。[配送料の計算例](apps/parcel-rates/README.md)では、`--rust` で Rust バインディングを生成し、`--batch` で複数の荷物の料金をまとめて計算します。`i32` と `bool` を使う [Rust 関数を Oxid に変換](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)できます。可変ローカル変数とループに対応しています。`--modules` で非公開モジュールを、`--cargo-lib` で [Cargo ライブラリとローカルの依存先](docs/TYPED_PROJECTS.md#convert-a-cargo-library-and-its-local-dependencies)をまとめて変換できます。
 
 [Python 拡張モジュール](docs/PYTHON_PACKAGES.md)をビルドすると、Oxid の関数をインポートできます。`batch = true` を設定すると、リストや NumPy の 2 次元 `int32` 配列を渡せます。さらに `result_view = true` を指定すると、結果を[読み取り専用の配列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)として受け取れます。
 

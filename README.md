@@ -98,7 +98,7 @@ Run scripts with `oxid run file.ox`. A packaged `.oxb` file needs a compatible O
 
 Check the operating system and CPU before distributing a program. See the guides for [Linux and macOS](docs/TYPED_PROJECTS.md) and [Windows x64](docs/windows-native.md).
 
-Use `&T` to read a borrowed value and `&mut T` to change it. After moving a value that cannot be copied, use its new owner. Learn about [ownership and borrowing](spec/typed-preview.md) and [using `match` on a function result](docs/TYPED_PROJECTS.md#generic-structs-and-enums). With [Result](packages/core_types/README.md), `let value = read()?;` gives you the value or returns the error to the caller.
+Use `&T` to read a borrowed value and `&mut T` to change it. After [moving one field](docs/TYPED_PROJECTS.md#moving-one-field), you can still use the others. A function can also [return a reference to a field](docs/TYPED_PROJECTS.md#returning-a-field-by-reference). Learn about [ownership and borrowing](spec/typed-preview.md) and [using `match` on a function result](docs/TYPED_PROJECTS.md#generic-structs-and-enums). With [Result](packages/core_types/README.md), `let value = read()?;` gives you the value or returns the error to the caller.
 
 Set the entry file, dependencies and tests in `oxid.toml`. [Split larger programs into modules](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules) and expose the functions callers need. See [project settings](docs/TYPED_PROJECTS.md).
 
@@ -148,7 +148,7 @@ Read fields with the [JSON library](packages/json/README.md) or look up values b
 
 Use the [file worker](apps/file-worker/README.md) to count bytes, retry missing files and cancel jobs. Pass `--jobs 4 --timeout-ms 2000` to read up to four files at once with a two-second limit per file. On Linux, [retry a command](apps/retry/README.md) with a time limit for each attempt.
 
-Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. Add `--rust` to generate Rust bindings or `--batch` to process several rows at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including mutable locals and loops. Use `--modules` to include private modules.
+Call a [native Oxid library](docs/NATIVE_LIBRARIES.md) from C, Rust or Python. The [parcel rate example](apps/parcel-rates/README.md) uses `--rust` to generate Rust bindings and `--batch` to price several parcels at once. [Convert Rust functions](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions) that use `i32` and `bool`, including mutable locals and loops. Use `--modules` for private modules or `--cargo-lib` to [convert a Cargo library with local dependencies](docs/TYPED_PROJECTS.md#convert-a-cargo-library-and-its-local-dependencies).
 
 Build a [Python extension](docs/PYTHON_PACKAGES.md) to import an Oxid function. Set `batch = true` to pass rows from a list or a two-dimensional NumPy `int32` array. Add `result_view = true` to read the results as a [read-only array](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list).
 

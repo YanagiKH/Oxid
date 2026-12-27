@@ -98,7 +98,7 @@ oxid test
 
 散布程式前，先確認使用者的系統與處理器。各平台需要的工具和支援功能請看 [Linux 與 macOS](docs/TYPED_PROJECTS.md) 和 [Windows x64](docs/windows-native.md) 指南。
 
-用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。不可複製的值移動後，請透過新的擁有者存取。詳見[所有權與借用](spec/typed-preview.md)和[用 `match` 處理函式回傳值的範例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)。使用 [Result](packages/core_types/README.md) 時，`let value = read()?;` 會取出成功值，遇到錯誤就直接回傳給呼叫端。
+用 `&T` 借用資料來讀取，用 `&mut T` 借用資料來修改。[移出其中一個欄位](docs/TYPED_PROJECTS.md#moving-one-field)後，仍可使用其他欄位。函式也可以[回傳欄位的參考](docs/TYPED_PROJECTS.md#returning-a-field-by-reference)。詳見[所有權與借用](spec/typed-preview.md)和[用 `match` 處理函式回傳值的範例](docs/TYPED_PROJECTS.md#generic-structs-and-enums)。使用 [Result](packages/core_types/README.md) 時，`let value = read()?;` 會取出成功值，遇到錯誤就直接回傳給呼叫端。
 
 在 `oxid.toml` 設定程式入口、相依套件與測試名稱。程式變大時可[拆成模組](docs/TYPED_PROJECTS.md#split-a-large-program-into-modules)，只公開呼叫端需要的函式。詳見[專案設定](docs/TYPED_PROJECTS.md)。
 
@@ -147,7 +147,7 @@ Windows、發行版壓縮檔、Cargo 安裝與 Docker 用法，請見[安裝指�
 
 用[檔案工作程序](apps/file-worker/README.md) 計算檔案大小、重試找不到的檔案或取消工作。加上 `--jobs 4 --timeout-ms 2000`，就能同時讀取最多四個檔案，每個檔案限時兩秒。在 Linux 上，也可以用 [retry](apps/retry/README.md) 重試命令，並為每次執行設定時限。
 
-從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。建置時加上 `--rust` 可產生 Rust 綁定，`--batch` 可一次處理多筆資料。也能將使用 `i32` 和 `bool` 的 [Rust 函式轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)，支援可變區域變數和迴圈。加上 `--modules` 可一併轉換私有模組。
+從 C、Rust 或 Python 呼叫 [Oxid 原生函式庫](docs/NATIVE_LIBRARIES.md)。[運費計算範例](apps/parcel-rates/README.md)用 `--rust` 產生 Rust 綁定，用 `--batch` 一次計算多件包裹的運費。也能將使用 `i32` 和 `bool` 的 [Rust 函式轉成 Oxid](docs/TYPED_PROJECTS.md#convert-standalone-rust-functions)，支援可變區域變數和迴圈。用 `--modules` 一併轉換私有模組，或用 `--cargo-lib` [轉換 Cargo 函式庫及其本機相依套件](docs/TYPED_PROJECTS.md#convert-a-cargo-library-and-its-local-dependencies)。
 
 建置 [Python 擴充套件](docs/PYTHON_PACKAGES.md)後，就能匯入 Oxid 函式。設定 `batch = true` 可傳入清單或 NumPy 的二維 `int32` 陣列。再加上 `result_view = true` 就能以[唯讀陣列](docs/PYTHON_PACKAGES.md#read-results-without-copying-them-to-a-list)讀取結果。
 
