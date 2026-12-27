@@ -401,13 +401,25 @@ impl Parser<'_> {
         start: usize,
     ) -> Result<Stmt, Box<Diagnostic>> {
         self.bump(); // statement() already charged the match node.
-        let scrutinee = self
-            .expect(Kind::Ident, "match requires a bare binding name")?
-            .span;
-        self.expect(
-            Kind::LBrace,
-            "match requires a bare binding followed by `{`",
-        )?;
+        let scrutinee = if self.wide_scalars_enabled()
+            && (self.peek().kind == Kind::LParen
+                || (self.peek().kind == Kind::Ident && self.next_kind() != Kind::LBrace))
+        {
+            // As with an if condition, the first top-level brace starts the
+            // body. Nested call arguments may still contain record literals.
+            let input = self.expression(0, LiteralContext::ConditionRoot)?;
+            self.expect(Kind::LBrace, "expected `{` after match value")?;
+            MatchInput::Value(input)
+        } else {
+            let name = self
+                .expect(Kind::Ident, "match requires a bare binding name")?
+                .span;
+            self.expect(
+                Kind::LBrace,
+                "match requires a bare binding followed by `{`",
+            )?;
+            MatchInput::Binding(name)
+        };
         let mut arms = Vec::new();
         if self.peek().kind == Kind::RBrace {
             return Err(self.enum_error("match requires at least one arm"));

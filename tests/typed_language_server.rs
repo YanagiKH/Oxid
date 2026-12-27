@@ -3373,3 +3373,44 @@ fn record_field_completion_preserves_candidate_and_result_limits() {
     c.finish();
     p.unchanged();
 }
+
+#[test]
+fn match_call_navigation_tracks_the_callee_argument_pattern_and_payload() {
+    let p = Project::new();
+    let text = r#"enum Reading { Miss, Hit(i32) }
+fn measure(value: i32) -> Reading { return Reading::Hit(value); }
+fn main() -> i32 {
+    let sample = 42;
+    match measure(sample) {
+        Reading::Hit(amount) => { return amount; },
+        Reading::Miss => { return 0; },
+    }
+}"#;
+    p.write("main.ox", text);
+    let uri = p.uri("main.ox");
+    let mut c = Client::spawn(&p, true);
+    c.initialize(&p);
+    c.open(&uri, text);
+    c.clean(&uri);
+    for (needle, declaration, width) in [
+        ("measure(sample)", "measure(value:", 7),
+        ("sample)", "sample =", 6),
+        ("Hit(amount)", "Hit(i32)", 3),
+        ("amount;", "amount)", 6),
+    ] {
+        let result = c.request(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":position_at(text,needle)}),
+        );
+        let start = position_at(text, declaration);
+        let mut end = start.clone();
+        end["character"] = json!(start["character"].as_u64().unwrap() + width);
+        assert_eq!(
+            result["result"],
+            json!([{"uri":uri,"range":{"start":start,"end":end}}]),
+            "{needle}: {result}"
+        );
+    }
+    c.finish();
+    p.unchanged();
+}

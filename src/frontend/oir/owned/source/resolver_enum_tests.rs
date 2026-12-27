@@ -122,7 +122,10 @@ fn bounded_enum_resolver_values_constructors_and_arm_bindings_are_nominal_and_sc
         let StmtKind::Match { scrutinee, arms } = &consume.blocks[0].body[0].kind else {
             panic!("match")
         };
-        assert_eq!(*scrutinee, BindingId(0));
+        assert_eq!(
+            *scrutinee,
+            crate::frontend::ast::MatchInput::Binding(BindingId(0))
+        );
         assert_eq!(
             arms.iter().map(|arm| arm.variant.index).collect::<Vec<_>>(),
             [1, 0, 2, 3]
