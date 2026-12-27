@@ -978,6 +978,83 @@
         "stdout_hex": "",
         "exit": 255
       }
+    },
+    {
+      "name": "propagate-result-ok",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Result<T,E>{Err(E),Ok(T)}\nfn number(x:Result<bool,i32>)->Result<i32,i32>{let b=x?; if b{return Result::<i32,i32>::Ok(42);}return Result::<i32,i32>::Ok(0);}\nfn main()->i32{match number(Result::<bool,i32>::Ok(true)){Result::Ok(n)=>{return n;},Result::Err(e)=>{return -1;},}}\n",
+      "value": "42"
+    },
+    {
+      "name": "propagate-result-early-return",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Result<T,E>{Err(E),Ok(T)}\nfn read<T,E>(first:Result<T,E>,second:Result<i32,E>)->Result<i32,E>{let a=first?;let b=second?;return Result::<i32,E>::Ok(1 / b);}\nfn main()->i32{match read(Result::<bool,i32>::Err(42),Result::<i32,i32>::Ok(0)){Result::Ok(n)=>{return -1;},Result::Err(e)=>{return e;},}}\n",
+      "value": "42"
+    },
+    {
+      "name": "propagate-optional-record",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Option<T>{Some(T),None}\nstruct Cell{n:i32}\nfn get(x:Option<Cell>)->Option<i32>{let c=x?;return Option::<i32>::Some(c.n);}\nfn main()->i32{match get(Option::Some(Cell{n:42})){Option::Some(n)=>{return n;},Option::None=>{return -1;},}}\n",
+      "value": "42"
+    },
+    {
+      "name": "propagate-option-none",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "mod helper; use crate::helper::Option as Maybe;\nfn take(x:Maybe<i32>)->Maybe<i32>{let n=x?;return Maybe::<i32>::Some(n);}\nfn main()->i32{match take(Maybe::<i32>::None){Maybe::None=>{return 42;},Maybe::Some(n)=>{return -1;},}}\n",
+      "helper": "pub enum Option<T>{Some(T),None}\n",
+      "value": "42"
+    },
+    {
+      "name": "propagate-wrong-error",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Result<T,E>{Err(E),Ok(T)}\nfn get(x:Result<bool,i32>)->Result<i32,bool>{let b=x?;return Result::<i32,bool>::Ok(1);}\nfn main()->i32{return 0;}\n",
+      "reject": "E0300",
+      "at": "?"
+    },
+    {
+      "name": "propagate-mismatched-enums",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Option<T>{Some(T),None}\nenum Result<T,E>{Err(E),Ok(T)}\nfn read(x:Option<i32>)->Result<i32,i32>{let n=x?;return Result::<i32,i32>::Ok(n);}\nfn main()->i32{return 0;}\n",
+      "reject": "E0300",
+      "at": "?"
+    },
+    {
+      "name": "propagate-wrong-shape",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Option<T>{Some(i32),None}\nfn read(x:Option<i32>)->Option<i32>{let n=x?;return Option::<i32>::Some(n);}\nfn main()->i32{return 0;}\n",
+      "reject": "E0300",
+      "at": "?"
+    },
+    {
+      "name": "propagate-consumes-input",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Option<T>{Some(T),None}\nfn read(x:Option<i32>)->Option<i32>{let n=x?;return x;}\nfn main()->i32{return 0;}\n",
+      "reject": "E0310",
+      "at": "x;}"
+    },
+    {
+      "name": "propagate-typed-assignment",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Option<T>{Some(T),None}\nfn read()->Option<i32>{let mut x:i32=Option::Some(10)?; x=Option::Some(x+32)?;return Option::Some(x);}\nfn main()->i32{match read(){Option::Some(n)=>{return n;},Option::None=>{return -1;},}}\n",
+      "value": "42"
+    },
+    {
+      "name": "propagate-record-pattern",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Option<T>{Some(T),None}\nstruct Pair{a:i32,b:i32}\nfn take(x:Option<Pair>)->Option<i32>{let Pair{a,b}=x?;return Option::Some(a+b);}\nfn main()->i32{match take(Option::Some(Pair{a:20,b:22})){Option::Some(v)=>{return v;},Option::None=>{return -1;},}}\n",
+      "value": "42"
+    },
+    {
+      "name": "propagate-call",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Result<T,E>{Ok(T),Err(E)}\nfn save()->Result<(),i32>{return Result::<(),i32>::Err(42);}\nfn run()->Result<i32,i32>{save()?;return Result::<i32,i32>::Ok(0);}\nfn main()->i32{match run(){Result::Ok(n)=>{return n;},Result::Err(e)=>{return e;},}}\n",
+      "value": "42"
+    },
+    {
+      "name": "propagate-return",
+      "section": "Bounded nominal enums and consuming match",
+      "source": "enum Option<T>{Some(T),None}\nfn flatten<T>(value:Option<Option<T>>)->Option<T>{return value?;}\nfn main()->i32{match flatten(Option::Some(Option::Some(42))){Option::Some(v)=>{return v;},Option::None=>{return -1;},}}\n",
+      "value": "42"
     }
   ]
 }

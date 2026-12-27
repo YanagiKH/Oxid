@@ -440,17 +440,23 @@ fn roles_with_syntax(
             .take_while(|token| token.span.start < call.span.end)
         {
             match token.kind {
-                Kind::Colon | Kind::Less | Kind::Greater => {
-                    roles[token.span.start] |= TIGHT_BEFORE | TIGHT_AFTER
-                }
-                Kind::GreaterEqual => roles[token.span.start] |= TIGHT_BEFORE,
+                Kind::Colon | Kind::Less => roles[token.span.start] |= TIGHT_BEFORE | TIGHT_AFTER,
+                Kind::Greater | Kind::GreaterEqual => roles[token.span.start] |= TIGHT_BEFORE,
                 _ => (),
             }
         }
     }
     if syntax.candidate() {
-        // Preserve the unchanged two-token arrow; do not skip raw trivia.
+        // Both the arm arrow and a variant separator following explicit
+        // type arguments consist of two adjacent tokens.
         for pair in program.tokens.windows(2) {
+            if pair[0].kind == Kind::Colon
+                && pair[1].kind == Kind::Colon
+                && pair[0].span.end == pair[1].span.start
+            {
+                roles[pair[0].span.start] |= PATH_COLON;
+                roles[pair[1].span.start] |= PATH_COLON;
+            }
             if pair[0].kind == Kind::Equal
                 && pair[1].kind == Kind::Greater
                 && pair[0].span.end == pair[1].span.start
@@ -709,6 +715,7 @@ fn horizontal_space(source: &SourceFile, left: &Token, right: &Token, roles: &[u
         return true;
     }
     if matches!(right.kind, Comma | Semi | RParen)
+        || (right.kind == Invalid && source.text_at(right.span) == "?")
         || left.kind == LParen
         || matches!(delimiter(source, left), Some(Delimiter::Open(b'[')))
         || matches!(delimiter(source, right), Some(Delimiter::Close(b'[')))

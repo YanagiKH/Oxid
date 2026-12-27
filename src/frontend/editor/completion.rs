@@ -475,6 +475,9 @@ pub(in crate::frontend) fn complete(
                     }
                     ast::StmtKind::Match { arms, .. } => {
                         for arm in arms {
+                            if !matches!(arm.variant, ast::MatchPattern::Named(_)) {
+                                continue;
+                            }
                             if function
                                 .blocks
                                 .get(arm.body.0)

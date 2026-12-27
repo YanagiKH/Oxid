@@ -25,6 +25,20 @@ fn main() -> i32 {
 }
 ```
 
+Use `?` to return an error early. Here `port` receives the number in
+`Ok`. An `Err` goes straight back to the caller.
+
+```rust
+fn checked_port(input: Result<i32, i32>) -> Result<i32, i32> {
+    let port = input?;
+    if port < 1 || port > 65535 { return Result::<i32, i32>::Err(2); }
+    return Result::<i32, i32>::Ok(port);
+}
+```
+
+For `Option`, `?` unwraps `Some` or returns `None`. Use `option::flatten` or
+`result::flatten` to remove one layer of nesting.
+
 For a default value, use `option::unwrap_or` or `result::unwrap_or`. Use `result::ok` and
 `result::err` to keep one side of a result as an option.
 These functions move the selected payload and release any unused value.

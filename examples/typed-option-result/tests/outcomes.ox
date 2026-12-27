@@ -5,6 +5,8 @@ use alloc::bytes::len;
 use alloc::bytes::try_extend;
 use alloc::bytes::try_resize;
 use crate::types::option::Option;
+use crate::types::option::flatten as flatten_option;
+use crate::types::result::flatten as flatten_result;
 use crate::types::option::ok_or;
 use crate::types::option::unwrap_or as with_default;
 use crate::types::result::Result;
@@ -43,7 +45,22 @@ fn allocation_round() -> bool {
     return len(&recovered) == 1024;
 }
 
+fn nested_outcomes() -> bool {
+    let none = Option::<Option<i32>>::None;
+    if with_default(flatten_option(none), 42) != 42 { return false; }
+    let some = Option::Some(Option::Some(42));
+    if with_default(flatten_option(some), 0) != 42 { return false; }
+    let outer = Result::<Result<i32, i32>, i32>::Err(17);
+    if with_default(err(flatten_result(outer)), 0) != 17 { return false; }
+    let inner = Result::<Result<i32, i32>, i32>::Ok(Result::<i32, i32>::Err(23));
+    if with_default(err(flatten_result(inner)), 0) != 23 { return false; }
+    let bytes = Result::<Result<ByteBuf, i32>, i32>::Ok(Result::<ByteBuf, i32>::Ok(reserved_bytes()));
+    let selected = with_result_default(flatten_result(bytes), new());
+    return len(&selected) == 1024;
+}
+
 fn main() -> i32 {
+    if !nested_outcomes() { return 10; }
     let number = with_default(Option::<i32>::None, 42);
     if number != 42 { return 1; }
     let number_result = with_result_default(Result::<i32, bool>::Err(true), 42);

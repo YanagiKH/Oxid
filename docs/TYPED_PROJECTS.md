@@ -1455,6 +1455,22 @@ You can match a function result directly. Oxid calls `wrap` once and moves
 the returned cell into the `Some` arm. Each arm can use any data borrowed
 only for the call.
 
+To return early when a value is absent, put `?` at the end of a `let`
+initializer. The expression runs once. This function returns `None` if
+there is no cell and otherwise binds `cell` to the value inside `Some`.
+
+```oxid
+fn number(input: Option<Cell<i32>>) -> Option<i32> {
+    let cell = input?;
+    return Option::Some(cell.value);
+}
+```
+
+For [Result](../packages/core_types/README.md), `?` unwraps `Ok` and
+returns `Err` immediately. The error type must match the function's
+return type. You can also write `let mut total: i32 = read()?;` or
+`save()?;` when only failure matters. Use `match` to recover from an error or change its type.
+
 Write `Cell<i32>` in a type annotation. Constructors infer type arguments from
 field values or the selected enum payload: `Cell { value: 42 }` and
 `Option::Some(42)`. This also works through nested structs and enums, including

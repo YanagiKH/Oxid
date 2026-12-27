@@ -1045,6 +1045,26 @@ Only continuing arms participate in the ownership join; a consumed owner can be
 restored by an explicit same-type assignment to a mutable local. Matching an
 unavailable owner reports E0310 at the complete match statement.
 
+In a function returning `Result<U, E>`, the binding `let name = expression?;`
+evaluates its initializer once and consumes its `Result<T, E>`. On `Ok`, it
+binds the payload as an immutable `T` for the rest of the current block. On
+`Err`, it returns that error immediately as `Result<U, E>::Err`. No error
+conversion takes place. For `Option<T>` in a function returning `Option<U>`,
+`Some` binds the payload and `None` immediately returns `Option<U>::None`.
+The input and output must refer to the same enum declaration, including
+through import aliases. That declaration must define either `Result<T, E>`
+with exactly `Ok(T)` and `Err(E)`, or `Option<T>` with exactly `Some(T)` and
+`None`. Parameter names and variant order may differ.
+
+The operator applies to a complete initializer (including `let mut`, a type
+annotation or a record pattern), a local assignment's right-hand side, a
+return value or an expression statement. The expression before `?` is
+evaluated once. Ownership, cleanup, loop transfers, fuel and block nesting
+follow an explicit consuming match with the failure arm first. Its success
+arm executes the original statement using the payload, then continues with
+the remaining statements in the block. A failure inside a loop returns
+from the function. A mismatched error type reports E0300 at `?`.
+
 Arm order affects fuel. Selecting zero-based written arm k costs `k + 1` dispatch
 units and `1 + w` consumption units before its body, where enum width w is
 `1 + max(1, payload widths)`. Construction costs `1 + w` after its
@@ -1511,17 +1531,18 @@ variant_decl   := name ("(" enum_payload_type ")")?
 variant_path   := name "::" name | absolute_path "::" name
 match_arm      := variant_path ("(" name ")")? "=>" block
 block          := "{" statement* "}"
-statement      := "let" "mut"? name (":" value_type)? "=" expression ";"
-                | "let" item_path "{" record_bindings? "}" "=" expression ";"
-                | name "=" expression ";"
+statement      := "let" "mut"? name (":" value_type)? "=" fallible_value ";"
+                | "let" item_path "{" record_bindings? "}" "=" fallible_value ";"
+                | name "=" fallible_value ";"
                 | field_path "=" expression ";"
                 | array_base "[" expression "]" "=" expression ";"
-                | expression ";"
-                | "return" expression? ";"
+                | fallible_value ";"
+                | "return" fallible_value? ";"
                 | "break" ";" | "continue" ";"
                 | if_statement
                 | "while" expression block
                 | "match" match_input "{" match_arm ("," match_arm)* ","? "}"
+fallible_value := expression "?"?
 match_input    := name | item_path type_arguments? "(" arguments? ")"
                 | variant_path ("(" expression ")")?
                 | item_path type_arguments "::" name ("(" expression ")")?

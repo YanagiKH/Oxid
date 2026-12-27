@@ -288,7 +288,8 @@ pub enum ExprKind {
     },
     GenericVariant {
         application: GenericApplicationId,
-        variant: Span,
+        /// Only the residual returned by `?` has no written variant name.
+        variant: Option<Span>,
         args: Option<Vec<Argument>>,
     },
     FieldRead {
@@ -570,9 +571,18 @@ pub struct Param {
     pub name: Span,
     pub ty: TypeSyntax,
 }
+/// Implicit arms refer to the enclosing function's return type. They have
+/// no user-written variant path and must never participate in name lookup
+/// as if the user had spelled an identifier at the operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchPattern {
+    Named(PathId),
+    Residual(GenericApplicationId),
+    Success(GenericApplicationId),
+}
 #[derive(Debug, PartialEq, Eq)]
 pub struct MatchArmSyntax {
-    pub variant: PathId,
+    pub variant: MatchPattern,
     pub binding: Option<Span>,
     pub body: BodyBlockId,
     pub span: Span,
@@ -1736,11 +1746,29 @@ impl Program {
                                 && arms.iter().all(|arm| {
                                     visit()
                                         && visit()
-                                        && self.paths.get(arm.variant.0).is_some_and(|path| {
-                                            path.root == PathRoot::LocalType
-                                                || (path.root == PathRoot::Crate
-                                                    && path.segment_len >= 3)
-                                        })
+                                        && match arm.variant {
+                                            MatchPattern::Named(id) => {
+                                                self.paths.get(id.0).is_some_and(|path| {
+                                                    path.root == PathRoot::LocalType
+                                                        || (path.root == PathRoot::Crate
+                                                            && path.segment_len >= 3)
+                                                })
+                                            }
+                                            MatchPattern::Residual(id)
+                                            | MatchPattern::Success(id) => {
+                                                arms.len() == 2
+                                                    && matches!(scrutinee, MatchInput::Value(_))
+                                                    && function.result.kind
+                                                        == TypeSyntaxKind::Applied(id)
+                                                    && arms[0].variant == MatchPattern::Residual(id)
+                                                    && arms[1].variant == MatchPattern::Success(id)
+                                                    && arms[0].span == arms[1].span
+                                                    && arms[1].binding == Some(arm.span)
+                                                    && arms[0]
+                                                        .binding
+                                                        .is_none_or(|name| name == arm.span)
+                                            }
+                                        }
                                         && arm.binding.is_none_or(valid)
                                         && valid(arm.span)
                                         && block_valid(arm.body)
@@ -1851,8 +1879,16 @@ impl Program {
                 } => {
                     enum_syntax.get_or_insert(expression.span);
                     self.generic_application(*application)
-                        .is_some_and(|app| app.context == GenericArgumentContext::Expression)
-                        && valid(*variant)
+                        .is_some_and(|app| match variant {
+                            Some(name) => {
+                                app.context == GenericArgumentContext::Expression && valid(*name)
+                            }
+                            None => {
+                                app.context == GenericArgumentContext::Type
+                                    && expression.span.start.checked_add(1)
+                                        == Some(expression.span.end)
+                            }
+                        })
                         && args.iter().flatten().all(|arg| match arg {
                             Argument::Value(id) => earlier(*id),
                             Argument::Borrow { .. } => false,

@@ -2942,12 +2942,10 @@ impl<'a> Resolver<'_, 'a> {
                     };
                     for arm in arms {
                         self.work.debit(1, arm.span, "enum resolve arm")?;
-                        let variant = self.index.query(self.work).variant(
+                        let variant = self.index.match_pattern_template(
                             self.context.module(),
-                            QualifiedPathRef {
-                                file: arm.span.file,
-                                path: arm.variant,
-                            },
+                            arm,
+                            self.work,
                         )?;
                         let variant = self.index.instantiated_match_variant(
                             self.context.function(),
@@ -3264,10 +3262,11 @@ impl<'a> Resolver<'_, 'a> {
                     .ast
                     .generic_application(*application)
                     .ok_or_else(|| invalid_signature_identity(expr.span))?;
-                let template = self.index.generic_variant_template(
+                let template = self.index.constructor_template(
                     self.context.module(),
-                    application.path,
+                    application,
                     *variant,
+                    expr.span,
                     self.work,
                 )?;
                 let variant =

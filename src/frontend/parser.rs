@@ -377,6 +377,7 @@ fn parse_counted_with_policies(
         tokens,
         cursor: 0,
         pending_equal: None,
+        return_application: None,
         expressions: Vec::new(),
         paths: Vec::new(),
         path_segments: Vec::new(),
@@ -622,6 +623,7 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     cursor: usize,
     pending_equal: Option<Token>,
+    return_application: Option<GenericApplicationId>,
     expressions: Vec<Expr>,
     paths: Vec<AbsolutePath>,
     path_segments: Vec<super::source::Span>,
@@ -1259,6 +1261,10 @@ impl Parser<'_> {
     ) -> Result<Function, Box<Diagnostic>> {
         let (name, params, result) = self.function_header()?;
         let mut blocks = Vec::new();
+        self.return_application = match result.kind {
+            TypeSyntaxKind::Applied(id) => Some(id),
+            _ => None,
+        };
         let body = self.block(&mut blocks, 0, "expected function body `{`")?;
         let end = blocks[body.0].end;
         Ok(Function {
@@ -1287,20 +1293,49 @@ impl Parser<'_> {
             span: start,
             end: start,
         });
-        let mut body = Vec::new();
+        // A binding with `?` moves the rest of this block into its success
+        // arm. Build these continuations iteratively, charging the same block
+        // depth and syntax storage as the explicit nested matches.
+        let mut current = id;
+        let mut depth = depth;
         while !matches!(self.peek().kind, Kind::RBrace | Kind::Eof) {
             let statement = self.statement(blocks, depth + 1)?;
-            self.candidate_reserve(&mut body, MAX_NODES, "syntax statements", statement.span)?;
+            let continuation = match &statement.kind {
+                StmtKind::Match { arms, .. }
+                    if matches!(arms[0].variant, MatchPattern::Residual(_)) =>
+                {
+                    Some(arms[1].body)
+                }
+                _ => None,
+            };
+            let body = &mut blocks[current.0].body;
+            self.candidate_reserve(body, MAX_NODES, "syntax statements", statement.span)?;
             body.push(statement);
+            if let Some(next) = continuation {
+                current = next;
+                depth += 1;
+            }
         }
         let end = self
             .expect(Kind::RBrace, "expected `}` before end of file")?
             .span;
-        blocks[id.0] = BodyBlock {
-            body,
-            span: self.source.span(start.start, end.end),
-            end,
-        };
+        let mut block = id;
+        loop {
+            let body = &mut blocks[block.0];
+            body.end = end;
+            body.span.end = end.end;
+            if block == current {
+                break;
+            }
+            let Some(Stmt {
+                kind: StmtKind::Match { arms, .. },
+                ..
+            }) = body.body.last()
+            else {
+                unreachable!("continuation follows a propagation match")
+            };
+            block = arms[1].body;
+        }
         Ok(id)
     }
 
@@ -1844,6 +1879,15 @@ impl Parser<'_> {
                 "loop transfer requires `;`; values and labels are unavailable",
                 Some(self.peek().span),
             ));
+        }
+        if self.wide_scalars_enabled()
+            && self.peek().kind == Kind::Invalid
+            && self.source.text_at(self.peek().span) == "?"
+        {
+            let operator = self.bump().span;
+            let end = self.expect(Kind::Semi, "expected `;` after `?`")?.span;
+            let span = self.source.span(start, end.end);
+            return self.propagation(blocks, depth, span, operator, kind);
         }
         let end = self.expect(Kind::Semi, "statement requires `;`")?.span.end;
         Ok(Stmt {
@@ -2621,7 +2665,7 @@ impl Parser<'_> {
                     };
                     ExprKind::GenericVariant {
                         application,
-                        variant,
+                        variant: Some(variant),
                         args,
                     }
                 } else if self.take(Kind::LParen).is_some() {
