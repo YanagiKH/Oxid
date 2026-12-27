@@ -18,8 +18,9 @@ use crate::frontend::{
     source::Span,
 };
 mod incremental;
-pub(in crate::frontend::oir) use incremental::check_session;
+pub(in crate::frontend::oir) use incremental::check_index_session;
 pub(in crate::frontend) use incremental::OwnedCache;
+pub(in crate::frontend::oir) use incremental::Pending;
 // Visibility-only aliases: no wrapper return or owner/inventory entry is added.
 pub(super) use self::typed_inventory::{
     bodies_carrier_bytes as body_inventory_carrier_bytes,
@@ -1047,6 +1048,16 @@ pub(super) fn finish_enum_source<'s>(
     allocator: &mut Allocator,
     resolver_end: usize,
 ) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    finish_enum_session(program, source, allocator, resolver_end, None)
+}
+
+pub(super) fn finish_enum_session<'s>(
+    program: ResolvedOwnedProgram<'s>,
+    source: &super::hir_budget::HirPlan,
+    allocator: &mut Allocator,
+    resolver_end: usize,
+    request: Option<&mut Pending>,
+) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     if program.admission() != SourceAdmission::Executable
         || !super::resolve::requires_paid_source(program.index())
     {
@@ -1061,7 +1072,7 @@ pub(super) fn finish_enum_source<'s>(
             .validate_function_signatures()
             .map_err(|error| vec![*error])?;
     }
-    finish_paid_source(program, source, allocator, resolver_end)
+    finish_paid_source(program, source, allocator, resolver_end, request)
 }
 
 pub(super) fn finish_owned_vector_source<'s>(
@@ -1069,6 +1080,7 @@ pub(super) fn finish_owned_vector_source<'s>(
     source: &super::hir_budget::HirPlan,
     allocator: &mut Allocator,
     resolver_end: usize,
+    request: Option<&mut Pending>,
 ) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     if program.admission() != SourceAdmission::OwnedVectorPipeline
         || !program.index().is_owned_vector_candidate_pipeline()
@@ -1078,7 +1090,7 @@ pub(super) fn finish_owned_vector_source<'s>(
     program
         .validate_function_signatures()
         .map_err(|error| vec![*error])?;
-    finish_paid_source(program, source, allocator, resolver_end)
+    finish_paid_source(program, source, allocator, resolver_end, request)
 }
 
 /// Private construction-local completion; no executable admission is minted.
@@ -1099,7 +1111,7 @@ pub(super) fn finish_builtin_source<'s>(
     program
         .validate_function_signatures()
         .map_err(|error| vec![*error])?;
-    finish_paid_source(program, source, allocator, resolver_end)
+    finish_paid_source(program, source, allocator, resolver_end, None)
 }
 
 /// Negative-only qualification: no owner, raw payload, or witness escapes.
@@ -1122,7 +1134,7 @@ pub(super) fn assert_paid_source_rejected_before_completion_and_lowering(
     assert_eq!(super::budget::guard_counts(), [0; 7]);
     let TypedOwnedProgram { program, bodies } = typed;
     drop(bodies);
-    assert!(finish_paid_source(program, source, allocator, before).is_err());
+    assert!(finish_paid_source(program, source, allocator, before, None).is_err());
     assert_eq!(allocator.attempts, before);
 }
 
@@ -1133,6 +1145,7 @@ fn finish_paid_source<'s>(
     source: &super::hir_budget::HirPlan,
     allocator: &mut Allocator,
     resolver_end: usize,
+    request: Option<&mut Pending>,
 ) -> Result<TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     // Completion independently checks the same exact source/admission pair,
     // including a private Output candidate with an empty inventory.
@@ -1166,6 +1179,7 @@ fn finish_paid_source<'s>(
                 at,
             ) {
                 Ok(mut plan) => {
+                    let mut session = request.and_then(|request| request.start(&program));
                     let mut observed = storage::TypedObserved::new();
                     bodies = {
                         let mut context = ProgramPaid {
@@ -1175,14 +1189,18 @@ fn finish_paid_source<'s>(
                             observed: &mut observed,
                         };
                         // A Vec failure was already recorded by the shared core.
-                        check_bodies(&program, Some(&mut context))?
+                        check_bodies_in_session(
+                            &program,
+                            Some(&mut context),
+                            session.as_deref_mut(),
+                        )?
                     };
                     match typed_inventory::bodies(&program, &bodies) {
                         Ok(inventory) => {
                             let attempts_after = allocator.attempts;
                             let delta_option = attempts_after.checked_sub(attempts_before);
                             match delta_option {
-                                Some(delta) => match storage::reconcile_typed_storage(
+                                Some(delta) => match storage::reconcile_session_storage(
                                     &observed,
                                     &inventory,
                                     plan.counts(),
@@ -1191,6 +1209,7 @@ fn finish_paid_source<'s>(
                                     delta,
                                     work,
                                     at,
+                                    session.as_deref().map(|s| &s.transferred),
                                 ) {
                                     Ok(observation) => _typed_observation = observation,
                                     Err(error) => {
@@ -1276,6 +1295,7 @@ pub(super) const fn borrowed_type_observation_return_bytes() -> usize {
 /// One borrowed semantic checker. Only the private fixed-statistics path may
 /// supply paid state. Policy/context equality is not provenance; that authority
 /// comes from the single fresh resolver construction and its lexical lifetime.
+#[cfg(test)]
 fn check_bodies(
     program: &ResolvedOwnedProgram<'_>,
     paid: Option<&mut ProgramPaid<'_, '_>>,
@@ -1351,7 +1371,10 @@ fn check_bodies_in_session(
                             projection_bytes: paid.projection_bytes,
                             observed: &mut *paid.observed,
                         };
-                        check_body(program, function, Some(&mut context))
+                        match session.as_deref_mut() {
+                            Some(session) => session.check(program, function, Some(&mut context)),
+                            None => check_body(program, function, Some(&mut context)),
+                        }
                     };
                     // The context borrow has ended, but the completed body's
                     // buffers remain owned by body_result during completion.
@@ -1373,7 +1396,7 @@ fn check_bodies_in_session(
                 }
             },
             None => match session.as_deref_mut() {
-                Some(session) => session.check(program, function),
+                Some(session) => session.check(program, function, None),
                 None => check_body(program, function, None),
             },
         };

@@ -1251,16 +1251,16 @@ a parsed module when its path, position and bytes still match. Unchanged
 programs can reuse their checked code if the dependency graph, names and
 build settings still match.
 
-Oxid can reuse individual function type checks in scalar programs and in
-programs that use records, field moves and borrows. For example, changing a
-price in one function lets callers keep their type checks. If you change a
-record field, a signature or a function that returns a reference, Oxid
-checks the affected program again.
+After an edit, Oxid can reuse type checks for unchanged functions,
+including those that use records, enums, borrows, loops, generics and
+vectors. For example, changing a price in one function lets its callers
+keep their type checks. Editing the body of a generic function checks
+each use of that function with its concrete types.
 
-Oxid always checks names, visibility and ownership after an edit. Errors
-still point to the new line numbers. Programs that use generics, enums or
-vector operations can reuse a complete unchanged program but repeat type
-checking after an edit.
+Oxid rechecks the program when a declaration, a function returning a
+reference or the set or order of concrete types changes. It always checks
+names, visibility and ownership after an edit. Diagnostics use the current
+line numbers.
 
 A session shares up to 64 MiB of generated code and 64 MiB of function data
 equally among the executable dependency graphs. Oxid compresses large
@@ -1272,7 +1272,8 @@ For scripts, add `--message-format=json`. Wait for a `build-session` record
 before sending a blank line (LF or CRLF). Read `success` for the outcome,
 `parsed_modules` and `reused_modules` for parsing, and `reused_graphs` for
 complete programs reused. The `reused_functions` count covers type checks
-reused when rebuilding individual programs. It excludes programs counted
+reused when rebuilding individual programs. Each concrete instance of a
+generic function counts separately. It excludes programs counted
 in `reused_graphs`. Module counts include each copy of a shared dependency
 in the graphs checked for the workspace lock.
 

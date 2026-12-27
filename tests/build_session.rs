@@ -917,3 +917,182 @@ pub fn value()->i32{
     assert_eq!(session.reused_functions, 0);
     session.finish(false);
 }
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn enum_prices_reuse_type_checks_and_preserve_error_recovery_across_modules() {
+    let project = Project::new();
+    project.write(
+        "app/main.ox",
+        "mod rates; fn main()->i32{return crate::rates::invoice();}",
+    );
+    let original = "struct Point { x:i32 }
+struct Parcel { price:Point }
+enum Quote { Available(Parcel), Missing }
+fn get(q:Quote)->i32 {
+    match q {
+        Quote::Available(p) => { return p.price.x; },
+        Quote::Missing => { return 0; },
+    }
+}
+fn quote()->Quote { return Quote::Available(Parcel{price:Point{x:40}}); }
+fn extra(n:i32)->i32 {
+    let mut total=0;
+    for i in 0..n { total=total+i; }
+    return total;
+}
+pub fn invoice()->i32 { return get(quote())+extra(3); }";
+    let new_price = original.replace("x:40", "x: 41");
+    let sold_out = original.replace(
+        "Quote::Available(Parcel{price:Point{x:40}})",
+        "Quote::Missing",
+    );
+    let reordered = original.replace("Available(Parcel), Missing", "Missing, Available(Parcel)");
+    let moved = original.replace("return p.price.x;", "let other=p;return p.price.x;");
+    let bad_sum = original.replace("total+i", "total+true");
+
+    for profile in ["dev", "release"] {
+        project.write("app/rates.ox", original);
+        let mut session = project.start(&["--profile", profile]);
+        session.response(true, 2, 0);
+        assert_eq!(session.reused_functions, 0);
+        assert_eq!(project.run(), b"43\n");
+        for (text, reuses, expected) in [
+            (new_price.as_str(), 4, 44),
+            (&sold_out, 4, 3),
+            (&reordered, 0, 43),
+            (original, 0, 43),
+        ] {
+            project.write("app/rates.ox", text);
+            session.request(b"\n");
+            session.response(true, 1, 1);
+            assert_eq!(session.reused_functions, reuses);
+            assert_eq!(project.run(), format!("{expected}\n").as_bytes());
+        }
+        for invalid in [&moved, &bad_sum] {
+            project.write("app/rates.ox", invalid);
+            session.request(b"\n");
+            let rows = session.response(false, 1, 1);
+            assert!(rows.iter().any(|row| row["kind"] == "diagnostic"));
+            assert_eq!(project.run(), b"43\n");
+
+            project.write("app/rates.ox", original);
+            session.request(b"\n");
+            session.response(true, 1, 1);
+            assert_eq!(session.reused_functions, 0);
+            assert_eq!(project.run(), b"43\n");
+        }
+        session.finish(true);
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn reusing_generic_functions_preserves_specialization_order_and_type_identity() {
+    let project = Project::new();
+    let original = "struct Cell<T>{value:T}
+enum Maybe<T>{Empty,Some(T)}
+fn id<T>(x:T)->T{return x;}
+fn make<T>(x:T)->Cell<T>{return Cell::<T>{value:x};}
+fn get<T>(v:Maybe<T>,fallback:T)->T {
+    match v{Maybe::Some(x)=>{return x;},Maybe::Empty=>{return fallback;},}
+}
+fn trailer()->i32{return 2;}
+fn amount()->i32 {
+    let a=make(40);
+    let b=make(true);
+    if id(b.value) {return get(Maybe::<i32>::Some(id(a.value)),0);}
+    return -10;
+}
+fn main()->i32{return amount()+trailer();}";
+    let price = original.replace("return 2;", "return 3;");
+    let edited = price.replacen("return x;", "let y=x;return y;", 1);
+    let reordered = edited.replace(
+        "let a=make(40);\n    let b=make(true);",
+        "let b=make(true);\n    let a=make(40);",
+    );
+    let changed_type = reordered
+        .replace("let b=make(true);", "let b=make(7u8);")
+        .replace("if id(b.value)", "if id(b.value)==7u8");
+    let updated = changed_type.replace("return 3;", "return 5;");
+    let invalid = updated.replace("return 5;", "return false;");
+    let fixed = updated.replace("return 5;", "return 6;");
+    let empty = updated.replace("Maybe::<i32>::Some(id(a.value))", "Maybe::<i32>::Empty");
+
+    project.write("app/main.ox", original);
+    let mut session = project.start(&["--profile=release"]);
+    session.response(true, 1, 0);
+    assert_eq!(session.reused_functions, 0);
+    assert_eq!(project.run(), b"42\n");
+    for (text, reuses, expected) in [
+        (&price, 7, 43),
+        // Both the Boolean and integer instances of id must be checked.
+        (&edited, 6, 43),
+        (&reordered, 0, 43),
+        (&changed_type, 0, 43),
+        (&updated, 7, 45),
+    ] {
+        project.write("app/main.ox", text);
+        session.request(b"\n");
+        session.response(true, 1, 0);
+        assert_eq!(session.reused_functions, reuses);
+        assert_eq!(project.run(), format!("{expected}\n").as_bytes());
+    }
+
+    // The generic declaration pass fails before it can replace cached types.
+    project.write("app/main.ox", &invalid);
+    session.request(b"\n");
+    let rows = session.response(false, 1, 0);
+    assert!(rows.iter().any(|row| row["kind"] == "diagnostic"));
+    assert_eq!(project.run(), b"45\n");
+    project.write("app/main.ox", &fixed);
+    session.request(b"\n");
+    session.response(true, 1, 0);
+    assert_eq!(session.reused_functions, 7);
+    assert_eq!(project.run(), b"46\n");
+
+    project.write("app/main.ox", &empty);
+    session.request(b"\n");
+    session.response(true, 1, 0);
+    assert_eq!(session.reused_functions, 0);
+    assert_eq!(project.run(), b"5\n");
+    session.finish(true);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn owned_vector_sessions_still_reject_moves_during_element_loans() {
+    let project = Project::new();
+    let original = with_receipt(
+        "fn adjust(n:i32)->i32{return n+2;}
+fn subtotal()->i32{return adjust(40);}
+fn main()->i32{let sum=subtotal();return sum;}",
+    );
+    let adjusted = original.replace("n+2", "n+4");
+    let invalid = adjusted.replace(
+        "let item = &receipts[0];",
+        "let item = &receipts[0];let moved=receipts;",
+    );
+    project.write("app/main.ox", &original);
+    let mut session = project.start(&["--profile=dev"]);
+    session.response(true, 1, 0);
+    assert_eq!(project.run(), b"42\n");
+    project.write("app/main.ox", &adjusted);
+    session.request(b"\n");
+    session.response(true, 1, 0);
+    assert_eq!(session.reused_functions, 2);
+    assert_eq!(project.run(), b"44\n");
+
+    project.write("app/main.ox", &invalid);
+    session.request(b"\n");
+    let rows = session.response(false, 1, 0);
+    assert!(rows.iter().any(|row| row["kind"] == "diagnostic"));
+    assert_eq!(project.run(), b"44\n");
+    project.write("app/main.ox", &original);
+    session.request(b"\n");
+    session.response(true, 1, 0);
+    assert_eq!(session.reused_functions, 0);
+    assert_eq!(project.run(), b"42\n");
+    session.finish(true);
+}

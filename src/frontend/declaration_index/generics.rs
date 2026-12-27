@@ -3,6 +3,8 @@
 mod flow;
 mod inference;
 mod nominal;
+mod session;
+pub(in crate::frontend) use session::SessionTypes;
 pub(super) mod owned_candidate;
 #[cfg(test)]
 mod vector_tests;

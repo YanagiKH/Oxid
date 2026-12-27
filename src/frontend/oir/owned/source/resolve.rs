@@ -834,6 +834,15 @@ pub(in crate::frontend::oir) fn type_enum_source<'s>(
     work: &'s WorkMeter,
     allocator: &mut Allocator,
 ) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    type_enum_session(index, work, allocator, None)
+}
+
+pub(super) fn type_enum_session<'s>(
+    index: &'s DeclarationIndex<'s>,
+    work: &'s WorkMeter,
+    allocator: &mut Allocator,
+    request: Option<&mut super::typeck::Pending>,
+) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     index
         .require_current_source_pipeline()
         .map_err(|error| vec![*error])?;
@@ -845,7 +854,7 @@ pub(in crate::frontend::oir) fn type_enum_source<'s>(
             at,
         )]);
     }
-    type_paid_source(index, work, allocator, SourceAdmission::Executable)
+    type_paid_source_in_session(index, work, allocator, SourceAdmission::Executable, request)
 }
 
 /// Private finite-owned-vector typing only. The index remains candidate-marked;
@@ -855,11 +864,29 @@ pub(in crate::frontend::oir) fn type_owned_vector_source<'s>(
     work: &'s WorkMeter,
     allocator: &mut Allocator,
 ) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    type_owned_vector_session(index, work, allocator, None)
+}
+
+pub(in crate::frontend::oir) fn type_owned_vector_session<'s>(
+    index: &'s DeclarationIndex<'s>,
+    work: &'s WorkMeter,
+    allocator: &mut Allocator,
+    request: Option<&mut super::typeck::Pending>,
+) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
     if !index.is_owned_vector_candidate_pipeline() {
         return Err(vec![*invalid_signature_identity(index.sources().eof())]);
     }
     index.validate_owned_vector_candidate(work, allocator)?;
-    type_paid_source(index, work, allocator, SourceAdmission::OwnedVectorPipeline)
+    match request {
+        Some(request) => type_paid_source_in_session(
+            index,
+            work,
+            allocator,
+            SourceAdmission::OwnedVectorPipeline,
+            Some(request),
+        ),
+        None => type_paid_source(index, work, allocator, SourceAdmission::OwnedVectorPipeline),
+    }
 }
 
 /// Sole caller is program.rs's fresh private candidate continuation. The
@@ -885,7 +912,24 @@ fn type_paid_source<'s>(
     allocator: &mut Allocator,
     admission: SourceAdmission,
 ) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
-    if !admission.allows_paid_source(index) {
+    type_paid_source_in_session(index, work, allocator, admission, None)
+}
+
+#[allow(clippy::blocks_in_conditions)]
+fn type_paid_source_in_session<'s>(
+    index: &'s DeclarationIndex<'s>,
+    work: &'s WorkMeter,
+    allocator: &mut Allocator,
+    admission: SourceAdmission,
+    request: Option<&mut super::typeck::Pending>,
+) -> Result<super::typeck::TypedOwnedProgram<'s>, Vec<Diagnostic>> {
+    if !admission.allows_paid_source(index)
+        || (request.is_some()
+            && !matches!(
+                admission,
+                SourceAdmission::Executable | SourceAdmission::OwnedVectorPipeline
+            ))
+    {
         return Err(vec![*invalid_signature_identity(index.sources().eof())]);
     }
     let at = index.sources().eof();
@@ -938,14 +982,27 @@ fn type_paid_source<'s>(
     // The scalar checkpoint detects any request inserted between reconciled
     // resolution and paid typing; it is not a caller-chosen seed or capability.
     match admission {
-        SourceAdmission::OwnedVectorPipeline => {
-            super::typeck::finish_owned_vector_source(program, &plan, allocator, resolver_end)
-        }
+        SourceAdmission::OwnedVectorPipeline => super::typeck::finish_owned_vector_source(
+            program,
+            &plan,
+            allocator,
+            resolver_end,
+            request,
+        ),
         #[cfg(test)]
         SourceAdmission::BuiltinPipeline => {
             super::typeck::finish_builtin_source(program, &plan, allocator, resolver_end)
         }
-        _ => super::typeck::finish_enum_source(program, &plan, allocator, resolver_end),
+        _ => match request {
+            Some(request) => super::typeck::finish_enum_session(
+                program,
+                &plan,
+                allocator,
+                resolver_end,
+                Some(request),
+            ),
+            None => super::typeck::finish_enum_source(program, &plan, allocator, resolver_end),
+        },
     }
 }
 

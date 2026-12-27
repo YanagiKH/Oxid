@@ -874,7 +874,57 @@ impl PaidStorage {
         Ok(())
     }
 }
+/// A reused body transfers its final vectors from the previous session.
+/// Keep the complete fresh quota separate from actual allocation observations.
+/// Scratch space for such functions is never materialized.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ReusedStorage {
+    slots: [usize; KINDS],
+    requests: [usize; KINDS],
+    path_vectors: usize,
+    path_fields: usize,
+}
+
 impl FunctionQuota {
+    /// Consume only a whole, untouched function partition. No allocation
+    /// attempt or scratch endpoint is reported when a body is moved in.
+    pub(super) fn transfer(
+        &mut self,
+        reused: &mut ReusedStorage,
+        path_vectors: usize,
+        path_bytes: usize,
+        at: Span,
+    ) -> Result<(), Box<Diagnostic>> {
+        let mut slots = self.counts.slots();
+        let mut requests = self.counts.requests();
+        slots[Kind::Bodies as usize] = 0;
+        requests[Kind::Bodies as usize] = 0;
+        if self.counts.functions != 1
+            || self.storage.slots != slots
+            || self.storage.requests != requests
+            || !path_bytes.is_multiple_of(size_of::<FieldId>())
+        {
+            return Err(invalid(at));
+        }
+        let fields = path_bytes / size_of::<FieldId>();
+        if fields < path_vectors
+            || fields > path_vectors.checked_mul(64).ok_or_else(|| invalid(at))?
+        {
+            return Err(invalid(at));
+        }
+        let mut result = reused.clone();
+        for k in 0..KINDS {
+            result.slots[k] = add(result.slots[k], slots[k], at)?;
+            result.requests[k] = add(result.requests[k], requests[k], at)?;
+        }
+        result.path_vectors = add(result.path_vectors, path_vectors, at)?;
+        result.path_fields = add(result.path_fields, fields, at)?;
+        *reused = result;
+        self.storage.slots.fill(0);
+        self.storage.requests.fill(0);
+        Ok(())
+    }
+
     pub(super) fn complete(&self, work: &WorkMeter, at: Span) -> Result<(), Box<Diagnostic>> {
         self.storage.complete(work, at)
     }
@@ -1142,6 +1192,33 @@ pub(super) fn reconcile_typed_storage(
     work: &WorkMeter,
     at: Span,
 ) -> Result<TypeStorageObservation, Box<Diagnostic>> {
+    reconcile_session_storage(
+        observed,
+        inventory,
+        counts,
+        source,
+        total,
+        typed_attempts,
+        work,
+        at,
+        None,
+    )
+}
+
+/// A cache hit has no fresh vectors. Reconcile exactly the new reservations,
+/// then require the independent scan to cover both new and transferred data.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reconcile_session_storage(
+    observed: &TypedObserved,
+    inventory: &TypedInventory,
+    counts: &TypeCounts,
+    source: &HirPlan,
+    total: &Cell<usize>,
+    typed_attempts: usize,
+    work: &WorkMeter,
+    at: Span,
+    reused: Option<&ReusedStorage>,
+) -> Result<TypeStorageObservation, Box<Diagnostic>> {
     // Matching fresh T0/source provenance and audited no-clone/no-successful-
     // drop insertion are caller prerequisites, NOT conclusions from equality.
     work.debit(1, at, "typed storage reconciliation")?;
@@ -1154,9 +1231,17 @@ pub(super) fn reconcile_typed_storage(
     let mut vector_events = 0usize;
     for k in 0..KINDS {
         work.debit(1, at, "typed storage reconciliation kind")?;
-        if observed.materialized_vectors[k] != expected_requests[k]
-            || observed.materialized_capacity[k] != expected_slots[k]
-        {
+        let requests = add(
+            observed.materialized_vectors[k],
+            reused.map_or(0, |r| r.requests[k]),
+            at,
+        )?;
+        let slots = add(
+            observed.materialized_capacity[k],
+            reused.map_or(0, |r| r.slots[k]),
+            at,
+        )?;
+        if requests != expected_requests[k] || slots != expected_slots[k] {
             return Err(invalid(at));
         }
         // The two static maps partition all14 kinds. Match the actual repr
@@ -1179,8 +1264,8 @@ pub(super) fn reconcile_typed_storage(
             _ => return Err(invalid(at)),
         };
         if let Some(slot) = retained_index(kind) {
-            if inventory.retained_vectors[slot] != observed.materialized_vectors[k]
-                || inventory.retained_capacities[slot] != observed.materialized_capacity[k]
+            if inventory.retained_vectors[slot] != requests
+                || inventory.retained_capacities[slot] != slots
                 || inventory.retained_lengths[slot] > inventory.retained_capacities[slot]
                 || (kind != Kind::BorrowProjections
                     && inventory.retained_lengths[slot] != inventory.retained_capacities[slot])
@@ -1249,13 +1334,22 @@ pub(super) fn reconcile_typed_storage(
         inventory.retained_lengths[4],
         at,
     )?;
-    if observed.path_vectors != inventory.path_vectors
-        || observed.path_capacity_fields != inventory.path_capacity_fields
+    let transferred_fields = reused.map_or(0, |r| r.path_fields);
+    let transferred_bytes = transferred_fields
+        .checked_mul(size_of::<FieldId>())
+        .ok_or_else(|| invalid(at))?;
+    if add(
+        observed.path_vectors,
+        reused.map_or(0, |r| r.path_vectors),
+        at,
+    )? != inventory.path_vectors
+        || add(observed.path_capacity_fields, transferred_fields, at)?
+            != inventory.path_capacity_fields
         || inventory.path_length_fields != inventory.path_capacity_fields
         || inventory.path_capacity_fields < inventory.path_vectors
         || inventory.path_capacity_fields > path_bound
         || inventory.path_vectors > path_slots
-        || materialized_path_bytes != retained_path_bytes
+        || add(materialized_path_bytes, transferred_bytes, at)? != retained_path_bytes
         || precharged_path_bytes != retained_path_bytes
         || final_cell > MAX_HIR_BYTES
         || attempts != typed_attempts

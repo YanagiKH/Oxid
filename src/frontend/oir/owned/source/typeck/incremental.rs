@@ -3,12 +3,17 @@
 use super::super::{
     budget::MAX_RAW_BYTES,
     program::{check_typed, SourceProgram},
+    resolve,
+    type_storage::ReusedStorage,
 };
 use super::{
-    check_body, check_ordinary, DefId, Diagnostic, Function, ResolvedOwnedProgram, TypedBody,
+    check_body, check_ordinary, BodyPaid, DefId, Diagnostic, Function, ResolvedOwnedProgram,
+    TypedBody,
 };
 use crate::frontend::{
-    project::{ModuleId, SyntaxFlavor},
+    builtin_catalog::BuiltinSet,
+    declaration_index::{DeclarationIndex, SessionTypes, WorkMeter},
+    project::{budget::Allocator, ModuleId, SyntaxFlavor},
     typeck::FunctionCache,
 };
 use std::mem::size_of;
@@ -50,17 +55,30 @@ impl Cost {
 }
 
 #[derive(Debug)]
-struct Input {
+struct Declaration {
     module: ModuleId,
+    position: usize,
     body: Range<usize>,
     returns_reference: bool,
+    unchanged: bool,
+}
+
+#[derive(Debug)]
+struct Input {
+    declaration: usize,
     cost: Cost,
+    paths: usize,
 }
 
 #[derive(Debug)]
 struct Snapshot {
     flavor: SyntaxFlavor,
+    admission: resolve::SourceAdmission,
+    paid: bool,
+    builtins: BuiltinSet,
+    types: SessionTypes,
     text: Vec<u8>,
+    declarations: Vec<Declaration>,
     functions: Vec<Input>,
 }
 
@@ -73,86 +91,115 @@ impl Snapshot {
         let index = program.index();
         let sources = index.sources();
         let count = program.functions().len();
-        let mut bytes = size_of::<OwnedCache>()
-            .checked_add(count.checked_mul(size_of::<Input>() + size_of::<TypedBody>())?)?;
+        if count == 0 {
+            return None;
+        }
         let mut length = 0usize;
+        let mut declared = 0usize;
         for ordinal in 0..sources.count() {
             let module = ModuleId(ordinal);
-            // A generic instantiation can change the numbering of declarations
-            // when another function body changes.
-            if sources.ast(module).ok()?.has_generics() {
-                return None;
-            }
+            declared = declared.checked_add(sources.ast(module).ok()?.functions.len())?;
             let file = sources.file(module).ok()?;
             length = length.checked_add(file.text().len())?.checked_add(1)?;
         }
-        bytes = bytes.checked_add(length)?;
-        if bytes > limit || count == 0 || index.has_generic_instances() {
-            return None;
-        }
+        let bytes = size_of::<OwnedCache>()
+            .checked_add(count.checked_mul(size_of::<Input>() + size_of::<TypedBody>())?)?
+            .checked_add(declared.checked_mul(size_of::<Declaration>())?)?
+            .checked_add(length)?;
+        let types = SessionTypes::capture(index, limit.checked_sub(bytes)?)?;
         let mut text = Vec::new();
         text.try_reserve_exact(length).ok()?;
-        let mut functions = Vec::new();
-        functions.try_reserve_exact(count).ok()?;
+        let mut declarations = Vec::new();
+        declarations.try_reserve_exact(declared).ok()?;
         for ordinal in 0..sources.count() {
             let module = ModuleId(ordinal);
             let source = sources.file(module).ok()?;
             let ast = sources.ast(module).ok()?;
             let base = text.len();
             text.extend_from_slice(source.text().as_bytes());
-            // No UTF-8 file can contain this separator. Moving a declaration
-            // between modules can never look like an ordinary body edit.
+            // Separate UTF-8 sources even when an edit moves a declaration.
             text.push(0xff);
             for (position, function) in ast.functions.iter().enumerate() {
-                let id = DefId(functions.len());
-                let resolved = program.functions().get(id.0)?;
-                let (key, owner) = index.function(id).ok()?;
                 let span = function.blocks.get(function.body.0)?.span;
                 let body = base.checked_add(span.start)?..base.checked_add(span.end)?;
-                if key.index != position
-                    || key.file != span.file
-                    || module != owner
-                    || resolved.id != id
-                    || span.file != resolved.end.file
-                    || span.end != resolved.end.end
-                    || span.start >= span.end
+                if span.start >= span.end
                     || span.end > source.text().len()
-                    || functions
+                    || declarations
                         .last()
-                        .is_some_and(|prior: &Input| prior.body.end > body.start)
+                        .is_some_and(|prior: &Declaration| prior.body.end > body.start)
                 {
                     return None;
                 }
-                functions.push(Input {
+                declarations.push(Declaration {
                     module,
+                    position,
                     body,
                     returns_reference: function.result.named_reference_mode().is_some(),
-                    cost: Cost::default(),
+                    unchanged: false,
                 });
             }
         }
-        (functions.len() == count).then_some(Self {
+        // A generic declaration can have no executable instance or many.
+        // Never infer its ordinal from the array of concrete functions.
+        let mut functions = Vec::new();
+        functions.try_reserve_exact(count).ok()?;
+        for (ordinal, resolved) in program.functions().iter().enumerate() {
+            let id = DefId(ordinal);
+            let declaration = index.template_for_instance(id).ok()?.0;
+            let template = declarations.get(declaration)?;
+            let (key, owner) = index.function(id).ok()?;
+            let function = sources.ast(owner).ok()?.functions.get(key.index)?;
+            let span = function.blocks.get(function.body.0)?.span;
+            if key.index != template.position
+                || key.file != span.file
+                || owner != template.module
+                || resolved.id != id
+                || span.file != resolved.end.file
+                || span.end != resolved.end.end
+            {
+                return None;
+            }
+            functions.push(Input {
+                declaration,
+                cost: Cost::default(),
+                paths: 0,
+            });
+        }
+        Some(Self {
             flavor: sources.flavor(),
+            admission: program.admission(),
+            paid: resolve::requires_paid_source(index),
+            builtins: index.builtin_set(),
+            types,
             text,
+            declarations,
             functions,
         })
     }
 
-    // The build session already binds package roots, aliases, edges and module
-    // paths. Compare every other byte outside ordinary bodies, including
-    // visibility, field order, signatures, and imports. A returned borrow is
-    // projected at the call site, so its body is part of that interface too.
-    fn compatible(&self, old: &Self) -> bool {
-        if self.flavor != old.flavor || self.functions.len() != old.functions.len() {
+    // Package roots, aliases, dependencies and paths are already bound by
+    // the build session. Check the other declaration bytes once per template.
+    // A returned borrow is projected at the call site, so its selector must
+    // remain unchanged too.
+    fn compatible(&mut self, old: &Self) -> bool {
+        if self.flavor != old.flavor
+            || self.admission != old.admission
+            || self.paid != old.paid
+            || self.builtins != old.builtins
+            || self.types != old.types
+            || self.declarations.len() != old.declarations.len()
+            || self.functions.len() != old.functions.len()
+        {
             return false;
         }
         let (mut start, mut old_start) = (0, 0);
-        for (current, prior) in self.functions.iter().zip(&old.functions) {
+        for (current, prior) in self.declarations.iter_mut().zip(&old.declarations) {
+            current.unchanged = self.text[current.body.clone()] == old.text[prior.body.clone()];
             if current.module != prior.module
+                || current.position != prior.position
                 || current.returns_reference != prior.returns_reference
                 || self.text[start..current.body.start] != old.text[old_start..prior.body.start]
-                || (current.returns_reference
-                    && self.text[current.body.clone()] != old.text[prior.body.clone()])
+                || (current.returns_reference && !current.unchanged)
             {
                 return false;
             }
@@ -185,6 +232,7 @@ pub(super) struct Session {
     current: Snapshot,
     previous: Option<Prior>,
     reused: usize,
+    pub(super) transferred: ReusedStorage,
 }
 
 impl Session {
@@ -193,7 +241,7 @@ impl Session {
         limit: usize,
         cache: Option<Box<OwnedCache>>,
     ) -> Option<Self> {
-        let current = Snapshot::capture(program, limit)?;
+        let mut current = Snapshot::capture(program, limit)?;
         let previous = cache
             .filter(|old| {
                 old.bodies.len() == current.functions.len() && current.compatible(&old.source)
@@ -206,6 +254,7 @@ impl Session {
             current,
             previous,
             reused: 0,
+            transferred: ReusedStorage::default(),
         })
     }
 
@@ -213,6 +262,7 @@ impl Session {
         &mut self,
         program: &ResolvedOwnedProgram<'_>,
         function: &Function,
+        mut paid: Option<&mut BodyPaid<'_>>,
     ) -> Result<TypedBody, Box<Diagnostic>> {
         let ordinal = function.id.0;
         let key = &mut self.current.functions[ordinal];
@@ -220,22 +270,34 @@ impl Session {
         if let Some(previous) = &mut self.previous {
             let old = &previous.source.functions[ordinal];
             let body = previous.bodies.next().expect("one typed body per function");
-            if self.current.text[key.body.clone()] == previous.source.text[old.body.clone()]
+            if key.declaration == old.declaration
+                && self.current.declarations[key.declaration].unchanged
                 && body.expressions.len() == function.expressions.len()
                 && body.bindings.len() == function.bindings.len()
                 && body.block_flows.len() == function.blocks.len()
                 && old.cost.fits(start, program.work().limit())
             {
+                if let Some(context) = paid.as_deref_mut() {
+                    context.quota.transfer(
+                        &mut self.transferred,
+                        old.paths,
+                        old.cost.projections,
+                        function.end,
+                    )?;
+                }
                 program.admit_projection_metadata(old.cost.projections, function.end)?;
                 program
                     .work()
                     .debit(old.cost.work, function.end, "cached function types")?;
                 key.cost = old.cost;
+                key.paths = old.paths;
                 self.reused += 1;
                 return Ok(body);
             }
         }
-        let result = check_body(program, function, None)?;
+        let paths = paid.as_ref().map_or(0, |c| c.observed.path_vectors);
+        let result = check_body(program, function, paid.as_deref_mut())?;
+        key.paths = paid.map_or(0, |c| c.observed.path_vectors - paths);
         key.cost = Cost::read(program).since(start);
         Ok(result)
     }
@@ -245,6 +307,8 @@ impl Session {
         let mut add = |n| retained = retained.saturating_add(n);
         add(vector_bytes(&self.current.text));
         add(vector_bytes(&self.current.functions));
+        add(vector_bytes(&self.current.declarations));
+        add(self.current.types.bytes());
         add(vector_bytes(&bodies));
         for body in &bodies {
             add(vector_bytes(&body.expressions));
@@ -278,19 +342,75 @@ impl Session {
     }
 }
 
-pub(in crate::frontend::oir) fn check_session(
+/// Only a public build request can open a session. Resolution, current-source
+/// admission and the complete HIR preflight precede capture of a paid input.
+pub(in crate::frontend::oir) struct Pending {
+    limit: usize,
+    previous: Option<Box<OwnedCache>>,
+    active: Option<Session>,
+}
+
+impl Pending {
+    pub(in crate::frontend::oir) fn take(cache: &mut FunctionCache) -> Self {
+        let (limit, previous) = cache.take_owned();
+        Self {
+            limit,
+            previous,
+            active: None,
+        }
+    }
+
+    // Only invoked after association, ownership verification and successful
+    // construction of the current executable body. A failed request drops it.
+    pub(in crate::frontend::oir) fn retain(
+        self,
+        typed: super::TypedOwnedProgram<'_>,
+        cache: &mut FunctionCache,
+    ) {
+        if let Some(session) = self.active {
+            let reused = session.reused;
+            cache.retain_owned(session.finish(typed.bodies, self.limit), reused);
+        }
+    }
+
+    pub(super) fn start(&mut self, program: &ResolvedOwnedProgram<'_>) -> Option<&mut Session> {
+        self.active = Session::new(program, self.limit, self.previous.take());
+        self.active.as_mut()
+    }
+}
+
+pub(in crate::frontend::oir) fn check_index_session<'s>(
+    index: &'s DeclarationIndex<'s>,
+    work: &'s WorkMeter,
+    allocator: &mut Allocator,
+    cache: &mut FunctionCache,
+) -> Result<(SourceProgram, Option<DefId>), Vec<Diagnostic>> {
+    if !resolve::requires_paid_source(index) {
+        return check_session(resolve::resolve_project(index, work)?, cache);
+    }
+    let mut request = Pending::take(cache);
+    let typed = resolve::type_enum_session(index, work, allocator, Some(&mut request))?;
+    verified(typed, request, cache)
+}
+
+fn check_session(
     program: ResolvedOwnedProgram<'_>,
     cache: &mut FunctionCache,
 ) -> Result<(SourceProgram, Option<DefId>), Vec<Diagnostic>> {
-    let (limit, previous) = cache.take_owned();
-    let mut session = Session::new(&program, limit, previous);
-    let typed = check_ordinary(program, session.as_mut())?;
+    let mut request = Pending::take(cache);
+    let session = request.start(&program);
+    let typed = check_ordinary(program, session)?;
+    verified(typed, request, cache)
+}
+
+fn verified(
+    typed: super::TypedOwnedProgram<'_>,
+    request: Pending,
+    cache: &mut FunctionCache,
+) -> Result<(SourceProgram, Option<DefId>), Vec<Diagnostic>> {
     let entry = typed.entry();
     let verified = check_typed(&typed)?;
-    if let Some(session) = session {
-        let reused = session.reused;
-        cache.retain_owned(session.finish(typed.bodies, limit), reused);
-    }
+    request.retain(typed, cache);
     Ok((verified, entry))
 }
 
@@ -321,13 +441,13 @@ fn main()->i32{let pair=Pair{a:Point{x:1},b:Point{x:2}};return get(&pair)+price(
         let id = sources.add("rates.ox".into(), text.into());
         let file = sources.get(id);
         let mut allocator = Allocator::default();
-        let (ast, _) = parser::parse_counted_with_arrays(
+        let (ast, _) = parser::parse_typed_counted(
             file,
             lexer::lex(file).unwrap(),
             parser::SourceMode::OwnedCandidate,
             parser::MAX_NODES,
             &mut allocator,
-            parser::ArraySyntaxPolicy::Enabled,
+            &mut Default::default(),
         )
         .unwrap();
         let owner = SourceOwner::original(file, &ast, SourceView::Map(&sources)).unwrap();
@@ -336,7 +456,14 @@ fn main()->i32{let pair=Pair{a:Point{x:1},b:Point{x:2}};return get(&pair)+price(
             index::collect_originals(owner, IndexLimits::default(), &work, &mut allocator)
                 .map_err(|e| vec![*e])?;
         let index = originals.finish(&work, &mut allocator)?;
-        assert!(!resolve::requires_paid_source(&index));
+        if resolve::requires_paid_source(&index) {
+            let before = work.used();
+            let padding = (work.limit() - before).saturating_sub(work_limit);
+            work.debit(padding, ast.functions[0].name, "prior work")
+                .map_err(|e| vec![*e])?;
+            check_index_session(&index, &work, &mut allocator, cache)?;
+            return Ok(work.used() - before - padding);
+        }
         let resolved = resolve::resolve_project(&index, &work)?;
         // Index construction reserves a worst-case allowance independently
         // of its final usage. Exercise the exact boundary at type checking.
@@ -346,6 +473,111 @@ fn main()->i32{let pair=Pair{a:Point{x:1},b:Point{x:2}};return get(&pair)+price(
             .map_err(|e| vec![*e])?;
         check_session(resolved, cache)?;
         Ok(work.used() - before_types - padding)
+    }
+
+    #[test]
+    fn enum_edits_transfer_whole_partitions_and_keep_fresh_work_and_diagnostics() {
+        let mut cache = FunctionCache::default();
+        let source = format!("enum Fee{{Free,Price(i32)}}{PROGRAM}");
+        let price = source.replace(
+            "return 7;",
+            "let fee=Fee::Price(8);match fee{Fee::Free=>{return 0;},Fee::Price(n)=>{return n;},}",
+        );
+        let changed = price.replace("Price(8)", "Price(9)");
+        let cold = build(&source, &mut cache, MAX_RAW_BYTES, u64::MAX).unwrap();
+        assert_eq!(cache.reused(), 0);
+        let stored = cache.take_owned().1.unwrap();
+        assert!(stored.source.paid);
+        assert!(stored.source.functions.iter().any(|f| f.paths > 0));
+        let exact = stored.bytes();
+        cache.retain_owned(Some(stored), 0);
+        assert_eq!(build(&source, &mut cache, exact, u64::MAX).unwrap(), cold);
+        assert_eq!(cache.reused(), 3);
+
+        let mut update = |text: &str| {
+            let fresh = build(text, &mut FunctionCache::default(), 0, u64::MAX);
+            let result = build(text, &mut cache, MAX_RAW_BYTES, u64::MAX);
+            assert_eq!(format!("{result:?}"), format!("{fresh:?}"));
+            (result.is_ok(), cache.reused())
+        };
+        assert_eq!(update(&price), (true, 2));
+        assert_eq!(update(&changed), (true, 2));
+        assert_eq!(
+            update(&changed.replace("Free,Price(i32)", "Price(i32),Free")),
+            (true, 0)
+        );
+        assert_eq!(update(&changed), (true, 0));
+        assert_eq!(
+            update(&changed.replace("Price(9)", "Price(true)")),
+            (false, 0)
+        );
+        assert_eq!(update(&changed), (true, 0));
+        assert_eq!(
+            update(&changed.replace("return get", "let old=pair;return get")),
+            (false, 0)
+        );
+        assert_eq!(update(&source), (true, 0));
+        assert_eq!(update(PROGRAM), (true, 0));
+        assert_eq!(update(&source), (true, 0));
+
+        // A short budget must fail at the same current operation even if
+        // another build already typed every body.
+        for budget in [cold - 1, cold / 2, 1] {
+            build(&source, &mut cache, exact, u64::MAX).unwrap();
+            let error = build(&source, &mut cache, exact, budget).unwrap_err();
+            let fresh = build(&source, &mut FunctionCache::default(), 0, budget).unwrap_err();
+            assert_eq!(format!("{error:?}"), format!("{fresh:?}"));
+        }
+    }
+
+    #[test]
+    fn changing_the_first_or_last_range_loop_rechecks_the_typing_policy() {
+        let mut cache = FunctionCache::default();
+        let with_loop = PROGRAM.replace("return 7;", "let mut n=0;for i in 0..5{n=n+i;}return n;");
+        for (text, expected) in [(PROGRAM, 0), (&with_loop, 0), (&with_loop, 3), (PROGRAM, 0)] {
+            build(text, &mut cache, MAX_RAW_BYTES, u64::MAX).unwrap();
+            assert_eq!(cache.reused(), expected);
+        }
+    }
+
+    #[test]
+    fn specialized_type_tables_are_charged_and_old_instances_cannot_alias_new_ones() {
+        let original = "struct Cell<T>{value:T}
+fn id<T>(x:T)->T{return x;}
+fn price()->i32{return 40;}
+fn main()->i32{
+    let product=Cell::<i32>{value:id(price())};
+    let flag=Cell::<bool>{value:id(true)};
+    if flag.value{return product.value+2;}
+    return 0;
+}";
+        let edited = original.replace("return 40;", "return 51;");
+        let other = edited
+            .replace("Cell::<bool>{value:id(true)}", "Cell::<u8>{value:id(7u8)}")
+            .replace("if flag.value{", "if flag.value==7u8{");
+        let mut cache = FunctionCache::default();
+        let cold = build(original, &mut cache, MAX_RAW_BYTES, u64::MAX).unwrap();
+        let saved = cache.take_owned().1.unwrap();
+        assert!(saved.source.types.bytes() > 0);
+        assert_eq!(saved.source.functions.len(), 4);
+        assert_eq!(saved.source.declarations.len(), 3);
+        let exact = saved.bytes();
+        cache.retain_owned(Some(saved), 0);
+        assert_eq!(build(original, &mut cache, exact, u64::MAX).unwrap(), cold);
+        assert_eq!(cache.reused(), 4);
+        assert_eq!(
+            build(original, &mut cache, exact - 1, u64::MAX).unwrap(),
+            cold
+        );
+        assert_eq!(cache.reused(), 0);
+        assert!(cache.take_owned().1.is_none());
+
+        for (source, expected) in [(original, 0), (&edited, 3), (&other, 0), (&edited, 0)] {
+            let actual = build(source, &mut cache, MAX_RAW_BYTES, u64::MAX).unwrap();
+            assert_eq!(cache.reused(), expected);
+            let fresh = build(source, &mut FunctionCache::default(), 0, u64::MAX).unwrap();
+            assert_eq!(actual, fresh);
+        }
     }
 
     #[test]

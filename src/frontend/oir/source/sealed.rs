@@ -502,6 +502,7 @@ fn owned_vector_fallback<'s>(
     depth: CheckDepth,
     route: ProjectRoute,
     original: Vec<Diagnostic>,
+    mut cache: Option<&mut typeck::FunctionCache>,
     #[cfg(test)] mut observations: index::SemanticObservationTransaction<'_>,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     if route != ProjectRoute::Owned || original.is_empty() {
@@ -571,7 +572,19 @@ fn owned_vector_fallback<'s>(
     // Only this exact source fact, not an error message or a guessed type name,
     // replaces the old diagnostic. Its backing is gone before fresh paid typing.
     drop(original);
-    let typed = owned::source::resolve::type_owned_vector_source(&candidate, work, allocator)?;
+    let mut request = match (depth, cache.as_deref_mut()) {
+        (CheckDepth::Executable, Some(cache)) => Some(owned::source::typeck::Pending::take(cache)),
+        _ => None,
+    };
+    let typed = match request.as_mut() {
+        Some(request) => owned::source::resolve::type_owned_vector_session(
+            &candidate,
+            work,
+            allocator,
+            Some(request),
+        )?,
+        None => owned::source::resolve::type_owned_vector_source(&candidate, work, allocator)?,
+    };
     let entry = candidate.root_original_main();
     if typed.entry() != entry {
         return Err(vec![*association::bad()]);
@@ -616,6 +629,9 @@ fn owned_vector_fallback<'s>(
             CheckedBody::OwnedVector(boxed)
         }
     };
+    if let (Some(request), Some(cache)) = (request, cache) {
+        request.retain(typed, cache);
+    }
     Ok(Checked::Executable(CheckedSourceProgram {
         sources: project.sources(),
         body,
@@ -787,6 +803,7 @@ fn check_project_owner<'s>(
                 depth,
                 route,
                 vec![*error],
+                cache,
                 #[cfg(test)]
                 observations,
             );
@@ -811,6 +828,7 @@ fn check_project_owner<'s>(
                 depth,
                 route,
                 errors,
+                cache,
                 #[cfg(test)]
                 observations,
             );
@@ -856,22 +874,22 @@ fn check_project_owner<'s>(
             CheckedBody::Scalar(verified)
         }
         ProjectRoute::Owned => {
+            if let (CheckDepth::Executable, Some(cache)) = (depth, cache) {
+                let (program, actual_entry) =
+                    owned::source::typeck::check_index_session(&frozen, work, allocator, cache)?;
+                if actual_entry != entry {
+                    return Err(vec![*association::bad()]);
+                }
+                return Ok(Checked::Executable(CheckedSourceProgram {
+                    sources: project.sources(),
+                    body: CheckedBody::Owned(program),
+                    entry,
+                }));
+            }
             let typed = if owned::source::resolve::requires_paid_source(&frozen) {
                 owned::source::resolve::type_enum_source(&frozen, work, allocator)?
             } else {
                 let resolved = owned::source::resolve::resolve_project(&frozen, work)?;
-                if let (CheckDepth::Executable, Some(cache)) = (depth, cache) {
-                    let (program, actual_entry) =
-                        owned::source::typeck::check_session(resolved, cache)?;
-                    if actual_entry != entry {
-                        return Err(vec![*association::bad()]);
-                    }
-                    return Ok(Checked::Executable(CheckedSourceProgram {
-                        sources: project.sources(),
-                        body: CheckedBody::Owned(program),
-                        entry,
-                    }));
-                }
                 owned::source::typeck::check(resolved)?
             };
             if matches!(depth, CheckDepth::Types) {
