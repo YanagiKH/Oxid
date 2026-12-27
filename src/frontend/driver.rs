@@ -9,6 +9,7 @@ use super::{
         budget::Allocator, incremental::ModuleCache, ProjectLimits, ProjectSources, SyntaxFlavor,
     },
     source::SourceMap,
+    typeck::FunctionCache,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        OnceLock,
+        Mutex, OnceLock,
     },
 };
 
@@ -196,6 +197,7 @@ fn prepare_package_with_limits<'a>(
 // Keep the admitted LLVM module, never borrowed compiler state, output
 // paths, toolchain handles or a prior decision about a lock or registry.
 const SESSION_IR_BYTES: usize = 64 * 1024 * 1024;
+const SESSION_TYPE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 struct VerifiedModule {
@@ -220,6 +222,7 @@ struct SessionProgram {
     limit: usize,
     previous: Option<VerifiedModule>,
     staged: OnceLock<VerifiedModule>,
+    functions: Mutex<FunctionCache>,
     reused: AtomicBool,
 }
 
@@ -260,12 +263,15 @@ fn session_graph(packages: &[PackageSpec], project: &ProjectSources) -> [u8; 32]
 pub(crate) struct BuildSession {
     cache: ModuleCache,
     module: Option<VerifiedModule>,
+    functions: Option<([u8; 32], FunctionCache)>,
     reused: bool,
+    reused_functions: usize,
 }
 impl BuildSession {
     pub(crate) fn begin(&mut self) {
         self.cache.begin();
         self.reused = false;
+        self.reused_functions = 0;
     }
 
     pub(crate) fn counts(&self) -> (usize, usize) {
@@ -276,12 +282,17 @@ impl BuildSession {
         self.reused
     }
 
+    pub(crate) fn reused_functions(&self) -> usize {
+        self.reused_functions
+    }
+
     pub(crate) fn prepare<'a>(
         &mut self,
         packages: &'a [PackageSpec],
         graphs: usize,
     ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
         let previous = self.module.take();
+        let previous_types = self.functions.take();
         let mut prepared = prepare_package_with_cache(
             packages,
             None,
@@ -290,6 +301,11 @@ impl BuildSession {
             Some(&mut self.cache),
         )?;
         let graph = session_graph(packages, prepared.project());
+        let mut functions = previous_types
+            .filter(|(scope, _)| *scope == graph)
+            .map(|(_, cache)| cache)
+            .unwrap_or_default();
+        functions.begin(SESSION_TYPE_BYTES / graphs);
         let limit = SESSION_IR_BYTES / graphs;
         let unchanged = self.cache.counts() == (0, prepared.project().modules().len());
         prepared.session = Some(Box::new(SessionProgram {
@@ -298,6 +314,7 @@ impl BuildSession {
             previous: previous
                 .filter(|old| unchanged && old.graph == graph && old.ir.capacity() <= limit),
             staged: OnceLock::new(),
+            functions: Mutex::new(functions),
             reused: AtomicBool::new(false),
         }));
         Ok(prepared)
@@ -306,6 +323,9 @@ impl BuildSession {
     pub(crate) fn retain(&mut self, prepared: PreparedPackageProject<'_>) {
         if let Some(session) = prepared.session {
             self.reused = session.reused.into_inner();
+            let functions = session.functions.into_inner().unwrap_or_default();
+            self.reused_functions = functions.reused();
+            self.functions = Some((session.graph, functions));
             self.module = if self.reused {
                 session.previous
             } else {
@@ -1289,6 +1309,15 @@ impl PreparedPackageProject<'_> {
     }
 
     fn checked(&self) -> Result<oir::CheckedSourceProgram<'_>, Vec<Diagnostic>> {
+        if let Some(session) = &self.session {
+            if let Ok(mut functions) = session.functions.lock() {
+                let package = match &self.sources {
+                    PreparedSources::Single(_) => None,
+                    PreparedSources::Packages(package) => Some(package),
+                };
+                return oir::check_session(self.project(), package, &mut functions);
+            }
+        }
         match &self.sources {
             PreparedSources::Single(project) => check_loaded_project(project),
             PreparedSources::Packages(package) => {
