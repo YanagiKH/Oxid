@@ -515,6 +515,15 @@ def verify_modules(compiler: Path, clang: Path, runtime: Path, reference: Path,
                         "pub fn value(n:i32)->i32{if n==1{return 0;}else if n==2{return 42;}"
                         "else if skipped(){return 1;}else{return 2;}}",
         }),
+        ("qualified-float-call", 0, True, {
+            "main.ox": "mod math;fn value()->i32{return 25;}"
+                       "fn main()->i32{if crate::math::square().sqrt().to_f64()==5.0{return 42;}return 0;}",
+            "math.ox": "pub fn square()->f32{return crate::value().to_f32();}",
+        }),
+        ("qualified-float-only", 65, True, {
+            "main.ox": "mod math;fn main()->i64{return crate::math::value().to_i64();}",
+            "math.ox": "pub fn value()->i32{return 42;}",
+        }),
         ("sibling-modules", 0, True, {
             "main.ox": "mod a;fn base()->i32{return 40;}mod b;"
                        "fn main()->i32{return crate::a::value()+crate::b::value();}",

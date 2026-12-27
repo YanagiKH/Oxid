@@ -950,7 +950,7 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
     let start = c.cursor;
     let first = kind(&*c);
     let mut value = primary(&mut *c, depth);
-    if first != 1 && first != 20 && first != 79 && first != 81 { return value; }
+    if first != 1 && first != 20 && first != 44 && first != 79 && first != 81 { return value; }
     let mut steps = depth;
     while c.error == 0 && kind(&*c) == 43 {
         if steps >= 64 { c.error = 68; return invalid(); }
