@@ -31,6 +31,48 @@ To export a function from a module, declare the module with `pub mod` and the
 function with `pub fn`. Pass its full path, for example
 `--export crate::pricing::line_total`.
 
+## Build a library package
+
+The [parcel rate example](../apps/parcel-rates) builds one package and
+calls it from C, Rust and Python. Each client reads the same input and
+processes up to 128 quotes per call.
+
+In an Oxid library project, save the `line_total` function in `src/lib.ox`
+and use this `oxid.toml`.
+
+```toml
+[project]
+name = "pricing"
+version = "1.0.0"
+edition = "typed-preview"
+kind = "lib"
+
+[build]
+profile = "release"
+```
+
+Run these commands from the package directory.
+
+```sh
+oxid lock
+oxid check --frozen
+oxid library --frozen --export crate::line_total --rust --output pricing-v1
+```
+
+The build uses the package entry file and its dependencies. The export must
+belong to the selected package. To call a dependency, expose a public wrapper
+in that package. All loaded modules must meet the scalar library restrictions.
+Use bounded execution. Pass `--profile dev` to override the package profile.
+
+From a workspace root, add `--package pricing` to select a single library.
+The workspace lock still covers every member. The build checks `oxid.lock`
+before invoking LLVM. Use `--locked` to require the lock, `--offline` to use
+local inputs, or `--frozen` for both.
+
+Each source in `metadata.json` has a package number, a path relative to that
+package and a SHA-256 digest. Package zero is the selected library. Files with
+the same path in different dependencies have different package numbers.
+
 ## Static libraries
 
 Use `--kind static` to link Oxid code into a C or Rust executable.

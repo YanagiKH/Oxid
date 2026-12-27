@@ -120,6 +120,10 @@ TYPED_SOURCE_FILES = ("fixtures/owned_source/batch.ox", "fixtures/typed-byte-sto
 # These are real manifest applications. Only the enumerated source members
 # enter their package graph; neighboring files retain ordinary source checks.
 TYPED_MANIFEST_PROJECTS = {
+    "apps/parcel-rates": (
+        "apps/parcel-rates/src/lib.ox",
+        "apps/parcel-rates/src/tariff_test.ox",
+    ),
     "apps/byte-count": (
         "apps/byte-count/src/main.ox",
         "apps/byte-count/tests/counts.ox",
@@ -320,6 +324,8 @@ TYPED_MANIFEST_PROJECTS = {
 # Library roots have no executable entry point; their dependent applications
 # exercise the public interface and their own manifest check covers unused code.
 TYPED_CHECK_ONLY_MANIFEST_PROJECTS = (
+    # The native library clients run the declared tests and exercise each rate.
+    "apps/parcel-rates",
     # Requires a source-path argument; its acceptance driver exercises execution.
     "compiler/native",
     "examples/projects/owned_enum_payload_acceptance/library",

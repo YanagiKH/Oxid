@@ -907,6 +907,19 @@ Profiles also work with `--incremental` and `--reproducible`. Switching between
 `dev` and `bounded` can reuse the same object.
 [Build profile details](../rfcs/0040-native-build-profiles.md).
 
+### Export a native library
+
+In a package with `kind = "lib"`, build a shared library from a public function
+that takes `i32` arguments and returns `i32` or `bool`.
+
+```sh
+oxid lock
+oxid library --export crate::line_total --output pricing-v1 --frozen
+```
+
+For workspace selection, static libraries, Rust bindings and Python calls,
+see [Call Oxid from C, Rust and Python](NATIVE_LIBRARIES.md).
+
 ## Debug a program
 
 ```sh

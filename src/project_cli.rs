@@ -131,6 +131,17 @@ impl Options {
                 .get(index + 1)
                 .is_none_or(|value| value.is_empty() || value.starts_with('-'))
             {
+                if result.command() == "library"
+                    && matches!(
+                        args[index].as_str(),
+                        "--output" | "--export" | "--backend" | "--profile" | "--fuel" | "--kind"
+                    )
+                {
+                    result.lock_option_error = Some(format!(
+                        "{} requires an adjacent nonempty value",
+                        args[index]
+                    ));
+                }
                 result.profile_value_missing |= args[index] == "--profile";
                 result.build_jobs_missing |= args[index] == "--jobs" && result.command() == "build";
             }
@@ -297,11 +308,11 @@ impl Options {
         if self.has_lock_options()
             && !matches!(
                 self.command(),
-                "lock" | "check" | "run" | "build" | "test" | "doc"
+                "lock" | "check" | "run" | "build" | "test" | "doc" | "library"
             )
         {
             return Err(
-                "locking options require a typed project lock, check, run, build, test or doc command"
+                "locking options require a typed project lock, check, run, build, library, test or doc command"
                     .into(),
             );
         }
@@ -558,6 +569,21 @@ fn dispatch_once(
     let root = manifest_path.parent().expect("manifest has a parent");
     let result = match command {
         "lock" => lock_project(root, &snapshot, &options),
+        "library" => library_options(&options, manifest).and_then(|request| {
+            let library = &request[0];
+            execute_project(
+                root,
+                &snapshot,
+                &options,
+                false,
+                frontend::PackageCommand::Compile {
+                    output: &library.output,
+                    managed: false,
+                    incremental: false,
+                },
+                ProjectInput::Library(library),
+            )
+        }),
         "build" => {
             let session = sessions.map(|graphs| {
                 graphs.resize_with(1, frontend::BuildSession::default);
@@ -1479,7 +1505,31 @@ impl BuildTimings {
     }
 }
 
+fn library_options(
+    options: &Options,
+    manifest: &runtime::ProjectManifest,
+) -> Result<Box<[frontend::LibraryOptions; 1]>, String> {
+    if manifest.kind.as_deref() != Some("lib") {
+        return Err("oxid library requires a package with kind = \"lib\"".into());
+    }
+    if options.entry_mode.is_some() {
+        return Err("oxid library does not accept --entry-mode".into());
+    }
+    if execution_policy(manifest)?.hosted() {
+        return Err("native libraries require bounded execution".into());
+    }
+    if manifest.debug_info == Some(true) {
+        return Err("native libraries do not support debug info".into());
+    }
+    frontend::library_options(
+        &options.words,
+        options.json(),
+        manifest.profile.as_deref().unwrap_or("dev"),
+    )
+}
+
 enum ProjectInput<'a> {
+    Library(&'a frontend::LibraryOptions),
     Entry(Option<&'a str>),
     Build {
         settings: &'a frontend::NativeBuildSettings,
@@ -1495,9 +1545,10 @@ fn execute_project(
     command: frontend::PackageCommand<'_>,
     input: ProjectInput<'_>,
 ) -> Result<i32, String> {
-    let (entry_override, native_settings, mut session) = match input {
-        ProjectInput::Entry(entry) => (entry, None, None),
-        ProjectInput::Build { settings, session } => (None, Some(settings), session),
+    let (entry_override, native_settings, mut session, library) = match input {
+        ProjectInput::Entry(entry) => (entry, None, None, None),
+        ProjectInput::Build { settings, session } => (None, Some(settings), session, None),
+        ProjectInput::Library(request) => (None, None, None, Some(request)),
     };
     if options.command() == "run" && process && options.json() {
         // Retain the pure process-option rejection before source loading.
@@ -1539,6 +1590,9 @@ fn execute_project(
     graph.verify_registries(&prepared)?;
     if existing.is_some() {
         project_lock::verify(&lock_snapshot(&graph, &prepared)?, existing.as_ref())?;
+    }
+    if let Some(request) = library {
+        return Ok(prepared.compile_library(request, &graph.specs));
     }
     if let Some(expected) = options
         .project_test

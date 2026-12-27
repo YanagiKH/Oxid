@@ -82,7 +82,7 @@
         "Migration tooling explicitly reports unsupported features, and Python native extensions support standard packaging."
       ],
       "remaining": [
-        "Scalar libraries support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks, caller-owned batches and owned batch results with paired allocator callbacks. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts i32 and bool functions with mutable locals, loops and direct calls across private modules and local Cargo workspace libraries. Ownership of arbitrary Oxid resources, callbacks from Oxid source, broader ABI support and migration of external Rust dependencies remain incomplete."
+        "Scalar libraries build from individual files, library packages and selected workspace members with input lock verification. They support C, Rust and Python callers, generated Rust bindings, returning errors, synchronous result callbacks, caller-owned batches and owned batch results with paired allocator callbacks. The experimental CPython backend builds wheels and source distributions and accepts strided int32 matrices. The Rust migration tool inventories Cargo workspaces and converts i32 and bool functions with mutable locals, loops and direct calls across private modules and local Cargo workspace libraries. Ownership of arbitrary Oxid resources, callbacks from Oxid source, broader ABI support and migration of external Rust dependencies remain incomplete."
       ]
     },
     {
@@ -108,6 +108,7 @@
       ],
       "remaining": [
         "Native f64 training includes an MLP and a recurrent model with shared weights. Read-only f64 views support arbitrary rank, signed strides, broadcasting, slicing, sums and rank-two matrix products without copying input values. The computation graph gathers views into matrices, accumulates gradients for repeated coordinates and accepts user-supplied Jacobians and elementwise derivatives. Inference graphs omit backward edges and gradient buffers. The streaming trainer reads one file in the background or interleaves two shards with independent workers. Comparative performance and wider workload acceptance remain incomplete.",
+        "The parcel rate library builds from a source package and serves C, Rust and Python batch clients.",
         "The six complete applications and comparative performance acceptance corpus remain incomplete."
       ]
     },

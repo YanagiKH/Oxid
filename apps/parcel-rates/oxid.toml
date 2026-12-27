@@ -1,0 +1,12 @@
+[project]
+name = "parcel-rates"
+version = "0.1.0"
+kind = "lib"
+edition = "typed-preview"
+entry = "src/lib.ox"
+
+[build]
+profile = "release"
+
+[tests]
+tariff = "src/tariff_test.ox"
