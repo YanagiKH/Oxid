@@ -1213,6 +1213,12 @@
       "value": "42"
     },
     {
+      "name": "move-field-packet",
+      "section": "Partial record moves",
+      "source": "use alloc::bytes::ByteBuf;\nuse alloc::bytes::new;\nuse alloc::bytes::len;\nuse alloc::bytes::try_resize;\nenum Choice { Empty, Data(ByteBuf) }\nstruct Packet { item: Choice, code: i32 }\nstruct Envelope { packet: Packet, id: i32 }\nfn make() -> Envelope {\n    let mut data = new();\n    try_resize(&mut data, 39, 7u8);\n    let value = Packet { item: Choice::Data(data), code: 2 };\n    return Envelope { packet: value, id: 1 };\n}\nfn main() -> i32 {\n    let mut envelope = make();\n    let value = envelope.packet;\n    let id = envelope.id;\n    envelope.packet = Packet { item: Choice::Empty, code: 0 };\n    let payload = value.item;\n    match payload {\n        Choice::Empty => { return -1; },\n        Choice::Data(bytes) => { return len(&bytes) + value.code + id; },\n    }\n}\n",
+      "value": "42"
+    },
+    {
       "name": "move-field-vectors",
       "section": "Partial record moves",
       "source": "use alloc::vec::Vec;\nuse alloc::vec::new;\nuse alloc::vec::try_reserve;\nuse alloc::vec::push_reserved;\nuse alloc::vec::pop_last;\nuse alloc::bytes::new as bytes_new;\nuse alloc::bytes::ByteBuf;\nuse alloc::bytes::try_resize;\nuse alloc::bytes::len;\nstruct Packet { data: ByteBuf, n: i32 }\nfn load(n: i32) -> ByteBuf {\n    let mut b = bytes_new();\n    try_resize(&mut b, n, 3u8);\n    return b;\n}\nenum Choice { Data(ByteBuf), Missing }\nstruct Bag { rows: Vec<Packet>, extras: Vec<Choice> }\nfn packets() -> Vec<Packet> {\n    let mut q = new::<Packet>();\n    try_reserve(&mut q, 2);\n    push_reserved(&mut q, Packet { data: load(256), n: 1 });\n    push_reserved(&mut q, Packet { data: load(20), n: 2 });\n    return q;\n}\nfn extras() -> Vec<Choice> {\n    let mut q = new::<Choice>();\n    try_reserve(&mut q, 2);\n    push_reserved(&mut q, Choice::Data(load(20)));\n    push_reserved(&mut q, Choice::Missing);\n    return q;\n}\nfn main() -> i32 {\n    let mut bag = Bag { rows: packets(), extras: extras() };\n    for i in 0..45 {\n        let mut queue = bag.rows;\n        let top = pop_last(&mut queue);\n        if len(&top.data) != 20 { return -3; }\n        bag.rows = packets();\n    }\n    let mut more = bag.extras;\n    let item = pop_last(&mut bag.rows);\n    let skip = pop_last(&mut more);\n    match pop_last(&mut more) {\n        Choice::Missing => { return -1; },\n        Choice::Data(bytes) => { return len(&bytes) + item.n + len(&item.data); },\n    }\n}\n",

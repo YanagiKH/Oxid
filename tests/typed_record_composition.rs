@@ -831,6 +831,33 @@ fn main() -> i32 {
 }
 "#;
 
+const MOVE_PACKET: &str = r#"
+use alloc::bytes::ByteBuf;
+use alloc::bytes::new;
+use alloc::bytes::len;
+use alloc::bytes::try_resize;
+enum Choice { Empty, Data(ByteBuf) }
+struct Packet { item: Choice, code: i32 }
+struct Envelope { packet: Packet, id: i32 }
+fn make() -> Envelope {
+    let mut data = new();
+    try_resize(&mut data, 39, 7u8);
+    let value = Packet { item: Choice::Data(data), code: 2 };
+    return Envelope { packet: value, id: 1 };
+}
+fn main() -> i32 {
+    let mut envelope = make();
+    let value = envelope.packet;
+    let id = envelope.id;
+    envelope.packet = Packet { item: Choice::Empty, code: 0 };
+    let payload = value.item;
+    match payload {
+        Choice::Empty => { return -1; },
+        Choice::Data(bytes) => { return len(&bytes) + value.code + id; },
+    }
+}
+"#;
+
 const MOVE_VECTORS: &str = r#"
 use alloc::vec::Vec;
 use alloc::vec::new;
@@ -961,6 +988,7 @@ const PARTIAL_MOVES: &[(&str, &str)] = &[
     ("nested generic", MOVE_NESTED_GENERIC),
     ("bytes", MOVE_BYTES),
     ("enums", MOVE_ENUMS),
+    ("packet", MOVE_PACKET),
     ("vectors", MOVE_VECTORS),
     ("option", MOVE_OPTION),
     #[cfg(target_os = "linux")]

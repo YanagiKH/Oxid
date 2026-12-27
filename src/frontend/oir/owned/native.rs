@@ -4450,11 +4450,16 @@ fn continuation<W: PlanWitness>(
         OwnedInstruction::CopyInitialize { .. }
         | OwnedInstruction::CopyFieldInitialize { .. }
         | OwnedInstruction::CopyFieldWrite { .. }
-        | OwnedInstruction::MoveFieldInitialize { .. }
         | OwnedInstruction::ReplaceField { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. } => Continuation::Aggregate,
-        OwnedInstruction::MoveInitialize { source, .. }
+        // A field move uses the same checked transfer as a whole owner.
+        // Its destination describes the transferred field, not the root.
+        OwnedInstruction::MoveFieldInitialize {
+            destination: source,
+            ..
+        }
+        | OwnedInstruction::MoveInitialize { source, .. }
         | OwnedInstruction::Replace { source, .. }
         | OwnedInstruction::PrepareOwned { source, .. }
         | OwnedInstruction::Discard(source) => {
@@ -5855,7 +5860,6 @@ fn emit_statement<W: PlanWitness>(
                 (&field, &format!("%o{}", destination.0)),
                 (diagnostics, plan::instruction_span(statement)),
             );
-            writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();
         }
         OwnedInstruction::ReplaceField { base, path, source } => {
             let aggregate = f.owners[source.0].aggregate();
