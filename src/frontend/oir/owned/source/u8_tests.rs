@@ -525,9 +525,17 @@ fn owned_u8_ordinary_source_tracker_byte_storage_admission_successor() {
     // source endpoint is independently pinned to its actual b5455ad receipt.
     #[cfg(target_pointer_width = "64")]
     {
+        // A function's match checker keeps two input discriminants and
+        // a slice of expression types, even if its body has no match.
+        const MATCH_INPUT_GROWTH: usize = 2 * 8 + 16;
+        assert_eq!(
+            std::mem::size_of::<typeck::semantic_carriers::EnumMatchCarriers>(),
+            472 + MATCH_INPUT_GROWTH
+        );
         assert_eq!(
             seed,
             169_210
+                + MATCH_INPUT_GROWTH
                 + crate::frontend::builtin_catalog::termination::shared_selector_bytes()
                 + super::hir_budget::byte_storage_fixed_successor_bytes()
                 + super::hir_budget::byte_string_successor_bytes(1)
@@ -544,6 +552,7 @@ fn owned_u8_ordinary_source_tracker_byte_storage_admission_successor() {
         assert_eq!(
             exact,
             171_238
+                + MATCH_INPUT_GROWTH
                 + crate::frontend::builtin_catalog::termination::shared_selector_bytes()
                 + super::hir_budget::byte_storage_fixed_successor_bytes()
                 + super::hir_budget::byte_string_successor_bytes(1)
