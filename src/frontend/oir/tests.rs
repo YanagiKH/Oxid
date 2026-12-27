@@ -1303,3 +1303,40 @@ fn many_source_locals_calls_and_joins_lower_with_one_expression_cursor() {
         1000
     );
 }
+
+#[test]
+fn scalar_project_budgets_sum_interleaved_modules_and_keep_the_global_cfg_bound() {
+    let (_, program) = minimal();
+    let span = program.functions[0].span;
+    let stage = "oir-verify";
+    let last = crate::frontend::project::MAX_MODULES - 1;
+    let at_limit = || {
+        let mut modules = ModuleBudgets::default();
+        for file in [last, 0, last, 0] {
+            let part = modules.module(file, stage, span).unwrap();
+            part.locals += MAX_LOCALS / 2;
+            part.assignments += MAX_ASSIGNMENTS / 2;
+            part.blocks += MAX_BLOCKS / 4;
+        }
+        modules
+    };
+    let total = at_limit().total(stage, Some(span)).unwrap();
+    assert_eq!(total.locals, 2 * MAX_LOCALS);
+    assert_eq!(total.assignments, 2 * MAX_ASSIGNMENTS);
+    assert_eq!(total.blocks, MAX_BLOCKS);
+    for name in ["locals", "assignments", "blocks"] {
+        let mut modules = at_limit();
+        let extra = modules.module(1, stage, span).unwrap();
+        match name {
+            "locals" => extra.locals = 1,
+            "assignments" => extra.assignments = 1,
+            _ => extra.blocks = 1,
+        }
+        assert_eq!(
+            modules.total(stage, Some(span)).err().unwrap().kind,
+            FailureKind::ResourceLimit(name)
+        );
+    }
+    assert!(at_limit().module(last + 1, stage, span).is_err());
+    assert!(at_limit().module(usize::MAX, stage, span).is_err());
+}

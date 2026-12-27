@@ -456,3 +456,124 @@ fn unchanged_sources_still_require_the_same_namespace_and_execution_settings() {
     assert_eq!(project.run(), b"41\n");
     session.finish(true);
 }
+
+#[test]
+fn package_check_and_run_accept_large_graphs_but_keep_individual_file_limits() {
+    let project = Project::new();
+    let padding = format!(
+        "{}{}",
+        format!("/*{}*/", " ".repeat(50000)).repeat(10),
+        "/**/ ".repeat(26000)
+    );
+    project.write("app/main.ox", &format!("{padding}{MAIN}"));
+    project.write("app/math.ox", &format!("{padding}{TWO}"));
+    for command in ["check", "run"] {
+        let result = project.command().arg(command).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        if command == "run" {
+            assert_eq!(result.stdout, b"42\n");
+        }
+    }
+    for (text, stage) in [
+        (" ".repeat(1_048_577), "source"),
+        (format!("{}{}", "/**/ ".repeat(50000), TWO), "lex"),
+    ] {
+        project.write("app/math.ox", &text);
+        let result = project
+            .command()
+            .args(["check", "--message-format=json"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            output.contains("\"code\":\"E0400\"")
+                && output.contains(&format!("\"stage\":\"{stage}\"")),
+            "{output}"
+        );
+    }
+}
+
+/// Exercise real control flow and inter-module calls. No comments or blank
+/// lines contribute to this workload's source size.
+fn tariff_project() -> Project {
+    use std::fmt::Write as _;
+    let project = Project::new();
+    project.write(
+        "app/oxid.toml",
+        &format!("{MANIFEST}[execution]\npolicy=\"hosted\"\n"),
+    );
+    let mut main = String::new();
+    let mut lines = 0;
+    for zone in 0..88 {
+        writeln!(main, "mod zone_{zone};").unwrap();
+        let mut source = String::new();
+        for route in 0..10 {
+            writeln!(source, "fn route_{route}(weight: i32) -> i32 {{").unwrap();
+            for weight in 0..38 {
+                let cost = zone * (route + 1) + 3 * weight + 7;
+                writeln!(
+                    source,
+                    "    if weight <= {weight} {{\n        return {cost};\n    }}"
+                )
+                .unwrap();
+            }
+            source.push_str("    return 0;\n}\n");
+        }
+        source.push_str("pub fn total(weight: i32) -> i32 {\n    let mut cost = 0;\n");
+        for route in 0..10 {
+            writeln!(source, "    cost = cost + route_{route}(weight);").unwrap();
+        }
+        source.push_str("    return cost;\n}\n");
+        lines += source.lines().count();
+        project.write(&format!("app/zone_{zone}.ox"), &source);
+    }
+    main.push_str("fn main() -> i32 {\n    let mut sum = 0;\n");
+    for zone in 0..88 {
+        writeln!(
+            main,
+            "    sum = sum + crate::zone_{zone}::total({});",
+            zone % 38
+        )
+        .unwrap();
+    }
+    main.push_str("    return sum;\n}\n");
+    assert_eq!(lines + main.lines().count(), 104_372);
+    project.write("app/main.ox", &main);
+    project
+}
+
+#[test]
+fn large_project_checks_and_evaluates_all_tariff_tables() {
+    let project = tariff_project();
+    let output = project.command().arg("run").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // Each zone contributes 55 * zone + 10 * (3 * (zone % 38) + 7).
+    assert_eq!(output.stdout, b"260860\n");
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn large_graph_edits_replace_only_the_changed_module() {
+    let project = tariff_project();
+    let mut session = project.start(&["--profile=release"]);
+    session.response(true, 89, 0);
+    assert_eq!(project.run(), b"260860\n");
+    session.request(b"\n");
+    session.response(true, 0, 89);
+    assert_eq!(session.reused_graphs, 1);
+    let original = fs::read_to_string(project.0.join("app/zone_0.ox")).unwrap();
+    project.write(
+        "app/zone_0.ox",
+        &original.replacen("return 7;", "return 8;", 1),
+    );
+    session.request(b"\n");
+    session.response(true, 1, 88);
+    assert_eq!(session.reused_graphs, 0);
+    assert_eq!(project.run(), b"260861\n");
+    project.write("app/zone_0.ox", &"x".repeat(1_048_577));
+    session.request(b"\n");
+    session.response(false, 0, 1);
+    assert_eq!(project.run(), b"260861\n");
+    session.finish(false);
+}

@@ -105,6 +105,16 @@ Both project formatting commands cover the entry, its modules and the tests
 declared in `oxid.toml`. Add `--workspace` to select every member or `-p NAME`
 to select one.
 
+### Split a large program into modules
+
+Run `oxid check`, `oxid run` and `oxid build` from the project directory so
+Oxid reads `oxid.toml`. Each source file can contain up to 1 MiB and 100,000
+tokens, including comments and whitespace. A project can load up to 256 files,
+8 MiB and 1,600,000 tokens across the entry, its modules and dependencies.
+Passing a source file directly keeps the smaller limits for the entire input.
+See the [compiler limits](../spec/typed-preview.md#bounded-typed-projects) for
+syntax, verification and native build limits.
+
 ## Measure a native program
 
 Build the program first. Use `oxid build --timings` to see how long compilation

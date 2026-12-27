@@ -1315,10 +1315,16 @@ x86_64 and ARM64 with LLVM 19.1.7; project profiles select O0 or O2.
 The loader checks a stable filesystem; it does not promise a concurrent-filesystem
 snapshot or sandbox.
 
-Source bytes (1 MiB), non-EOF tokens including trivia (100,000), syntax nodes
-(100,000), declaration/verifier/storage limits and execution fuel are aggregate,
-not per-file allowances. Modules are capped at 256 including root, module depth
-at 32 edges, and qualified paths at 34 segments including `crate` and endpoint.
+Explicit file commands share a single budget of 1 MiB, 100,000 non-EOF tokens
+including trivia and 100,000 syntax nodes across all loaded modules. A project
+loaded through `oxid.toml` applies those limits to each file plus a shared
+budget of 8 MiB, 1,600,000 tokens and 800,000 syntax nodes for the entire graph.
+Dependencies, unchanged modules reused in a build session and editor buffers
+count against the same graph budget. Packaging can further restrict a graph
+to the remaining archive budget. Declaration, verification, storage and
+execution limits still apply. Modules are capped at 256 including the root,
+module depth at 32 edges, and qualified paths at 34 segments including `crate`
+and the endpoint.
 Shared index requested payload is at most 32 MiB, peak scratch 16 MiB and work
 256,000,000 units. Requested payload does not bound capacity, allocator overhead,
 RSS, host I/O time or LLVM memory. Exact loader/path and measured resource limits
@@ -2283,15 +2289,15 @@ operator span.
 
 | Resource | Current maximum |
 | --- | --- |
-| Source bytes | 1,048,576; reader stops after maximum + 1 bytes |
-| Non-EOF tokens, including trivia | 100,000 |
+| Source bytes | 1,048,576 per file, 8 MiB per manifest graph. Reader stops after the remaining maximum + 1 byte |
+| Non-EOF tokens, including trivia | 100,000 per file, 1,600,000 per manifest graph |
 | Bytes in one token, including whitespace/comment tokens | 65,536 |
-| Syntax nodes counted by parser | 100,000 |
+| Syntax nodes counted by parser | 100,000 per file, 800,000 per manifest graph |
 | Nested expression parser frames and total expression-tree height | 64 (63 grouping wrappers/operators above a literal) |
 | Parameters or call arguments | 256 each |
 | Emitted diagnostics | 100 |
 | Active statement block frames | 64, counting the function body as frame 1 |
-| Scalar OIR combined value/place slots and instructions (including merges) | 100,000 of each, aggregate per program |
+| Scalar OIR combined value/place slots and instructions (including merges) | 100,000 of each per declaring module, 200,000 of each per program. Raw verifier inputs share one module budget |
 | OIR blocks | 300,000, aggregate per program |
 | OIR successor edges | At most 600,000, two per block |
 | Dominator ancestor cells | At most 5,700,000 usize entries (19 levels) |
@@ -2463,8 +2469,11 @@ callee. Limits and runtime errors are specified in
 native policy retains its acyclic call-graph and depth requirements.
 
 Hosted native projects permit up to 2,048 scalar and owner slots per function.
-The program as a whole permits up to 1,024 functions, 32,768 scalar storage slots,
-16,384 basic blocks and 65,536 compiler inventory items and owner width cells.
+The program as a whole permits up to 1,024 functions. For scalar programs the
+compiler allows 32,768 slots and 16,384 basic blocks per declaring module, with
+a combined maximum of 196,608 slots and 98,304 blocks. Programs that use owned
+values retain the whole-program limits of 32,768 scalar slots, 16,384 blocks,
+65,536 compiler inventory items and 65,536 owner width cells.
 All declarations count, including dependencies and unused functions. Per-function,
 verification, metadata, native storage and output limits also apply. See
 [hosted native program sizes](../rfcs/0062-hosted-native-program-size.md).

@@ -1050,3 +1050,94 @@ fn incremental_build_moves_matching_source_owners_and_rechecks_all_limits() {
         );
     }
 }
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn package_source_limits_apply_per_file_and_across_disk_cache_and_editor_text() {
+    let f = Fixture::new();
+    let limits = ProjectLimits::package();
+    let entry = f.entry();
+    let path = f.0.join("a.ox");
+    let main = "mod a;fn main()->i32{return crate::a::value();}";
+    let child = "pub fn value()->i32{return 7;}";
+    let pad = |source: &str| {
+        let comment = format!("/*{}*/", " ".repeat(49996));
+        format!("{}{}{}", comment.repeat(10), "/**/ ".repeat(26000), source)
+    };
+    f.write("app.ox", pad(main));
+    let text = pad(child);
+    f.write("a.ox", &text);
+
+    let mut cache = ModuleCache::default();
+    cache.begin();
+    let parsed = ProjectSources::load_typed_incremental(&entry, limits, &mut cache).unwrap();
+    let usage = parsed.usage();
+    assert!(usage.source_bytes > MAX_SOURCE_BYTES);
+    assert!(usage.non_eof_tokens > lexer::MAX_TOKENS);
+    let exact = ProjectLimits {
+        source_bytes: usage.source_bytes,
+        tokens: usage.non_eof_tokens,
+        nodes: usage.syntax_nodes,
+        ..limits
+    };
+    let path = path.canonicalize().unwrap();
+    let entries = [(path.as_path(), text.as_str())];
+    let overlay = SourceOverlay::new(&entries).unwrap();
+    f.write("a.ox", "invalid source on disk");
+    let edited = ProjectSources::load_typed_editor(&entry, exact, &overlay).unwrap();
+    f.write("a.ox", &text);
+    assert_eq!(edited.usage(), usage);
+    cache.retain(parsed);
+    cache.begin();
+    let warm = ProjectSources::load_typed_incremental(&entry, exact, &mut cache).unwrap();
+    assert_eq!(warm.usage(), usage);
+    assert_eq!(cache.counts(), (0, 2));
+    cache.retain(warm);
+    for (limited, stage) in [
+        (
+            ProjectLimits {
+                source_bytes: exact.source_bytes - 1,
+                ..exact
+            },
+            "source",
+        ),
+        (
+            ProjectLimits {
+                tokens: exact.tokens - 1,
+                ..exact
+            },
+            "lex",
+        ),
+        (
+            ProjectLimits {
+                nodes: exact.nodes - 1,
+                ..exact
+            },
+            "parse",
+        ),
+    ] {
+        cache.begin();
+        let failed =
+            ProjectSources::load_typed_incremental(&entry, limited, &mut cache).unwrap_err();
+        assert_eq!(failed.diagnostics[0].code, "E0400");
+        assert_eq!(failed.diagnostics[0].stage, stage);
+        assert_eq!(cache.counts(), (0, 1));
+        let bad_edit = ProjectSources::load_typed_editor(&entry, limited, &overlay).unwrap_err();
+        assert_eq!(bad_edit.diagnostics[0].code, "E0400");
+        assert_eq!(bad_edit.usage, failed.usage);
+        cache.begin();
+        let fresh = ProjectSources::load_typed_incremental(&entry, limits, &mut cache).unwrap();
+        cache.retain(fresh);
+    }
+    assert!(ProjectSources::load_typed(&entry, ProjectLimits::default()).is_err());
+
+    f.write("app.ox", main);
+    f.write("a.ox", "x".repeat(MAX_SOURCE_BYTES + 1));
+    let error = ProjectSources::load_typed(&entry, limits).unwrap_err();
+    assert_eq!(error.diagnostics[0].stage, "source");
+    assert!(error.diagnostics[0].message.contains("source exceeds"));
+    f.write("a.ox", format!("{}{}", "/**/ ".repeat(50000), child));
+    let error = ProjectSources::load_typed(&entry, limits).unwrap_err();
+    assert_eq!(error.diagnostics[0].stage, "lex");
+    assert_eq!(error.diagnostics[0].code, "E0400");
+}

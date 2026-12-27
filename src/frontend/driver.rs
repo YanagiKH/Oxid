@@ -152,11 +152,11 @@ pub(crate) fn prepare_package_project<'a>(
     packages: &'a [PackageSpec],
     entry_override: Option<&Path>,
 ) -> Result<PreparedPackageProject<'a>, PackagePreparationError> {
-    prepare_package_with_limits(packages, entry_override, ProjectLimits::default())
+    prepare_package_with_limits(packages, entry_override, ProjectLimits::package())
 }
 
 /// Source packaging shares its remaining retention budget with every session.
-/// Existing project entry points retain their original default limits.
+/// The archive budget can further restrict a manifest, never enlarge it.
 pub(crate) fn prepare_package_project_bounded<'a>(
     packages: &'a [PackageSpec],
     entry_override: Option<&Path>,
@@ -179,8 +179,8 @@ pub(crate) fn prepare_package_project_bounded<'a>(
         entry_override,
         ProjectLimits {
             modules: files.min(256),
-            source_bytes: bytes.min(ProjectLimits::default().source_bytes),
-            ..ProjectLimits::default()
+            source_bytes: bytes.min(ProjectLimits::package().source_bytes),
+            ..ProjectLimits::package()
         },
     )
 }
@@ -285,7 +285,7 @@ impl BuildSession {
         let mut prepared = prepare_package_with_cache(
             packages,
             None,
-            ProjectLimits::default(),
+            ProjectLimits::package(),
             None,
             Some(&mut self.cache),
         )?;
@@ -403,7 +403,7 @@ pub(super) fn editor_check(
     match prepare_package_with_editor(
         packages,
         entry_override,
-        ProjectLimits::default(),
+        ProjectLimits::package(),
         Some(overlay),
     ) {
         Err(error) => super::editor::checked_sources(&error.sources, &error.diagnostics, false),
@@ -440,7 +440,7 @@ pub(super) fn editor_complete(
             .map_err(|errors| super::editor::diagnostics(session.project().sources(), &errors));
     }
     let prepared =
-        match prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        match prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
         {
             Ok(prepared) => prepared,
             Err(error)
@@ -476,7 +476,7 @@ pub(super) fn editor_navigation(
 ) -> Result<super::editor::EditorNavigation, Vec<super::editor::EditorDiagnostic>> {
     use super::editor::{navigation, NavigationRequest};
     let prepared =
-        prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
     let owner = prepared.source_owner();
     let sources = prepared.project().sources();
@@ -547,7 +547,7 @@ pub(super) fn editor_rename_local(
     use super::editor::{location, navigation, EditorLocalRename};
 
     let prepared =
-        prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
             .map_err(|error| editor_rename_error(&error.diagnostics))?;
     let Some(local) = navigation::local_at(prepared.source_owner(), path, offset)
         .map_err(|errors| editor_rename_error(&errors))?
@@ -615,7 +615,7 @@ pub(super) fn editor_rename_local(
     let candidate = prepare_package_with_editor(
         packages,
         entry,
-        ProjectLimits::default(),
+        ProjectLimits::package(),
         Some(&candidate_overlay),
     )
     .map_err(|error| editor_rename_error(&error.diagnostics))?;
@@ -653,7 +653,7 @@ pub(super) fn editor_symbols(
     query: &str,
 ) -> Result<super::editor::EditorSymbols, Vec<super::editor::EditorDiagnostic>> {
     let prepared =
-        prepare_package_with_editor(packages, entry, ProjectLimits::default(), Some(overlay))
+        prepare_package_with_editor(packages, entry, ProjectLimits::package(), Some(overlay))
             .map_err(|error| super::editor::diagnostics(&error.sources, &error.diagnostics))?;
     let owner = prepared.source_owner();
     super::editor::navigation::symbols(owner, prepared.project().sources(), path, query)
@@ -1224,7 +1224,7 @@ impl PreparedPackageProject<'_> {
         let inputs = [(specs[0].entry.as_path(), entry.as_str())];
         let overlay = super::project::editor_sources::SourceOverlay::new(&inputs)?;
         let test =
-            prepare_package_with_editor(specs, None, ProjectLimits::default(), Some(&overlay))
+            prepare_package_with_editor(specs, None, ProjectLimits::package(), Some(&overlay))
                 .map_err(|error| diagnostic(&error.sources, &error.diagnostics))?;
         // A documentation example may only extend the admitted library entry.
         // Never execute a new module or a changed dependency under an old lock.
@@ -1559,7 +1559,7 @@ pub(crate) fn process_package_project(
             PackageCommand::Compile { output, .. } => Some(output),
             _ => None,
         };
-        return process_file(
+        return process_file_with_lexical(
             entry,
             json,
             operation,
@@ -1569,9 +1569,11 @@ pub(crate) fn process_package_project(
             } else {
                 EntryPolicy::Result
             },
+            None,
+            ProjectLimits::package(),
         );
     }
-    let package = match PackageSources::load(packages, entry_override, ProjectLimits::default()) {
+    let package = match PackageSources::load(packages, entry_override, ProjectLimits::package()) {
         Ok(package) => package,
         Err(failure) => {
             return if process_run {
@@ -1663,6 +1665,7 @@ fn dispatch_route(route: Route, args: &mut Vec<String>) -> Option<i32> {
             request[0].output.as_deref(),
             request[0].entry_policy,
             Some(&request[0].bundle),
+            ProjectLimits::default(),
         )),
         Route::TypedImport { request } => Some(process_import(&request[0])),
         Route::TypedProducer { request } => Some(process_producer(&request[0])),
@@ -2094,7 +2097,15 @@ fn process_file(
     output: Option<&str>,
     entry_policy: EntryPolicy,
 ) -> i32 {
-    process_file_with_lexical(path, json, operation, output, entry_policy, None)
+    process_file_with_lexical(
+        path,
+        json,
+        operation,
+        output,
+        entry_policy,
+        None,
+        ProjectLimits::default(),
+    )
 }
 
 fn process_file_with_lexical(
@@ -2104,6 +2115,7 @@ fn process_file_with_lexical(
     output: Option<&str>,
     entry_policy: EntryPolicy,
     lexical_bundle: Option<&str>,
+    limits: ProjectLimits,
 ) -> i32 {
     let process_run = operation == Operation::Run && entry_policy == EntryPolicy::Process;
     // Pure argv classification already finished. Setup must precede even source
@@ -2147,8 +2159,7 @@ fn process_file_with_lexical(
                     };
                 }
             };
-        let result =
-            ProjectSources::load_typed_with_provider(path, ProjectLimits::default(), &mut provider);
+        let result = ProjectSources::load_typed_with_provider(path, limits, &mut provider);
         let sources = match &result {
             Ok(project) => project.sources(),
             Err(failure) => &failure.sources,
@@ -2161,7 +2172,7 @@ fn process_file_with_lexical(
         drop(provider);
         result
     } else {
-        ProjectSources::load_typed(path, ProjectLimits::default())
+        ProjectSources::load_typed(path, limits)
     };
     let project = match loaded {
         Ok(project) => project,
@@ -2244,7 +2255,7 @@ fn check_loaded_project(
 /// Only the publication policy differs: a managed artifact can be replaced after
 /// successful compilation. No output directory is touched before verification.
 pub(crate) fn build_project(path: &str, output: &str, json: bool, process: bool) -> i32 {
-    let project = match ProjectSources::load_typed(path, ProjectLimits::default()) {
+    let project = match ProjectSources::load_typed(path, ProjectLimits::package()) {
         Ok(project) => project,
         Err(failure) => {
             return report(
