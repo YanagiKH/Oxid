@@ -340,7 +340,9 @@ fn instruction(value: &OwnedInstruction) -> String {
             unreachable!("enum source gate")
         }
         // This frozen scalar-record observer is not the composition qualification path.
-        OwnedInstruction::CopyInitialize { .. }
+        OwnedInstruction::CopyFieldInitialize { .. }
+        | OwnedInstruction::CopyFieldWrite { .. }
+        | OwnedInstruction::CopyInitialize { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. }
         | OwnedInstruction::DestructureRecord { .. }

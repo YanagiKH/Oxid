@@ -635,7 +635,9 @@ fn preflight_counts(
                         c.composite_fields = add(c.composite_fields, fields.len())?;
                         c.max_constructor_fields = c.max_constructor_fields.max(fields.len());
                     }
-                    OwnedInstruction::CopyIndexInitialize { path, .. }
+                    OwnedInstruction::CopyFieldInitialize { path, .. }
+                    | OwnedInstruction::CopyFieldWrite { path, .. }
+                    | OwnedInstruction::CopyIndexInitialize { path, .. }
                     | OwnedInstruction::CopyIndexWrite { path, .. }
                     | OwnedInstruction::ReadProjection { path, .. }
                     | OwnedInstruction::WriteProjection { path, .. }

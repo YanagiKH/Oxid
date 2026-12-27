@@ -88,7 +88,16 @@ fn enum_candidate_retains_declarations_match_paths_and_origins() {
     };
     assert_eq!(file.text_at(*scrutinee), "e");
     assert_eq!(arms.len(), 4);
-    assert_eq!(file.text_at(program.paths[arms[0].variant.0].span), "E::I");
+    assert_eq!(
+        file.text_at(
+            program.paths[match arms[0].variant {
+                MatchPattern::Named(id) => id.0,
+                _ => panic!(),
+            }]
+            .span
+        ),
+        "E::I"
+    );
     assert_eq!(file.text_at(arms[0].binding.unwrap()), "v");
     assert!(arms[1].binding.is_none());
     assert_eq!(function.blocks.len(), 5);

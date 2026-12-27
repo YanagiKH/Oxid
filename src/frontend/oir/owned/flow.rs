@@ -245,10 +245,12 @@ impl DenialContext {
             (OwnedInstruction::Discard(o), SourceConsume) if base == AccessBase::Owner(*o) => {
                 DeniedOperation::Discard
             }
-            (OwnedInstruction::ReadField { base: actual, .. } | OwnedInstruction::ReadProjection { base: actual, .. } | OwnedInstruction::ProjectionLength { base: actual, .. }, FieldBase) if base == *actual => {
+            (OwnedInstruction::CopyFieldInitialize { destination, .. }, InitializationDestination) if base == AccessBase::Owner(*destination) => DeniedOperation::CopyInitialize,
+            (OwnedInstruction::CopyFieldInitialize { base: actual, .. } | OwnedInstruction::ReadField { base: actual, .. } | OwnedInstruction::ReadProjection { base: actual, .. } | OwnedInstruction::ProjectionLength { base: actual, .. }, FieldBase) if base == *actual => {
                 DeniedOperation::ReadField
             }
-            (OwnedInstruction::WriteField { base: actual, .. } | OwnedInstruction::WriteProjection { base: actual, .. }, FieldBase) if base == *actual => {
+            (OwnedInstruction::CopyFieldWrite { source, .. }, SourceCopy) if base == AccessBase::Owner(*source) => DeniedOperation::CopyInitialize,
+            (OwnedInstruction::CopyFieldWrite { base: actual, .. } | OwnedInstruction::WriteField { base: actual, .. } | OwnedInstruction::WriteProjection { base: actual, .. }, FieldBase) if base == *actual => {
                 DeniedOperation::WriteField
             }
             (OwnedInstruction::CopyIndexInitialize { base: actual, .. }, ArrayBase) if base == *actual => DeniedOperation::CopyIndexInitialize,
@@ -459,6 +461,7 @@ fn step(
         | OwnedInstruction::WriteStdout { destination, .. }
         | OwnedInstruction::ConstructComposite { destination, .. }
         | OwnedInstruction::CopyInitialize { destination, .. }
+        | OwnedInstruction::CopyFieldInitialize { destination, .. }
         | OwnedInstruction::CopyIndexInitialize { destination, .. }
         | OwnedInstruction::MoveInitialize { destination, .. }
             if *destination == owner =>
@@ -511,6 +514,7 @@ fn step(
             role = DeniedRole::ReplacementDestination;
         }
         OwnedInstruction::CopyInitialize { source, .. }
+        | OwnedInstruction::CopyFieldWrite { source, .. }
         | OwnedInstruction::CopyIndexWrite { source, .. }
             if *source == owner =>
         {
@@ -533,7 +537,15 @@ fn step(
             next = Moved;
             role = DeniedRole::SourceConsume;
         }
-        OwnedInstruction::ReadProjection {
+        OwnedInstruction::CopyFieldInitialize {
+            base: AccessBase::Owner(o),
+            ..
+        }
+        | OwnedInstruction::ReadProjection {
+            base: AccessBase::Owner(o),
+            ..
+        }
+        | OwnedInstruction::CopyFieldWrite {
             base: AccessBase::Owner(o),
             ..
         }
@@ -1084,18 +1096,32 @@ fn accesses(
         OwnedInstruction::WriteIndex { base, .. } => {
             visit(*base, Access::Write, DeniedRole::ArrayBase)?
         }
-        OwnedInstruction::CopyIndexInitialize {
+        OwnedInstruction::CopyFieldInitialize {
+            base, destination, ..
+        }
+        | OwnedInstruction::CopyIndexInitialize {
             base, destination, ..
         } => {
-            visit(*base, Access::Read, DeniedRole::ArrayBase)?;
+            let role = if matches!(i, OwnedInstruction::CopyFieldInitialize { .. }) {
+                DeniedRole::FieldBase
+            } else {
+                DeniedRole::ArrayBase
+            };
+            visit(*base, Access::Read, role)?;
             visit(
                 AccessBase::Owner(*destination),
                 Access::Write,
                 DeniedRole::InitializationDestination,
             )?;
         }
-        OwnedInstruction::CopyIndexWrite { base, source, .. } => {
-            visit(*base, Access::Write, DeniedRole::ArrayBase)?;
+        OwnedInstruction::CopyFieldWrite { base, source, .. }
+        | OwnedInstruction::CopyIndexWrite { base, source, .. } => {
+            let role = if matches!(i, OwnedInstruction::CopyFieldWrite { .. }) {
+                DeniedRole::FieldBase
+            } else {
+                DeniedRole::ArrayBase
+            };
+            visit(*base, Access::Write, role)?;
             visit(
                 AccessBase::Owner(*source),
                 Access::Read,
@@ -1266,7 +1292,9 @@ fn access_region<'a>(
             DeniedRole::FieldBase,
         ) => std::slice::from_ref(field),
         (
-            OwnedInstruction::ReadProjection { path, .. }
+            OwnedInstruction::CopyFieldInitialize { path, .. }
+            | OwnedInstruction::ReadProjection { path, .. }
+            | OwnedInstruction::CopyFieldWrite { path, .. }
             | OwnedInstruction::WriteProjection { path, .. }
             | OwnedInstruction::ProjectionLength { path, .. },
             DeniedRole::FieldBase,
@@ -1395,7 +1423,8 @@ fn permissions(f: &RawOwnedFunction) -> Result<(), OwnedFailure> {
                         Some(f.owners[destination.0].span),
                     ))
                 }
-                OwnedInstruction::WriteField { base, .. }
+                OwnedInstruction::CopyFieldWrite { base, .. }
+                | OwnedInstruction::WriteField { base, .. }
                 | OwnedInstruction::WriteProjection { base, .. }
                     if !shape::base(f, base, i.span)?.1 =>
                 {

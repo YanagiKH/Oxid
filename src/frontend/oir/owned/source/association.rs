@@ -491,6 +491,8 @@ fn function(
                 | OwnedInstruction::PrepareScalar { value, .. } => visitor.span(value.span)?,
                 OwnedInstruction::StorageLive(_)
                 | OwnedInstruction::StorageEnd(_)
+                | OwnedInstruction::CopyFieldInitialize { .. }
+                | OwnedInstruction::CopyFieldWrite { .. }
                 | OwnedInstruction::CopyInitialize { .. }
                 | OwnedInstruction::MoveInitialize { .. }
                 | OwnedInstruction::Replace { .. }
@@ -1132,13 +1134,7 @@ fn check_impl<const OWNED_VECTOR: bool>(
                     return Err(bad());
                 }
                 for (source, actual) in arms.iter().zip(&descriptor.arms) {
-                    let template = index.query(typed.work()).variant(
-                        module,
-                        crate::frontend::project::QualifiedPathRef {
-                            file: source.span.file,
-                            path: source.variant,
-                        },
-                    )?;
+                    let template = index.match_pattern_template(module, source, typed.work())?;
                     let expected = index.instantiated_match_variant(id, source.span, template)?;
                     if actual.variant != expected {
                         return Err(bad());

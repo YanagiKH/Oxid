@@ -39,11 +39,15 @@ pub(super) fn run(args: &mut Vec<String>, options: &Options) -> i32 {
             .map(frontend::BuildSession::counts)
             .fold((0, 0), |(p, r), (a, b)| (p + a, r + b));
         let reused_graphs = graphs.iter().filter(|graph| graph.reused_graph()).count();
+        let reused_functions: usize = graphs
+            .iter()
+            .map(frontend::BuildSession::reused_functions)
+            .sum();
         let message = if options.json() {
-            format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"build-session\",\"success\":{},\"parsed_modules\":{parsed},\"reused_modules\":{reused},\"reused_graphs\":{reused_graphs}}}\n", status == 0)
+            format!("{{\"schema_version\":1,\"edition\":\"typed-preview\",\"kind\":\"build-session\",\"success\":{},\"parsed_modules\":{parsed},\"reused_modules\":{reused},\"reused_graphs\":{reused_graphs},\"reused_functions\":{reused_functions}}}\n", status == 0)
         } else {
             let outcome = if status == 0 { "succeeded" } else { "failed" };
-            format!("Build {outcome}. Modules parsed {parsed}, reused {reused}. Verified builds reused {reused_graphs}.\n")
+            format!("Build {outcome}. Modules parsed {parsed}, reused {reused}. Verified builds reused {reused_graphs}. Function types reused {reused_functions}.\n")
         };
         let mut out = io::stdout().lock();
         if out

@@ -832,14 +832,15 @@ later initializer expressions. Constructors require every field exactly once;
 only the completed outer record becomes available. For an empty array field,
 move an explicitly annotated zero-length local; `field: []` does not infer a type.
 
-Named-root paths may copy or write a scalar leaf, index a contained fixed scalar
-array, or call its `len()`. Visibility is checked at every intermediate and final
+Paths from a named root may read or write a scalar or Copy record, index a
+contained fixed scalar array, or call its `len()`. Visibility is checked at every intermediate and final
 field. The root must remain available. A helper may borrow a whole record or a
 record field; active field loans permit access to different fields under the
 [field borrowing rules](../rfcs/0067-disjoint-field-borrows.md). Whole-record
 access retains the existing parent-suspension rules.
 
-Individual aggregate fields cannot be moved or independently replaced.
+Individual fields cannot be moved. Only scalars and checked Copy records
+support independent field replacement.
 Use a complete record pattern below to transfer fields into new bindings,
 or replace the complete outer record.
 Call-only field and contained-array slice borrows retain the outer owner's
@@ -876,11 +877,18 @@ Bounded reference execution charges `1 + 2w` before the operation, where `w`
 is the recursive initialized-cell width; insufficient fuel leaves both values
 unchanged.
 
-The attribute does not add user-defined traits or a general `Clone` operation.
-Aggregate field reads remain unavailable: extract nested records with a record
-pattern or pass the complete record. Finite checked Copy records can be vector
-and borrowed-slice elements; arrays of records and element references remain
-unavailable.
+A named path ending in a checked Copy record produces a complete independent
+value, including when its parent is affine. The path may start at a binding,
+a reference parameter or a local borrow. Reading the field preserves every
+parent and requires read permission for the selected path. Assignment
+evaluates the right side first. It requires the same nominal type, an available
+parent and write permission over the path. It preserves disjoint loans and
+cannot initialize a moved parent. In both cases `w` counts only the selected
+record. The field operation preserves the lifetime of the enclosing owner.
+
+Finite checked Copy records can be vector and borrowed-slice elements.
+Arrays of records, references to elements of Copy vectors, user-defined
+traits and general `Clone` remain unavailable.
 
 ## Call-only projected array slices
 
@@ -1036,6 +1044,26 @@ match. Ordinary no-shadowing, all-path-return, break/continue and loop rules app
 Only continuing arms participate in the ownership join; a consumed owner can be
 restored by an explicit same-type assignment to a mutable local. Matching an
 unavailable owner reports E0310 at the complete match statement.
+
+In a function returning `Result<U, E>`, the binding `let name = expression?;`
+evaluates its initializer once and consumes its `Result<T, E>`. On `Ok`, it
+binds the payload as an immutable `T` for the rest of the current block. On
+`Err`, it returns that error immediately as `Result<U, E>::Err`. No error
+conversion takes place. For `Option<T>` in a function returning `Option<U>`,
+`Some` binds the payload and `None` immediately returns `Option<U>::None`.
+The input and output must refer to the same enum declaration, including
+through import aliases. That declaration must define either `Result<T, E>`
+with exactly `Ok(T)` and `Err(E)`, or `Option<T>` with exactly `Some(T)` and
+`None`. Parameter names and variant order may differ.
+
+The operator applies to a complete initializer (including `let mut`, a type
+annotation or a record pattern), a local assignment's right-hand side, a
+return value or an expression statement. The expression before `?` is
+evaluated once. Ownership, cleanup, loop transfers, fuel and block nesting
+follow an explicit consuming match with the failure arm first. Its success
+arm executes the original statement using the payload, then continues with
+the remaining statements in the block. A failure inside a loop returns
+from the function. A mismatched error type reports E0300 at `?`.
 
 Arm order affects fuel. Selecting zero-based written arm k costs `k + 1` dispatch
 units and `1 + w` consumption units before its body, where enum width w is
@@ -1503,17 +1531,18 @@ variant_decl   := name ("(" enum_payload_type ")")?
 variant_path   := name "::" name | absolute_path "::" name
 match_arm      := variant_path ("(" name ")")? "=>" block
 block          := "{" statement* "}"
-statement      := "let" "mut"? name (":" value_type)? "=" expression ";"
-                | "let" item_path "{" record_bindings? "}" "=" expression ";"
-                | name "=" expression ";"
+statement      := "let" "mut"? name (":" value_type)? "=" fallible_value ";"
+                | "let" item_path "{" record_bindings? "}" "=" fallible_value ";"
+                | name "=" fallible_value ";"
                 | field_path "=" expression ";"
                 | array_base "[" expression "]" "=" expression ";"
-                | expression ";"
-                | "return" expression? ";"
+                | fallible_value ";"
+                | "return" fallible_value? ";"
                 | "break" ";" | "continue" ";"
                 | if_statement
                 | "while" expression block
                 | "match" match_input "{" match_arm ("," match_arm)* ","? "}"
+fallible_value := expression "?"?
 match_input    := name | item_path type_arguments? "(" arguments? ")"
                 | variant_path ("(" expression ")")?
                 | item_path type_arguments "::" name ("(" expression ")")?
@@ -1729,7 +1758,7 @@ all RHSs remain statically checked. Existing lexical scope/shadowing rules apply
 
 This scalar-local increment adds no uninitialized declaration, mutable parameter,
 compound/index assignment, parenthesized target or assignment expression.
-Scalar-field assignment on an owned struct is specified separately below. Invalid
+Scalar and Copy field assignment on an owned struct is specified separately below. Invalid
 positions for `mut` and `=` now receive E0100; immutable targets receive E0304 at
 the name with a declaration label, unknown targets E0200, and fixed-type mismatch
 E0300 at the RHS with a declaration label. See
@@ -1822,7 +1851,7 @@ defaults, shorthand fields, spread/update syntax or implicit conversions.
 | Form | Contract |
 | --- | --- |
 | `let b = a;`, `consume(a)`, `return a;`, discarded `a;` | Move the complete owned value; the source becomes unavailable |
-| `a.field` or reference parameter `p.field` | Copy a scalar snapshot without moving the owner |
+| `a.field` or reference parameter `p.field` | Copy a scalar or a checked Copy record without moving the owner |
 | `a.field = rhs;` | Evaluate RHS first, then require an available mutable owner or exclusive reference permission |
 | `let mut a = expr; a = replacement;` | Evaluate replacement fully, then replace the complete value of the same nominal type |
 | Reinitialize a moved mutable owner | Allowed by whole replacement; field writes cannot restore a moved owner |
@@ -2258,14 +2287,14 @@ as defined above, and r be the call's number of borrowed arguments:
 | Event | Fuel |
 | --- | ---: |
 | Root activation | `1 + X(root)` |
-| Scalar statement/merge, Branch/Goto, StorageLive, field read/write, scalar/borrow preparation | `1` |
+| Scalar statement/merge, Branch/Goto, StorageLive, scalar field read/write, scalar/borrow preparation | `1` |
 | Complete record/array/enum construction, move-initialize, discard, StorageEnd, owned preparation | `1 + w` |
 | Each enum match dispatch / selected arm consumption | `1` / `1 + w` |
 | Array/slice index read/write, after all operands | `1` before bounds and load/store |
 | Array/slice length | `1` before consumer validation and result |
 | Bounded stdin core, capacity C and A attempted reads | `4 + C + A`; result construction and commit prepaid |
 | Bounded stdout core, capacity C and A attempted writes | `4 + C + A`; validation/staging and infallible result commit prepaid |
-| Whole replacement | `1 + 2w` |
+| Whole replacement or checked Copy record read/write | `1 + 2w` |
 | Complete record pattern with K owned fields | `1 + 2w + K`, after scalar field reads |
 | OpenCall | `1 + owned_argument_count` |
 | Invoke | `1 + argc + X(callee) + sum(owned_argument_widths) + r(r-1)/2` |

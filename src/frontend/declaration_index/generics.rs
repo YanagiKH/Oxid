@@ -1244,13 +1244,13 @@ impl DeclarationIndex<'_> {
                 .expect("completed source enum application"),
         )
     }
-    pub fn generic_variant_template(
+    fn generic_enum_template(
         &self,
         module: ModuleId,
         path: ast::ItemPath,
         name: Span,
         work: &WorkMeter,
-    ) -> Result<VariantId, Box<Diagnostic>> {
+    ) -> Result<EnumId, Box<Diagnostic>> {
         let nominal = self.query(work).nominal_type(
             module,
             ItemPathRef {
@@ -1265,6 +1265,16 @@ impl DeclarationIndex<'_> {
         if enumeration.0 >= self.template_enum_count() {
             return Err(error("this enum does not accept type arguments", name));
         }
+        Ok(enumeration)
+    }
+    pub fn generic_variant_template(
+        &self,
+        module: ModuleId,
+        path: ast::ItemPath,
+        name: Span,
+        work: &WorkMeter,
+    ) -> Result<VariantId, Box<Diagnostic>> {
+        let enumeration = self.generic_enum_template(module, path, name, work)?;
         let (key, module) = self.template_enumeration(enumeration)?;
         for (index, variant) in self.sources().ast(module)?.enums[key.index]
             .variants
@@ -1277,6 +1287,109 @@ impl DeclarationIndex<'_> {
             }
         }
         Err(error("unknown enum variant", name))
+    }
+    /// Resolve the definition, not the local import name or variant order.
+    /// Check both payload positions even for an uninstantiated generic body.
+    fn propagation_variant(
+        &self,
+        module: ModuleId,
+        application: &ast::GenericArguments,
+        success: bool,
+        at: Span,
+        work: &WorkMeter,
+    ) -> Result<VariantId, Box<Diagnostic>> {
+        if application.context != ast::GenericArgumentContext::Type {
+            return Err(bad(at));
+        }
+        let enumeration = self.generic_enum_template(module, application.path, at, work)?;
+        let (key, owner) = self.template_enumeration(enumeration)?;
+        let syntax = self.sources().ast(owner)?;
+        let decl = &syntax.enums[key.index];
+        let parameters = syntax.generic_parameters(decl.name);
+        let invalid = || {
+            error("`?` requires Result<T, E> with Ok(T) and Err(E), or Option<T> with Some(T) and None", at)
+        };
+        let (present, absent) = match (self.sources().text(decl.name)?, parameters.len()) {
+            ("Result", 2) => ("Ok", "Err"),
+            ("Option", 1) => ("Some", "None"),
+            _ => return Err(invalid()),
+        };
+        if decl.variants.len() != 2 || application.arguments.len() != parameters.len() {
+            return Err(invalid());
+        }
+        let mut selected = None;
+        for (index, variant) in decl.variants.iter().enumerate() {
+            work.debit(1, at, "propagation variant lookup")?;
+            let is_present = match self.sources().text(variant.name)? {
+                name if name == present => true,
+                name if name == absent => false,
+                _ => return Err(invalid()),
+            };
+            let parameter = parameters.get(usize::from(!is_present));
+            match (parameter, variant.payload) {
+                (Some(expected), Some(payload))
+                    if matches!(payload.kind, ast::ScalarTypeSyntax::Name)
+                        && self.sources().text(payload.span)?
+                            == self.sources().text(expected.name)? => {}
+                (None, None) => (),
+                _ => return Err(invalid()),
+            }
+            if success == is_present && selected.replace(index).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(VariantId {
+            enumeration,
+            index: selected.ok_or_else(invalid)?,
+        })
+    }
+    pub fn constructor_template(
+        &self,
+        module: ModuleId,
+        application: &ast::GenericArguments,
+        name: Option<Span>,
+        at: Span,
+        work: &WorkMeter,
+    ) -> Result<VariantId, Box<Diagnostic>> {
+        match name {
+            Some(name) if application.context == ast::GenericArgumentContext::Expression => {
+                self.generic_variant_template(module, application.path, name, work)
+            }
+            None if self.sources().text(at)? == "?" => {
+                self.propagation_variant(module, application, false, at, work)
+            }
+            _ => Err(bad(at)),
+        }
+    }
+    pub fn match_pattern_template(
+        &self,
+        module: ModuleId,
+        arm: &ast::MatchArmSyntax,
+        work: &WorkMeter,
+    ) -> Result<VariantId, Box<Diagnostic>> {
+        match arm.variant {
+            ast::MatchPattern::Named(path) => self.query(work).variant(
+                module,
+                QualifiedPathRef {
+                    file: arm.span.file,
+                    path,
+                },
+            ),
+            ast::MatchPattern::Residual(id) | ast::MatchPattern::Success(id) => {
+                let application = self
+                    .sources()
+                    .ast(module)?
+                    .generic_application(id)
+                    .ok_or_else(|| bad(arm.span))?;
+                self.propagation_variant(
+                    module,
+                    application,
+                    matches!(arm.variant, ast::MatchPattern::Success(_)),
+                    arm.span,
+                    work,
+                )
+            }
+        }
     }
     fn lowered_variant(
         &self,
@@ -1635,7 +1748,7 @@ impl DeclarationIndex<'_> {
                     let application = ast
                         .generic_application(application)
                         .ok_or_else(|| bad(span))?;
-                    Some(self.generic_variant_template(module, application.path, variant, work)?)
+                    Some(self.constructor_template(module, application, variant, span, work)?)
                 }
                 ExprKind::QualifiedValue { path, .. } => Some(self.query(work).variant(
                     module,
@@ -1953,7 +2066,9 @@ impl<'a, 's> Walker<'a, 's> {
         let spelling = self.index.sources().text(name)?;
         for binding in &self.bindings {
             self.work.debit(1, name, "generic local lookup")?;
-            if self.index.sources().text(binding.name)? == spelling {
+            if self.index.sources().text(binding.name)? == spelling
+                && (spelling != "?" || binding.name == name)
+            {
                 return Err(duplicate(name, binding.name));
             }
         }
@@ -1974,7 +2089,9 @@ impl<'a, 's> Walker<'a, 's> {
         let spelling = self.index.sources().text(name)?;
         for (id, binding) in self.bindings.iter().enumerate().rev() {
             self.work.debit(1, name, "generic local lookup")?;
-            if self.index.sources().text(binding.name)? == spelling {
+            if self.index.sources().text(binding.name)? == spelling
+                && (spelling != "?" || binding.name == name)
+            {
                 if self.abstract_body && self.reachable && binding.moved {
                     return Err(error(
                         if self.in_repeated_loop() {
@@ -2407,7 +2524,13 @@ impl<'a, 's> Walker<'a, 's> {
                             (self.expression(input)?.value(at)?, at)
                         }
                     };
-                    let enumeration = self.nominals.enum_template(value, at)?;
+                    let enumeration = match arms.first() {
+                        Some(arm) if matches!(arm.variant, ast::MatchPattern::Residual(_)) => self
+                            .nominals
+                            .enum_template(value, arm.span)
+                            .map_err(|_| error("`?` expects a Result or Option value", arm.span))?,
+                        _ => self.nominals.enum_template(value, at)?,
+                    };
                     if !self.matches.iter().any(|(span, _)| *span == statement.span) {
                         self.storage.push(
                             &mut self.matches,
@@ -2428,13 +2551,14 @@ impl<'a, 's> Walker<'a, 's> {
                     let mut seen = [false; crate::frontend::parser::MAX_ENUM_VARIANTS];
                     let mut first_fall = true;
                     for arm in arms {
-                        let variant = self.index.query(self.work).variant(
-                            self.module,
-                            QualifiedPathRef {
-                                file: arm.span.file,
-                                path: arm.variant,
-                            },
-                        )?;
+                        let variant =
+                            self.index
+                                .match_pattern_template(self.module, arm, self.work)?;
+                        if variant.enumeration != enumeration
+                            && !matches!(arm.variant, ast::MatchPattern::Named(_))
+                        {
+                            return Err(error("`?` and the enclosing function must use the same Result or Option definition", arm.span));
+                        }
                         if variant.enumeration != enumeration || seen[variant.index] {
                             return Err(error("duplicate or mismatched enum match arm", arm.span));
                         }
@@ -2533,10 +2657,11 @@ impl<'a, 's> Walker<'a, 's> {
                     syntax.path,
                     expression.span,
                 )?;
-                let variant = self.index.generic_variant_template(
+                let variant = self.index.constructor_template(
                     self.module,
-                    syntax.path,
+                    syntax,
                     *variant,
+                    expression.span,
                     self.work,
                 )?;
                 self.enum_literal(
@@ -3064,8 +3189,18 @@ impl<'a, 's> Walker<'a, 's> {
             .variant(self.index, value, variant.index, at)?;
         match (payload, arguments) {
             (None, None) => (),
-            (Some(expected), Some([Argument::Value(expression)])) => {
-                let actual = self.expression(*expression)?;
+            (Some(expected), Some([Argument::Value(argument)])) => {
+                let actual = self.expression(*argument)?;
+                if matches!(
+                    self.program.expressions[expression.0].kind,
+                    ExprKind::GenericVariant { variant: None, .. }
+                ) && actual != Type::Value(expected)
+                {
+                    return Err(error(
+                        "`?` requires the same error type as the enclosing function",
+                        at,
+                    ));
+                }
                 self.expect(actual, Type::Value(expected), at)?;
             }
             _ => return Err(error("enum variant payload mismatch", at)),
@@ -3116,12 +3251,7 @@ impl<'a, 's> Walker<'a, 's> {
             ));
         }
         let ty = self.fields(self.bindings[position].ty, fields)?;
-        // Copy records do not add an aggregate field-extraction producer.
-        // Keep opaque Copy parameters admissible until concrete substitution.
-        if self.abstract_body
-            && matches!(ty, Type::Value(value) if !matches!(value,
-                Value::Concrete(ValueTy::Scalar(_)) | Value::Parameter { copy: true, .. }))
-        {
+        if self.abstract_body && matches!(ty, Type::Value(value) if !self.copy(value)) {
             return Err(error(
                 "cannot move an owned record field in a generic function",
                 fields,

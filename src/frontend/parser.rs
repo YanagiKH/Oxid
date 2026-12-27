@@ -1259,7 +1259,16 @@ impl Parser<'_> {
     ) -> Result<Function, Box<Diagnostic>> {
         let (name, params, result) = self.function_header()?;
         let mut blocks = Vec::new();
-        let body = self.block(&mut blocks, 0, "expected function body `{`")?;
+        let return_application = match result.kind {
+            TypeSyntaxKind::Applied(id) => Some(id),
+            _ => None,
+        };
+        let body = self.block(
+            &mut blocks,
+            return_application,
+            0,
+            "expected function body `{`",
+        )?;
         let end = blocks[body.0].end;
         Ok(Function {
             public,
@@ -1274,6 +1283,7 @@ impl Parser<'_> {
     fn block(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_application: Option<GenericApplicationId>,
         depth: usize,
         opening_message: &str,
     ) -> Result<BodyBlockId, Box<Diagnostic>> {
@@ -1287,26 +1297,56 @@ impl Parser<'_> {
             span: start,
             end: start,
         });
-        let mut body = Vec::new();
+        // A binding with `?` moves the rest of this block into its success
+        // arm. Build these continuations iteratively, charging the same block
+        // depth and syntax storage as the explicit nested matches.
+        let mut current = id;
+        let mut depth = depth;
         while !matches!(self.peek().kind, Kind::RBrace | Kind::Eof) {
-            let statement = self.statement(blocks, depth + 1)?;
-            self.candidate_reserve(&mut body, MAX_NODES, "syntax statements", statement.span)?;
+            let statement = self.statement(blocks, return_application, depth + 1)?;
+            let continuation = match &statement.kind {
+                StmtKind::Match { arms, .. }
+                    if matches!(arms[0].variant, MatchPattern::Residual(_)) =>
+                {
+                    Some(arms[1].body)
+                }
+                _ => None,
+            };
+            let body = &mut blocks[current.0].body;
+            self.candidate_reserve(body, MAX_NODES, "syntax statements", statement.span)?;
             body.push(statement);
+            if let Some(next) = continuation {
+                current = next;
+                depth += 1;
+            }
         }
         let end = self
             .expect(Kind::RBrace, "expected `}` before end of file")?
             .span;
-        blocks[id.0] = BodyBlock {
-            body,
-            span: self.source.span(start.start, end.end),
-            end,
-        };
+        let mut block = id;
+        loop {
+            let body = &mut blocks[block.0];
+            body.end = end;
+            body.span.end = end.end;
+            if block == current {
+                break;
+            }
+            let Some(Stmt {
+                kind: StmtKind::Match { arms, .. },
+                ..
+            }) = body.body.last()
+            else {
+                unreachable!("continuation follows a propagation match")
+            };
+            block = arms[1].body;
+        }
         Ok(id)
     }
 
     fn else_if_block(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_application: Option<GenericApplicationId>,
         depth: usize,
     ) -> Result<BodyBlockId, Box<Diagnostic>> {
         let start = self.peek().span;
@@ -1317,7 +1357,7 @@ impl Parser<'_> {
             span: start,
             end: start,
         });
-        let statement = self.statement(blocks, depth + 1)?;
+        let statement = self.statement(blocks, return_application, depth + 1)?;
         let end = self.source.span(statement.span.end - 1, statement.span.end);
         let mut body = Vec::new();
         self.candidate_reserve(&mut body, MAX_NODES, "syntax statements", statement.span)?;
@@ -1565,12 +1605,13 @@ impl Parser<'_> {
     fn statement(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_application: Option<GenericApplicationId>,
         depth: usize,
     ) -> Result<Stmt, Box<Diagnostic>> {
         self.node()?;
         let start = self.peek().span.start;
         if self.enum_keyword("match") {
-            return self.match_statement(blocks, depth, start);
+            return self.match_statement(blocks, return_application, depth, start);
         }
         if self.enum_keyword("for")
             && self.tokens[self.cursor + 1..]
@@ -1622,7 +1663,12 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let body = self.block(blocks, depth, "expected range loop body `{`")?;
+            let body = self.block(
+                blocks,
+                return_application,
+                depth,
+                "expected range loop body `{`",
+            )?;
             return Ok(Stmt {
                 kind: StmtKind::ForRange {
                     name,
@@ -1643,7 +1689,7 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let body = self.block(blocks, depth, "expected while body `{`")?;
+            let body = self.block(blocks, return_application, depth, "expected while body `{`")?;
             return Ok(Stmt {
                 kind: StmtKind::While { condition, body },
                 span: self.source.span(start, blocks[body.0].end.end),
@@ -1661,14 +1707,15 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let then_block = self.block(blocks, depth, "expected if body `{`")?;
+            let then_block =
+                self.block(blocks, return_application, depth, "expected if body `{`")?;
             let else_block = if self.take(Kind::Else).is_some() {
                 let block =
                     if self.mode == SourceMode::ProjectCandidate && self.peek().kind == Kind::If {
                         // Keep the existing lexical scope and control-flow semantics.
-                        self.else_if_block(blocks, depth)?
+                        self.else_if_block(blocks, return_application, depth)?
                     } else {
-                        self.block(blocks, depth, "expected else body `{`")?
+                        self.block(blocks, return_application, depth, "expected else body `{`")?
                     };
                 Some(block)
             } else {
@@ -1844,6 +1891,15 @@ impl Parser<'_> {
                 "loop transfer requires `;`; values and labels are unavailable",
                 Some(self.peek().span),
             ));
+        }
+        if self.wide_scalars_enabled()
+            && self.peek().kind == Kind::Invalid
+            && self.source.text_at(self.peek().span) == "?"
+        {
+            let operator = self.bump().span;
+            let end = self.expect(Kind::Semi, "expected `;` after `?`")?.span;
+            let span = self.source.span(start, end.end);
+            return self.propagation(blocks, return_application, depth, span, operator, kind);
         }
         let end = self.expect(Kind::Semi, "statement requires `;`")?.span.end;
         Ok(Stmt {
@@ -2621,7 +2677,7 @@ impl Parser<'_> {
                     };
                     ExprKind::GenericVariant {
                         application,
-                        variant,
+                        variant: Some(variant),
                         args,
                     }
                 } else if self.take(Kind::LParen).is_some() {

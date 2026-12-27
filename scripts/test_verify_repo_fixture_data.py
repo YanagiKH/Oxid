@@ -120,6 +120,7 @@ OWNED_TEXT_DATA_SOURCES = tuple("examples/typed-owned-text/tests/reject/" + name
                                 ("moved-text", "private-bytes", "returned-borrow", "self-append"))
 COPY_DATA = Path("tests/fixtures/copy_records")
 COPY_DATA_SOURCES = ("tests/fixtures/copy_records/all_scalars.ox",
+                     "tests/fixtures/copy_records/linked_fields.ox",
                      "tests/fixtures/copy_records/wide_unicode.ox")
 VECTOR_DATA = Path("tests/fixtures/typed_vectors")
 VECTOR_DATA_SOURCES = tuple((VECTOR_DATA / group / (name + ".ox")).as_posix()
@@ -618,7 +619,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertFalse(vector_data & (data_sources | byte_data))
         copy_data = verify_repo.copy_record_fixture_data_sources(root)
         self.assertEqual(copy_data, {root / name for name in COPY_DATA_SOURCES})
-        self.assertEqual(len(copy_data), 2)
+        self.assertEqual(len(copy_data), 3)
         self.assertFalse(copy_data & (data_sources | byte_data | vector_data))
         owned_vector_data = verify_repo.owned_record_vector_fixture_data_sources(root)
         self.assertEqual(owned_vector_data, {root / name for name in OWNED_RECORD_VECTOR_DATA_SOURCES})
@@ -628,7 +629,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertEqual(owned_text_data, {root / name for name in OWNED_TEXT_DATA_SOURCES})
         self.assertEqual(len(owned_text_data), 4)
         self.assertFalse(owned_text_data & (data_sources | byte_data | vector_data | copy_data | owned_vector_data))
-        self.assertEqual(len(verify_repo.fixture_data_sources(root) - compiler_data), 569)
+        self.assertEqual(len(verify_repo.fixture_data_sources(root) - compiler_data), 570)
         self.assertEqual(len(verify_repo.TYPED_MANIFEST_PROJECTS.keys() - GENERIC_OWNED_VECTOR_PROJECTS.keys()
                              - CORE_TYPE_PROJECTS.keys() - LIBRARY_PROJECTS.keys()
                              - {"compiler/native", FILE_IO_PROJECT, *SERVICE_PROJECTS}), 19 + len(CPU_PROJECTS))

@@ -271,6 +271,15 @@ pub(in crate::frontend) fn check_source<'s>(
     ast: &ast::Program,
     sources: &'s SourceMap,
 ) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
+    check_source_with_cache(source, ast, sources, None)
+}
+
+fn check_source_with_cache<'s>(
+    source: &SourceFile,
+    ast: &ast::Program,
+    sources: &'s SourceMap,
+    mut cache: Option<&mut typeck::FunctionCache>,
+) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
     let owner =
         SourceOwner::original(source, ast, SourceView::Map(sources)).map_err(|e| vec![*e])?;
     let (body, entry) = if !ast.enums.is_empty()
@@ -294,13 +303,16 @@ pub(in crate::frontend) fn check_source<'s>(
             .zip(&resolved.functions)
             .find(|(declaration, _)| source.text_at(declaration.name) == "main")
             .map(|(_, function)| function.id);
-        let typed = typeck::check(resolved)?;
+        let typed = typeck::check_with_cache(resolved, cache.as_deref_mut())?;
         let raw = lower::lower(&typed).map_err(|e| vec![*e.diagnostic(sources)])?;
         let associated =
             association::authenticate_scalar(raw, sources, Declarations::Original(ast))
                 .map_err(|e| vec![*e])?;
         let verified =
             verify::verify_associated(associated).map_err(|e| vec![*e.diagnostic(sources)])?;
+        if let Some(cache) = cache {
+            cache.retain(typed);
+        }
         (CheckedBody::Scalar(verified), entry)
     };
     Ok(CheckedSourceProgram {
@@ -602,7 +614,7 @@ fn check_project<'s>(
     depth: CheckDepth,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     let sources = SourceOwner::project(project);
-    check_project_owner(project, sources, limits, work, allocator, depth)
+    check_project_owner(project, sources, limits, work, allocator, depth, None)
 }
 
 pub(in crate::frontend::oir) fn check_package_executable<'s>(
@@ -618,6 +630,7 @@ pub(in crate::frontend::oir) fn check_package_executable<'s>(
         work,
         allocator,
         CheckDepth::Executable,
+        None,
     )? {
         Checked::Executable(checked) => Ok(checked),
         _ => Err(vec![*association::bad()]),
@@ -637,6 +650,7 @@ pub(in crate::frontend) fn record_projection_definition(
         &WorkMeter::default(),
         &mut Allocator::default(),
         CheckDepth::FieldDefinition { path, offset },
+        None,
     )? {
         Checked::FieldDefinition(location) => Ok(location),
         _ => Err(vec![*association::bad()]),
@@ -659,8 +673,44 @@ pub(in crate::frontend) fn record_field_references(
             selection,
             include_declaration,
         },
+        None,
     )? {
         Checked::FieldReferences(locations) => Ok(locations),
+        _ => Err(vec![*association::bad()]),
+    }
+}
+
+pub(in crate::frontend) fn check_session<'s>(
+    project: &'s ProjectSources,
+    package: Option<&'s crate::frontend::project::packages::PackageSources<'s>>,
+    cache: &mut typeck::FunctionCache,
+) -> Result<CheckedSourceProgram<'s>, Vec<Diagnostic>> {
+    let sources = match package {
+        Some(package) => {
+            if !std::ptr::eq(project, &package.project) {
+                return Err(vec![*association::bad()]);
+            }
+            SourceOwner::packaged(package)
+        }
+        None if project.syntax_flavor() == SyntaxFlavor::OriginalSingleFile => {
+            let (source, ast) = project
+                .original_file()
+                .ok_or_else(|| vec![*association::bad()])?;
+            return check_source_with_cache(source, ast, project.sources(), Some(cache));
+        }
+        None => SourceOwner::project(project),
+    };
+    let limits = IndexLimits::default();
+    match check_project_owner(
+        project,
+        sources,
+        limits,
+        &WorkMeter::new(limits.work),
+        &mut Allocator::default(),
+        CheckDepth::Executable,
+        Some(cache),
+    )? {
+        Checked::Executable(checked) => Ok(checked),
         _ => Err(vec![*association::bad()]),
     }
 }
@@ -672,6 +722,7 @@ fn check_project_owner<'s>(
     work: &WorkMeter,
     allocator: &mut Allocator,
     depth: CheckDepth,
+    mut cache: Option<&mut typeck::FunctionCache>,
 ) -> Result<Checked<'s>, Vec<Diagnostic>> {
     let route = if sources.owned(work).map_err(|e| vec![*e])? {
         ProjectRoute::Owned
@@ -736,11 +787,12 @@ fn check_project_owner<'s>(
                 None => hir::resolve_project(&frozen, work)?,
             };
             work.phase("type");
-            let typed = typeck::check(resolved).inspect_err(|errors| {
-                for error in errors {
-                    work.record_error(error)
-                }
-            })?;
+            let typed =
+                typeck::check_with_cache(resolved, cache.as_deref_mut()).inspect_err(|errors| {
+                    for error in errors {
+                        work.record_error(error)
+                    }
+                })?;
             if matches!(depth, CheckDepth::Types) {
                 return Ok(Checked::Types(summary()));
             }
@@ -757,10 +809,12 @@ fn check_project_owner<'s>(
                 Declarations::Project(&frozen),
             )
             .map_err(|e| vec![*e])?;
-            CheckedBody::Scalar(
-                verify::verify_associated(associated)
-                    .map_err(|e| vec![*e.diagnostic(project.sources())])?,
-            )
+            let verified = verify::verify_associated(associated)
+                .map_err(|e| vec![*e.diagnostic(project.sources())])?;
+            if let Some(cache) = cache {
+                cache.retain(typed);
+            }
+            CheckedBody::Scalar(verified)
         }
         ProjectRoute::Owned => {
             let typed = if owned::source::resolve::requires_paid_source(&frozen) {

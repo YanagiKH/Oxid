@@ -2108,7 +2108,9 @@ fn diagnostic_occurrences<W: PlanWitness>(
                         visit(FailureKind::EnumTag, span)?;
                         visit(FailureKind::EnumPayload, span)?;
                     }
-                    OwnedInstruction::CopyInitialize { .. } => {
+                    OwnedInstruction::CopyInitialize { .. }
+                    | OwnedInstruction::CopyFieldInitialize { .. }
+                    | OwnedInstruction::CopyFieldWrite { .. } => {
                         visit(FailureKind::EnumPayload, plan::instruction_span(statement))?;
                     }
                     OwnedInstruction::MoveInitialize { source, .. }
@@ -2940,9 +2942,14 @@ fn transfer_inventory_selected<W: PlanWitness, R: EmittedFunctions>(
                         cells = add(cells, plan.owner_width(f.id, destination))?;
                         None
                     }
-                    OwnedInstruction::CopyInitialize { source, .. } => {
+                    OwnedInstruction::CopyInitialize { destination, .. }
+                    | OwnedInstruction::CopyFieldInitialize { destination, .. }
+                    | OwnedInstruction::CopyFieldWrite {
+                        source: destination,
+                        ..
+                    } => {
                         // Complete validation and then initialized-leaf copy.
-                        cells = add(cells, mul(2, plan.owner_width(f.id, source))?)?;
+                        cells = add(cells, mul(2, plan.owner_width(f.id, destination))?)?;
                         None
                     }
                     OwnedInstruction::Replace {
@@ -4428,6 +4435,8 @@ fn continuation<W: PlanWitness>(
         | OwnedInstruction::ConsumeOwnedVariant { .. }
         | OwnedInstruction::ConstructOwnedEnum { .. } => Continuation::Enum,
         OwnedInstruction::CopyInitialize { .. }
+        | OwnedInstruction::CopyFieldInitialize { .. }
+        | OwnedInstruction::CopyFieldWrite { .. }
         | OwnedInstruction::CopyIndexInitialize { .. }
         | OwnedInstruction::CopyIndexWrite { .. } => Continuation::Aggregate,
         OwnedInstruction::MoveInitialize { source, .. }
@@ -5773,19 +5782,40 @@ fn emit_statement<W: PlanWitness>(
         OwnedInstruction::CopyIndexInitialize { .. } | OwnedInstruction::CopyIndexWrite { .. } => {
             vector::record_index(storage, name, statement, diagnostics, out)
         }
-        OwnedInstruction::CopyInitialize {
-            destination,
-            source,
+        OwnedInstruction::CopyInitialize { destination, .. }
+        | OwnedInstruction::CopyFieldInitialize { destination, .. }
+        | OwnedInstruction::CopyFieldWrite {
+            source: destination,
+            ..
         } => {
-            let aggregate = f.owners[source.0].aggregate();
+            let aggregate = f.owners[destination.0].aggregate();
             assert!(plan.witness().declarations().is_copy(aggregate));
+            let owner = format!("%o{}", destination.0);
+            let (input, output) = match &statement.kind {
+                OwnedInstruction::CopyInitialize { source, .. } => {
+                    (format!("%o{}", source.0), owner)
+                }
+                OwnedInstruction::CopyFieldInitialize { base, path, .. }
+                | OwnedInstruction::CopyFieldWrite { base, path, .. } => {
+                    let (selected, offset) = projection(plan, f, *base, path);
+                    assert_eq!(selected, ValueTy::Owned(aggregate));
+                    let base = base_pointer(out, f, name, *base);
+                    let field = field_pointer(out, &format!("{name}_field"), &base, offset);
+                    if matches!(statement.kind, OwnedInstruction::CopyFieldWrite { .. }) {
+                        (owner, field)
+                    } else {
+                        (field, owner)
+                    }
+                }
+                _ => unreachable!(),
+            };
             active_transfer_with_intent(
                 out,
                 plan,
                 name,
                 aggregate,
-                &format!("%o{}", source.0),
-                TransferIntent::Move(&format!("%o{}", destination.0)),
+                &input,
+                TransferIntent::Move(&output),
                 (diagnostics, plan::instruction_span(statement)),
             );
             writeln!(out, "  br label %{name}_aggregate_ok\n{name}_aggregate_ok:").unwrap();

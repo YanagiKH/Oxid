@@ -1055,7 +1055,11 @@ impl fmt::Display for Instruction<'_> {
             | I::OwnedVector { .. } => Err(fmt::Error),
             I::AcquireLocalBorrow(id) => write!(f, "[\"acquire-local-borrow\",{}]", id.0),
             I::ReleaseLocalBorrow(id) => write!(f, "[\"release-local-borrow\",{}]", id.0),
-            I::CopyInitialize { .. } | I::CopyIndexInitialize { .. } | I::CopyIndexWrite { .. } => {
+            I::CopyFieldInitialize { .. }
+            | I::CopyFieldWrite { .. }
+            | I::CopyInitialize { .. }
+            | I::CopyIndexInitialize { .. }
+            | I::CopyIndexWrite { .. } => {
                 unreachable!("Copy record observer gate")
             }
             I::DestructureRecord { .. } => unreachable!("record pattern observer gate"),

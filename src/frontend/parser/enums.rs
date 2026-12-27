@@ -397,6 +397,7 @@ impl Parser<'_> {
     pub(super) fn match_statement(
         &mut self,
         blocks: &mut Vec<BodyBlock>,
+        return_application: Option<GenericApplicationId>,
         depth: usize,
         start: usize,
     ) -> Result<Stmt, Box<Diagnostic>> {
@@ -475,11 +476,16 @@ impl Parser<'_> {
                     Some(self.peek().span),
                 ));
             }
-            let body = self.block(blocks, depth, "match arm requires a braced block")?;
+            let body = self.block(
+                blocks,
+                return_application,
+                depth,
+                "match arm requires a braced block",
+            )?;
             let span = self.source.span(arm_start, blocks[body.0].end.end);
             self.candidate_reserve(&mut arms, MAX_ENUM_VARIANTS, "enum match arms", span)?;
             arms.push(MatchArmSyntax {
-                variant,
+                variant: MatchPattern::Named(variant),
                 binding,
                 body,
                 span,
@@ -495,6 +501,140 @@ impl Parser<'_> {
         Ok(Stmt {
             kind: StmtKind::Match { scrutinee, arms },
             span: self.source.span(start, end),
+        })
+    }
+}
+
+impl Parser<'_> {
+    /// Lower a statement ending in `?` to a single consuming match. Each
+    /// arm can refer to its payload through the operator span, which cannot
+    /// be spelled as an identifier. Keep the original statement on success
+    /// so annotations, mutability, moves and assignments use ordinary rules.
+    pub(super) fn propagation(
+        &mut self,
+        blocks: &mut Vec<BodyBlock>,
+        return_application: Option<GenericApplicationId>,
+        depth: usize,
+        span: Span,
+        operator: Span,
+        mut statement: StmtKind,
+    ) -> Result<Stmt, Box<Diagnostic>> {
+        let Some(application) = return_application else {
+            return Err(self.diagnostic(
+                "E0300",
+                "parse",
+                "`?` requires a function returning Result<T, E> or Option<T>",
+                Some(operator),
+            ));
+        };
+        if depth >= MAX_BLOCK_NESTING {
+            return Err(self.diagnostic(
+                "E0400",
+                "parse",
+                "statement block nesting limit exceeded",
+                Some(operator),
+            ));
+        }
+        let error_payload = match self.generic_calls[application.0].arguments.len() {
+            1 => false,
+            2 => true,
+            _ => {
+                return Err(self.diagnostic(
+                    "E0300",
+                    "parse",
+                    "`?` requires a function returning Result<T, E> or Option<T>",
+                    Some(operator),
+                ))
+            }
+        };
+        let args = if error_payload {
+            self.node()?;
+            let error = self.push_expr(ExprKind::Name(operator), operator)?;
+            let mut args = Vec::new();
+            self.candidate_reserve(&mut args, MAX_PARAMS, "generic variant arguments", operator)?;
+            args.push(Argument::Value(error));
+            Some(args)
+        } else {
+            None
+        };
+        self.node()?;
+        let residual = self.push_expr(
+            ExprKind::GenericVariant {
+                application,
+                variant: None,
+                args,
+            },
+            operator,
+        )?;
+        self.node()?;
+        let mut failure = Vec::new();
+        self.candidate_reserve(&mut failure, MAX_NODES, "syntax statements", operator)?;
+        failure.push(Stmt {
+            kind: StmtKind::Return(Some(residual)),
+            span: operator,
+        });
+        let input = match &mut statement {
+            StmtKind::Let { init, .. }
+            | StmtKind::DestructureRecord { init, .. }
+            | StmtKind::Assign { value: init, .. }
+            | StmtKind::Expr(init)
+            | StmtKind::Return(Some(init)) => init,
+            _ => {
+                return Err(self.diagnostic(
+                    "E0100",
+                    "parse",
+                    "use `?` at the end of a binding, local assignment, call or return value",
+                    Some(operator),
+                ))
+            }
+        };
+        self.node()?;
+        let init = std::mem::replace(input, self.push_expr(ExprKind::Name(operator), operator)?);
+        self.node()?;
+        let mut success = Vec::new();
+        self.candidate_reserve(&mut success, MAX_NODES, "syntax statements", operator)?;
+        success.push(Stmt {
+            kind: statement,
+            span,
+        });
+        let mut arms = Vec::new();
+        for (variant, binding, body) in [
+            (
+                MatchPattern::Residual(application),
+                error_payload.then_some(operator),
+                failure,
+            ),
+            (MatchPattern::Success(application), Some(operator), success),
+        ] {
+            self.node()?;
+            let id = BodyBlockId(blocks.len());
+            self.candidate_reserve(blocks, 2 * MAX_NODES + 1, "syntax blocks", operator)?;
+            let start = if matches!(variant, MatchPattern::Success(_)) {
+                span
+            } else {
+                operator
+            };
+            blocks.push(BodyBlock {
+                body,
+                span: start,
+                end: start,
+            });
+            self.candidate_reserve(&mut arms, MAX_ENUM_VARIANTS, "enum match arms", operator)?;
+            arms.push(MatchArmSyntax {
+                variant,
+                binding,
+                body: id,
+                span: operator,
+            });
+        }
+        Ok(Stmt {
+            kind: StmtKind::Match {
+                scrutinee: MatchInput::Value(init),
+                arms,
+            },
+            // Keep the enclosing match distinct from the success
+            // statement, whose full source span identifies record patterns.
+            span: self.source.span(operator.start, span.end),
         })
     }
 }

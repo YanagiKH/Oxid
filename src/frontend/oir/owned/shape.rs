@@ -1216,6 +1216,47 @@ pub(super) fn check_with_queries<'facade, Q: ShapeDeclarationQueries<'facade>>(
                         value.span,
                     )?;
                 }
+                OwnedInstruction::CopyFieldInitialize {
+                    destination: value,
+                    base: authority,
+                    path,
+                }
+                | OwnedInstruction::CopyFieldWrite {
+                    source: value,
+                    base: authority,
+                    path,
+                } => {
+                    let (BorrowedTy::Exact(root), _) = base(f, *authority, s)? else {
+                        return Err(bad(Malformed::Type, s));
+                    };
+                    for _ in path {
+                        meter.visit()?;
+                    }
+                    let (ValueTy::Owned(selected), _) = d.projection(root, path)? else {
+                        return Err(bad(Malformed::Type, s));
+                    };
+                    if !d.core().is_copy(selected) {
+                        return Err(bad(Malformed::Type, s));
+                    }
+                    let owner = ordinary(f, *value, s)?;
+                    if *authority == AccessBase::Owner(*value) {
+                        return Err(bad(Malformed::OwnerClass, s));
+                    }
+                    same_aggregate(d, owner.aggregate(), selected, Malformed::Type, s)?;
+                    if matches!(
+                        instruction.kind,
+                        OwnedInstruction::CopyFieldInitialize { .. }
+                    ) {
+                        if !matches!(owner.kind, OwnerKind::Temporary) {
+                            return Err(bad(Malformed::OwnerClass, s));
+                        }
+                        let previous = &mut owners[value.0].initialize;
+                        if previous.is_some() {
+                            return Err(bad(Malformed::CanonicalSite, s));
+                        }
+                        *previous = Some(site);
+                    }
+                }
                 OwnedInstruction::CopyIndexInitialize {
                     destination,
                     base: authority,

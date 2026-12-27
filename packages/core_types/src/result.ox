@@ -29,3 +29,9 @@ pub fn err<T, E>(value: Result<T, E>) -> Option<E> {
         Result::Err(error) => { return Option::<E>::Some(error); },
     }
 }
+
+/// Remove one layer from a nested result, keeping the first error.
+pub fn flatten<T, E>(value: Result<Result<T, E>, E>) -> Result<T, E> {
+    let inner = value?;
+    return inner;
+}

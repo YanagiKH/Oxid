@@ -60,6 +60,7 @@ impl Project {
             child,
             stdout,
             reused_graphs: 0,
+            reused_functions: 0,
         }
     }
     fn run(&self) -> Vec<u8> {
@@ -87,6 +88,7 @@ struct Session {
     child: Child,
     stdout: BufReader<ChildStdout>,
     reused_graphs: u64,
+    reused_functions: u64,
 }
 impl Session {
     fn request(&mut self, line: &[u8]) {
@@ -105,6 +107,9 @@ impl Session {
                 self.reused_graphs = value["reused_graphs"]
                     .as_u64()
                     .expect("session graph count");
+                self.reused_functions = value["reused_functions"]
+                    .as_u64()
+                    .expect("session type count");
                 if reused == 0 {
                     assert_eq!(self.reused_graphs, 0);
                 }
@@ -125,6 +130,85 @@ const MANIFEST: &str = "[project]\nname=\"sample\"\nedition=\"typed-preview\"\ne
 const MAIN: &str = "mod math;fn main()->i32{return crate::math::value();}";
 const ONE: &str = "pub fn value()->i32{return 41;}";
 const TWO: &str = "pub fn value()->i32{return 42;}";
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn type_cache_tracks_single_file_edits_and_direct_signature_changes() {
+    let project = Project::new();
+    let source = "fn main()->i32{return twice();}fn twice()->i32{return item()+item();}fn item()->i32{return 20;}";
+    project.write("app/main.ox", source);
+    let mut session = project.start(&[]);
+    session.response(true, 1, 0);
+    assert_eq!(session.reused_functions, 0);
+    assert_eq!(project.run(), b"40\n");
+
+    project.write("app/main.ox", &source.replace("20", "21"));
+    session.request(b"\n");
+    session.response(true, 1, 0);
+    assert_eq!(session.reused_functions, 2);
+    assert_eq!(project.run(), b"42\n");
+
+    session.request(b"\n");
+    session.response(true, 0, 1);
+    assert_eq!(session.reused_graphs, 1);
+    assert_eq!(session.reused_functions, 0);
+
+    // Only the caller of twice remains valid when item changes its result.
+    project.write(
+        "app/main.ox",
+        &source.replace("item()->i32{return 20", "item()->bool{return true"),
+    );
+    session.request(b"\n");
+    let failed = session.response(false, 1, 0);
+    assert_eq!(session.reused_functions, 1);
+    assert_eq!(project.run(), b"42\n");
+    session.request(b"\n");
+    assert_eq!(session.response(false, 0, 1), failed);
+    assert_eq!(session.reused_functions, 0);
+    project.write("app/main.ox", source);
+    session.request(b"\n");
+    session.response(true, 1, 0);
+    assert_eq!(project.run(), b"40\n");
+    session.finish(true);
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn reused_function_types_preserve_current_source_positions_in_native_diagnostics() {
+    let project = Project::new();
+    let division = "pub fn value()->i32 {\n    return 1 / 0;\n}\n";
+    for profile in ["dev", "release"] {
+        project.write("app/math.ox", division);
+        let mut session = project.start(&["--profile", profile, "--reproducible"]);
+        session.response(true, 2, 0);
+        for (prefix, line) in [("// note\n", 3), ("\n\n\n", 5), ("", 2)] {
+            project.write("app/math.ox", &format!("{prefix}{division}"));
+            session.request(b"\n");
+            session.response(true, 1, 1);
+            assert_eq!(session.reused_functions, 2);
+            assert_eq!(session.reused_graphs, 0);
+            let native = Command::new(
+                project
+                    .0
+                    .join("app/.oxid/bin")
+                    .join(format!("sample{}", std::env::consts::EXE_SUFFIX)),
+            )
+            .output()
+            .unwrap();
+            let reference = project.command().arg("run").output().unwrap();
+            for result in [native, reference] {
+                assert_eq!(result.status.code(), Some(1), "{result:?}");
+                let message = String::from_utf8(result.stderr).unwrap();
+                assert!(
+                    message.contains("E0607")
+                        && message.trim_end().ends_with(&format!("math.ox:{line}:14")),
+                    "{message}"
+                );
+            }
+        }
+        session.finish(true);
+    }
+}
 
 #[test]
 fn semantic_errors_recheck_reused_modules_and_partial_parses_cannot_shift_the_cache() {
@@ -182,6 +266,7 @@ fn rebuilds_recheck_source_bytes_lock_and_visibility_and_preserve_the_last_good_
     project.write("app/math.ox", TWO);
     session.request(b"\n");
     session.response(true, 1, 1);
+    assert_eq!(session.reused_functions, 1);
     assert_eq!(project.run(), b"42\n");
     project.write("app/math.ox", "fn value()->i32{return 43;}");
     session.request(b"\n");
@@ -411,6 +496,7 @@ fn parallel_rebuilds_keep_a_later_semantic_failure_from_replacing_any_binary() {
     project.write("extra/main.ox", "fn main()->i32{return false;}");
     session.request(b"\n");
     session.response(false, 3, 1);
+    assert_eq!(session.reused_functions, 1);
     assert_eq!(project.run(), b"41\n");
     project.write("extra/main.ox", "fn main()->i32{return 7;}");
     session.request(b"\n");
@@ -570,6 +656,7 @@ fn large_graph_edits_replace_only_the_changed_module() {
     session.request(b"\n");
     session.response(true, 1, 88);
     assert_eq!(session.reused_graphs, 0);
+    assert_eq!(session.reused_functions, 968);
     assert_eq!(project.run(), b"260861\n");
     project.write("app/zone_0.ox", &"x".repeat(1_048_577));
     session.request(b"\n");

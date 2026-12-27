@@ -1197,22 +1197,34 @@ The first build starts immediately. Save your edits and press Enter to rebuild.
 Close standard input to exit with the last build's status. The same command
 works with `--workspace` or `--package NAME` and enables native object reuse.
 
-Each build reloads the manifests, dependency graph, lock and sources. Within
-each graph the compiler reuses a parsed module only when its path, position
-and bytes still match. If all sources, dependency aliases and build settings
-for an executable are unchanged, Oxid can reuse its checked program. Editing
-a shared dependency rechecks each program that uses it, including visibility,
-types and ownership. Independent programs can still reuse their results.
+Each build reloads the manifests, dependencies, lock and sources. Oxid reuses
+a parsed module when its path, position and bytes still match. Unchanged
+programs can reuse their checked code if the dependency graph, names and
+build settings still match.
 
-The session shares up to 64 MiB of generated code equally among the graphs.
-Larger programs still build and reuse parsed modules. Closing the session
-discards the in-memory results.
+For programs using basic integer, boolean and unit operations, Oxid also
+reuses type checks for individual functions. For example, changing a price
+in one function lets callers keep their type checks. Changing its return
+type makes Oxid check those calls again. Editing a comment updates line
+numbers in error messages even when function types are reused.
+
+Oxid still checks names and visibility on every edited program. Programs
+with records, vectors or other ownership checks repeat type and ownership
+checking after an edit. Unchanged programs in a workspace can still reuse
+their results.
+
+A session shares up to 64 MiB of generated code and 64 MiB of function data
+equally among the executable dependency graphs. A program that exceeds one
+of these limits still builds. Closing the session discards the in-memory
+results.
 
 For scripts, add `--message-format=json`. Wait for a `build-session` record
-with `success`, `parsed_modules`, `reused_modules` and `reused_graphs` before
-sending a blank line (LF or CRLF). Module counts include each copy of a shared
-dependency in the graphs checked for the workspace lock. `reused_graphs`
-counts complete programs reused from the previous request.
+before sending a blank line (LF or CRLF). Read `success` for the outcome,
+`parsed_modules` and `reused_modules` for parsing, and `reused_graphs` for
+complete programs reused. The `reused_functions` count covers type checks
+reused when rebuilding individual programs. It excludes programs counted
+in `reused_graphs`. Module counts include each copy of a shared dependency
+in the graphs checked for the workspace lock.
 
 ## Share source packages
 
@@ -1442,6 +1454,22 @@ fn main() -> i32 {
 You can match a function result directly. Oxid calls `wrap` once and moves
 the returned cell into the `Some` arm. Each arm can use any data borrowed
 only for the call.
+
+To return early when a value is absent, put `?` at the end of a `let`
+initializer. The expression runs once. This function returns `None` if
+there is no cell and otherwise binds `cell` to the value inside `Some`.
+
+```oxid
+fn number(input: Option<Cell<i32>>) -> Option<i32> {
+    let cell = input?;
+    return Option::Some(cell.value);
+}
+```
+
+For [Result](../packages/core_types/README.md), `?` unwraps `Ok` and
+returns `Err` immediately. The error type must match the function's
+return type. You can also write `let mut total: i32 = read()?;` or
+`save()?;` when only failure matters. Use `match` to recover from an error or change its type.
 
 Write `Cell<i32>` in a type annotation. Constructors infer type arguments from
 field values or the selected enum payload: `Cell { value: 42 }` and

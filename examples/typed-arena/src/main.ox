@@ -15,8 +15,7 @@ fn sum(tree: &Arena<Node>, link: Handle) -> i32 {
     match get(&*tree, link) {
         Option::None => { return 0; },
         Option::Some(node) => {
-            let Node { score, left, right } = node;
-            return score + sum(&*tree, left) + sum(&*tree, right);
+            return node.score + sum(&*tree, node.left) + sum(&*tree, node.right);
         },
     }
 }

@@ -110,3 +110,35 @@ fn checked_copy_formatting_preserves_the_attribute_and_behavior() {
     assert_eq!(result.stdout, b"42\n");
     assert!(result.stderr.is_empty(), "{result:?}");
 }
+
+const LINKED_FIELDS: &str = include_str!("fixtures/copy_records/linked_fields.ox");
+
+#[test]
+fn checked_copy_fields_are_independent_across_borrowed_elements() {
+    for policy in ["bounded", "hosted"] {
+        let output = Project::new(LINKED_FIELDS, policy).invoke(&["run"]);
+        assert!(output.status.success(), "{policy}: {output:?}");
+        assert_eq!(output.stdout, b"42\n");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 19.1.7"]
+fn checked_copy_fields_run_without_project_sources_in_both_profiles() {
+    for policy in ["bounded", "hosted"] {
+        for profile in ["dev", "release"] {
+            let project = Project::new(LINKED_FIELDS, policy);
+            let built = project.invoke(&["build", "--profile", profile]);
+            assert!(built.status.success(), "{policy} {profile}: {built:?}");
+            fs::remove_file(project.0.join("main.ox")).unwrap();
+            let output = Command::new(project.0.join(".oxid/bin/copy-records"))
+                .env_clear()
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{policy} {profile}: {output:?}");
+            assert_eq!(output.stdout, b"42\n");
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
+    }
+}

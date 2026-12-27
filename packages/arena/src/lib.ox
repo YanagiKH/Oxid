@@ -69,8 +69,8 @@ pub fn contains<T: Copy>(arena: &Arena<T>, link: Handle) -> bool {
 pub fn get<T: Copy>(arena: &Arena<T>, link: Handle) -> Option<T> {
     if !contains(&*arena, link) { return Option::<T>::None; }
     let slots = &*arena.slots;
-    let Slot { value: selected, serial: stamp, next: next } = slots[link.index];
-    return Option::<T>::Some(selected);
+    let selected = slots[link.index];
+    return Option::<T>::Some(selected.value);
 }
 
 fn failed_insert(identity: &mut ByteBuf, serial: i64, error: GrowStatus) -> Result<Handle, GrowStatus> {
@@ -120,19 +120,19 @@ pub fn try_insert<T: Copy>(arena: &mut Arena<T>, value: T) -> Result<Handle, Gro
 pub fn replace<T: Copy>(arena: &mut Arena<T>, link: Handle, value: T) -> Option<T> {
     if !contains(&*arena, link) { return Option::<T>::None; }
     let slots = &mut *arena.slots;
-    let Slot { value: previous, serial: stamp, next: next } = slots[link.index];
+    let previous = slots[link.index];
     slots[link.index] = Slot::<T> { value: value, serial: link.serial, next: -1 };
-    return Option::<T>::Some(previous);
+    return Option::<T>::Some(previous.value);
 }
 
 pub fn remove<T: Copy>(arena: &mut Arena<T>, link: Handle) -> Option<T> {
     if !contains(&*arena, link) { return Option::<T>::None; }
     let slots = &mut *arena.slots;
-    let Slot { value: previous, serial: stamp, next: next } = slots[link.index];
-    slots[link.index] = Slot::<T> { value: previous, serial: 0i64, next: arena.free };
+    let previous = slots[link.index];
+    slots[link.index] = Slot::<T> { value: previous.value, serial: 0i64, next: arena.free };
     arena.free = link.index;
     arena.count = arena.count - 1;
-    return Option::<T>::Some(previous);
+    return Option::<T>::Some(previous.value);
 }
 
 /// Keep the capacity and the insertion counter so no old handle becomes valid again.
