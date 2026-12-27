@@ -1918,8 +1918,12 @@ fn diagnostic_occurrences<W: PlanWitness>(
         if plan.uses_owned_vectors() {
             visit(FailureKind::Fuel, f.span)?;
         }
-        if resource_diagnostics {
+        // The executable wrapper finalizes the entire program's resources,
+        // even when the entry function itself only computes a scalar.
+        if resource_diagnostics || (f.id == entry && plan.uses_dynamic_resources()) {
             visit(FailureKind::ResourceDescriptor, f.span)?;
+        }
+        if resource_diagnostics {
             visit(FailureKind::EnumTag, f.span)?;
             visit(FailureKind::EnumPayload, f.span)?;
         }
