@@ -311,6 +311,35 @@ fn fake_tools(fixture: &Fixture, clang_mode: &str) -> PathBuf {
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 #[test]
+fn compiling_the_sdk_runtime_can_take_longer_than_a_version_check() {
+    let fixture = Fixture::new();
+    let tools = fake_tools(&fixture, "");
+    let clang = tools.join("clang");
+    let script = fs::read_to_string(&clang).unwrap();
+    fs::write(&clang, script.replace("fi\n", "fi\n/bin/sleep 6\n")).unwrap();
+    let output = fixture
+        .command()
+        .env("OXID_LLVM_BIN", &tools)
+        .args(["doctor", "--native", "--message-format=json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let output = text(&output);
+    status(&output, "clang", "passed");
+    status(&output, "sdk", "failed");
+    assert!(output.contains("SDK unavailable"), "{output}");
+    assert!(!output.contains("timed out"));
+    status(&output, "compile-link", "skipped");
+    fixture.clean();
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
 fn version_only_tools_cannot_claim_sdk_or_native_readiness() {
     let fixture = Fixture::new();
     fake_tools(&fixture, "");
