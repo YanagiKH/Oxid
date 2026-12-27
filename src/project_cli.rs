@@ -134,7 +134,13 @@ impl Options {
                 if result.command() == "library"
                     && matches!(
                         args[index].as_str(),
-                        "--output" | "--export" | "--backend" | "--profile" | "--fuel" | "--kind"
+                        "--output"
+                            | "--export"
+                            | "--host-function"
+                            | "--backend"
+                            | "--profile"
+                            | "--fuel"
+                            | "--kind"
                     )
                 {
                     result.lock_option_error = Some(format!(

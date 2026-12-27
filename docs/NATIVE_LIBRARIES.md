@@ -196,6 +196,7 @@ with no arguments. The build flags select the method:
 |---|---|---|
 | `--rust` | `pricing.call([1250, 3, 2])` | An integer or Boolean, or the error status |
 | `--rust --callback` | `pricing.visit([1250, 3, 2], \|total\| println!("{total}"))` | Calls the closure once on success. A Rust panic that unwinds resumes after the native call returns. |
+| `--rust --host-function crate::price` | `library.call_with([3], lookup)` | Calls a Rust closure during the calculation. Return `None` to stop with status 5. |
 | `--rust --batch` | `pricing.batch(&[[1250, 3, 2]], &mut totals)` | Writes one `i32` per row. On failure, `BatchError` gives the status and completed row count. |
 | `--rust --owned-batch` | `pricing.owned_batch(&[[1250, 3, 2]])` | Returns a read-only array or an error status. |
 
@@ -236,6 +237,74 @@ An export such as `pub fn is_positive(value: i32) -> bool` produces
 `u8` in Rust, or `ctypes.c_uint8` in Python. On success, the output byte is
 `0` for `false` or `1` for `true`. A CPython package built with the Oxid
 backend returns `False` or `True` directly.
+
+## Look up values in the calling program
+
+Use `--host-function` when Oxid needs a value from the caller during a
+calculation. For example, an invoice can ask your application for the price
+of each item. Save this as `invoice.ox`.
+
+```oxid
+pub fn price(item: i32) -> i32 {
+    return 100 + item;
+}
+
+pub fn invoice(count: i32) -> i32 {
+    let mut total = 0;
+    let mut item = 0;
+    while item < count {
+        total = total + price(item);
+        item = item + 1;
+    }
+    return total;
+}
+```
+
+```sh
+oxid --edition typed-preview library --export crate::invoice \
+  --host-function crate::price --rust --kind static --output invoice-v1 invoice.ox
+```
+
+In an ordinary build, three items cost 303. In this library, every call to
+`price` runs the function you supply. Save this Rust client as `bill.rs`.
+
+```rust
+#[path = "invoice-v1/oxid_library.rs"]
+mod oxid_library;
+
+fn main() {
+    let library = unsafe { oxid_library::Library::linked() };
+    let prices = [700, 250, 125];
+    let lookup = |item: i32| prices.get(item as usize).copied();
+    assert_eq!(library.call_with([3], lookup), Ok(1075));
+    assert_eq!(library.call_with([4], lookup), Err(5));
+}
+```
+
+```sh
+rustc --edition=2021 bill.rs -L native=invoice-v1
+./bill
+```
+
+The host function must be a different public Oxid function with one `i32`
+parameter and an `i32` result. The export must call it directly or through
+a helper. Oxid checks the original body even when you supply a host function.
+Choose one of `--host-function`, `--callback`, `--batch` and `--owned-batch`.
+
+For [C](../tests/fixtures/native_library/host.c) and
+[Python](../tests/fixtures/native_library/host.py), use `oxid_library_host_v1`.
+Pass the export arguments, your function, an optional context and a writable
+`int32_t` output. A Boolean export writes 0 or 1. Each lookup receives the
+context, an input and a temporary result pointer. Write one integer and
+return zero. A nonzero return stops the call with status 5 and leaves the
+final output unchanged. Previous actions by your function still take effect.
+
+Lookups run synchronously on the calling thread. Keep callbacks and context
+alive until return. Use separate state for concurrent calls or synchronize
+access to shared state. Never retain a result pointer or let an exception
+cross the C boundary. The Rust binding resumes an unwinding panic after the
+native call returns. Oxid counts its own work, so the host must bound any
+blocking work inside a lookup.
 
 ## Receive a result in a callback
 
@@ -411,7 +480,7 @@ when loading a library with a different source signature.
 | `2` | Division or remainder by zero. |
 | `3` | Execution allowance exhausted. |
 | `4` | Invalid buffer, batch length or callback pointer. |
-| `5` | The allocator for `--owned-batch` returned null. |
+| `5` | The host function rejected an input or the allocator for `--owned-batch` returned null. |
 
 In the default interface, errors leave the output unchanged. Supply live, writable storage
 of the type and alignment specified in the generated header. Each invocation

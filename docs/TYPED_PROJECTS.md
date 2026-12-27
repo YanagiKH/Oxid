@@ -8,8 +8,10 @@ Native builds require LLVM, Clang and LLD 19.1.7 for the build host;
 Oxid selects that host's native target automatically.
 
 To call an Oxid function directly from C, Rust or Python, see
-[native libraries](NATIVE_LIBRARIES.md). That experimental command builds a
-Linux shared library with an explicit integer signature and returning errors.
+[native libraries](NATIVE_LIBRARIES.md). The experimental `oxid library`
+command builds a shared or static library from a file or library project.
+You can also supply a function from the calling program, such as a price
+lookup, for Oxid to use during a calculation.
 For standard Python wheel and source-distribution builds that call the native
 function directly, see [Python packages](PYTHON_PACKAGES.md).
 

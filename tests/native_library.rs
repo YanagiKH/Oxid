@@ -266,7 +266,19 @@ fn verify_callback_clients(
     python: &std::ffi::OsStr,
 ) {
     let fixture = Fixture::new(
-        "pub fn ratio(a:i32,b:i32)->i32{return a/b;} pub fn positive(a:i32,b:i32)->bool{return a/b>0;} pub fn answer()->i32{return 42;}",
+        "pub fn ratio(a:i32,b:i32)->i32{return a/b;} pub fn positive(a:i32,b:i32)->bool{return a/b>0;} pub fn answer()->i32{return 42;}
+        pub fn price(index:i32)->i32{return index - 1;}
+        fn lookup(index:i32)->i32{return price(index);}
+        pub fn quote(items:i32,divisor:i32)->i32{
+            let mut i=0;
+            let mut cost=0;
+            while i<items{
+                cost=cost+lookup(i);
+                i=i+1;
+            }
+            return cost/divisor;
+        }
+        pub fn valid()->bool{return lookup(12)>10;}",
     );
     let successful = |command: &mut Command| {
         let output = command.output().unwrap();
@@ -398,12 +410,98 @@ fn verify_callback_clients(
                 .args(["--rust", "--kind", kind]),
         );
     }
+    for (directory, export, profile, fuel, kind) in [
+        ("host", "crate::quote", "release", "1000000", "shared"),
+        ("host_flag", "crate::valid", "dev", "1000000", "shared"),
+        ("host_limited", "crate::quote", "dev", "0", "shared"),
+        ("host_archive", "crate::quote", "dev", "1000000", "static"),
+    ] {
+        successful(
+            fixture
+                .command(export, directory)
+                .env("OXID_LLVM_BIN", llvm)
+                .args([
+                    "--host-function=crate::price",
+                    "--rust",
+                    "--profile",
+                    profile,
+                    "--fuel",
+                    fuel,
+                    "--kind",
+                    kind,
+                ]),
+        );
+        let output = fixture.0.join(directory);
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(metadata["symbol"], "oxid_library_host_v1");
+        assert_eq!(metadata["host_function"], "crate::price");
+        assert_eq!(metadata["callback"], "int32_t(void*,int32_t,int32_t*)");
+        assert_eq!(metadata["statuses"]["host_failed"], 5);
+        assert_eq!(
+            metadata["result"],
+            if directory == "host_flag" {
+                "bool"
+            } else {
+                "i32"
+            }
+        );
+        let header = fs::read_to_string(output.join("oxid_library.h")).unwrap();
+        assert!(header.contains("int32_t (*host)(void *context, int32_t input, int32_t *result)"));
+        assert!(!header.contains("oxid_library_call"));
+    }
+    fs::write(
+        fixture.0.join("host.c"),
+        include_str!("fixtures/native_library/host.c"),
+    )
+    .unwrap();
     let rpath = if cfg!(target_os = "macos") {
         "-Wl,-rpath,@loader_path"
     } else {
         "-Wl,-rpath,$ORIGIN"
     };
     for (directory, checks) in [
+        (
+            "host",
+            r#"
+            let mut seen=Vec::new();
+            assert_eq!(lib.call_with([4,1], |x| {seen.push(x); Some(x*3+7)}),Ok(46));
+            assert_eq!(seen, [0,1,2,3]);
+            assert_eq!(lib.call_with([4,1], |x| (x!=1).then_some(x)),Err(5));
+            assert_eq!(lib.call_with([2,1], |_| Some(i32::MAX)),Err(1));
+            assert_eq!(lib.call_with([2,0], Some),Err(2));
+            let panic = std::panic::catch_unwind(||lib.call_with([5,1], |x| {
+                if x==2 {panic!("callback panic")}
+                Some(x)
+            }));
+            assert_eq!(panic.unwrap_err().downcast_ref::<&str>(),Some(&"callback panic"));
+            assert_eq!(lib.call_with([3,1],|x|lib.call_with([x,1], Some).ok()),Ok(1));
+            std::thread::scope(|scope| {
+                for n in 0..8 {
+                    scope.spawn(move || {
+                        for _ in 0..100 {
+                            assert_eq!(lib.call_with([5,1], |i|Some(n+i)),Ok(5*n+10));
+                        }
+                    });
+                }
+            });
+        "#,
+        ),
+        (
+            "host_archive",
+            r#"assert_eq!(lib.call_with([3,2],|x|Some(x+3)),Ok(6));"#,
+        ),
+        (
+            "host_flag",
+            r#"
+            assert_eq!(lib.call_with([],Some),Ok(true));
+            assert_eq!(lib.call_with([],|_|Some(9)),Ok(false));
+        "#,
+        ),
+        (
+            "host_limited",
+            r#"assert_eq!(lib.call_with([2,1],|_|panic!()),Err(3));"#,
+        ),
         (
             "owned",
             r#"
@@ -594,6 +692,8 @@ int main(void) {
     .unwrap();
     let clang = if cfg!(windows) { "clang.exe" } else { "clang" };
     for (directory, source, archive) in [
+        ("host", "host.c", false),
+        ("host_archive", "host.c", true),
         ("shared", "visit.c", false),
         ("archive", "visit.c", true),
         ("batch", "batch.c", false),
@@ -679,6 +779,13 @@ fn main() {
     } else {
         "liboxid_library.so"
     };
+    successful(Command::new(python).current_dir(&fixture.0).args([
+        "-I",
+        "-B",
+        "-c",
+        include_str!("fixtures/native_library/host.py"),
+        shared,
+    ]));
     successful(Command::new(python).current_dir(&fixture.0).args(["-I","-B","-c",r#"
 import ctypes as c
 import sys, threading
@@ -1238,6 +1345,64 @@ mod linux {
             let before = fixture.entries();
             let text = failure(fixture.without_tools(export, &[]), "E0700");
             assert!(!text.contains("E0701"), "{text}");
+            assert_eq!(fixture.entries(), before);
+        }
+    }
+
+    #[test]
+    fn host_functions_require_a_distinct_public_reachable_i32_mapping() {
+        for (source, binding, reason) in [
+            (
+                "pub fn price(n:i32)->i32{return n;}",
+                "crate::missing",
+                "does not name",
+            ),
+            (
+                "pub fn price(n:i32)->i32{return n;}",
+                "crate::price",
+                "different",
+            ),
+            (
+                "fn host(n:i32)->i32{return n;}pub fn price(n:i32)->i32{return host(n);}",
+                "crate::host",
+                "must be public",
+            ),
+            (
+                "pub fn host(n:i32)->i32{return n;} pub fn price(n:i32)->i32{return n;}",
+                "crate::host",
+                "must call",
+            ),
+            (
+                "pub fn host(n:bool)->i32{return 1;}pub fn price(n:i32)->i32{return host(n>0);}",
+                "crate::host",
+                "one i32 parameter",
+            ),
+            (
+                "pub fn host()->i32{return 1;}pub fn price(n:i32)->i32{return host();}",
+                "crate::host",
+                "one i32 parameter",
+            ),
+            (
+                "pub fn host(n:i32)->bool{return n>0;}pub fn price(n:i32)->bool{return host(n);}",
+                "crate::host",
+                "one i32 parameter",
+            ),
+            (
+                "pub fn host(n:i32)->i32{return true;}pub fn price(n:i32)->i32{return host(n);}",
+                "crate::host",
+                "type mismatch",
+            ),
+        ] {
+            let fixture = Fixture::new(source);
+            let before = fixture.entries();
+            let output = fixture.without_tools("crate::price", &["--host-function", binding]);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let message = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                message.contains(reason),
+                "{message:?} {:?}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             assert_eq!(fixture.entries(), before);
         }
     }

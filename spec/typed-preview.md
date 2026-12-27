@@ -744,8 +744,10 @@ synchronous use needs no worker.
 
 `oxid --edition typed-preview library --export crate::NAME --output NEW_DIRECTORY SOURCE`
 builds a shared library on Linux or macOS x86_64/ARM64 and Windows MSVC x64.
-The selected root function must be public, take only `i32` parameters and return
-`i32` or `bool`. The generated header declares a status-returning C function.
+For a library project, omit the source path. Workspace builds select the
+library with `--package`. Both forms accept a public `crate::` path through
+public modules. The export must take only `i32` parameters and return `i32`
+or `bool`. The generated header declares a status-returning C function.
 The default interface writes to caller-owned output storage only on success.
 With `--callback`, `oxid_library_visit_v1` takes a C callback and a borrowed
 context pointer following the source arguments. On success it invokes the
@@ -755,7 +757,24 @@ evaluation. Errors never invoke the callback. No pointers are retained.
 Every invocation owns its bounded execution allowance, including reentrant
 calls from a callback. The allowance covers Oxid code only.
 
-`--batch` and `--owned-batch` are alternatives to `--callback`. Each input
+With `--host-function crate::PATH`, the selected function must be public,
+reachable from the export through direct calls and distinct from the export.
+It must take one `i32` and return `i32`. Its body is still checked. For this
+library, every call to that function invokes the caller's lookup on the
+calling thread. A branch that skips the call also skips the lookup.
+
+`oxid_library_host_v1` takes the export's arguments, the lookup function,
+an optional context and an aligned `int32_t *` result location, in order.
+A null function, a null result or a misaligned result returns 4 before
+evaluation. The lookup receives the context, the argument and a temporary
+`int32_t *`. It must write a value and return zero to succeed. A nonzero
+return aborts the invocation with status 5. Only success publishes the final
+result, with Boolean results encoded as 0 or 1. Side effects of previous
+lookups persist on failure. No pointers may be retained across their calls.
+Host code must handle its own time limits, synchronization and exceptions.
+
+The delivery options `--host-function`, `--callback`, `--batch` and
+`--owned-batch` are mutually exclusive. In either batch mode each input
 row contains one `i32` per parameter, in declaration order. A batch shares
 one execution allowance. Rows run in order until completion or the first
 error. A Boolean result is represented as an `i32` containing 0 or 1.

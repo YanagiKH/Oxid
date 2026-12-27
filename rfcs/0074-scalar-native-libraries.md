@@ -12,7 +12,7 @@ oxid --edition typed-preview library --export crate::line_total \
   --output dist/pricing-v1 src/lib.ox
 ```
 
-The output parent must exist. The command publishes a new, immutable directory
+The output parent must exist. This command publishes a new, immutable directory
 with exactly `liboxid_library.so`, `oxid_library.h`, and `metadata.json`. An
 existing file, directory or symlink at the destination is an error. Failed
 admission, compilation, linking, metadata writing or publication preserves every
@@ -25,10 +25,12 @@ LLVM is the default backend; optional `--backend llvm` is accepted. Profile
 for `dev`. Execution is bounded in every profile. `--fuel` accepts a decimal
 integer from zero through the existing scalar `MAX_FUEL`, currently 1,000,000;
 that constant supplies the default and ceiling. No manifest setting or ordinary
-executable default is changed. The command requires explicit typed edition and
-rejects entry modes, experimental input providers, other backends and unknown
-options. Initial host support is Linux, little-endian, 64-bit x86_64 or ARM64;
-other hosts receive an unsupported diagnostic before native tools are invoked.
+executable default is changed. Standalone files require an explicit typed edition.
+A library project declares its edition in the manifest. For workspace builds,
+`--package` selects a library and the lock covers the workspace. Both forms
+reject entry modes, experimental input providers, other backends and unknown
+options. See the [native library specification](../spec/typed-preview.md#scalar-native-libraries)
+for supported hosts, lookup functions, callbacks and batch delivery.
 
 Select one function by its `crate::` path. Each path component is an ASCII
 identifier up to 64 bytes. Each module on the path and the function itself must
