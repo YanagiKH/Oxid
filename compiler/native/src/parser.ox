@@ -96,6 +96,7 @@ struct IndexedAssignment { index: Value, item: Value }
 
 fn invalid() -> Value { return Value { ty: 0, id: 0 }; }
 fn signed_integer(ty: i32) -> bool { return ty == 1 || ty == 5 || ty == 9 || ty == 10; }
+fn floating(ty: i32) -> bool { return ty == 12 || ty == 13; }
 fn integer_type(ty: i32) -> bool { return signed_integer(ty) || ty == 4 || ty == 7 || ty == 8 || ty == 11; }
 fn precedence(op: i32) -> i32 {
     if op == 42 { return 1; }
@@ -635,7 +636,7 @@ fn extended_conversion(c: &mut Compiler, value: Value, method: Token) -> Value {
     }
     fail(&mut *c); return invalid();
 }
-fn convert_binding(c: &mut Compiler, value: Value) -> Value {
+fn convert_value(c: &mut Compiler, value: Value, named: bool) -> Value {
     let narrow_byte = b"to_u8_checked";
     let byte_to_int = b"to_i32";
     let to_long = b"to_i64";
@@ -646,6 +647,29 @@ fn convert_binding(c: &mut Compiler, value: Value) -> Value {
     expect(&mut *c, 20);
     expect(&mut *c, 21);
     if c.error != 0 { return invalid(); }
+    let to_single = b"to_f32";
+    let to_double = b"to_f64";
+    let to_bits = b"to_bits";
+    let square_root = b"sqrt";
+    if floating(value.ty) {
+        if word(&*c.source, method.start, method.end, &to_bits) {
+            return Value { ty: value.ty - 5, id: value.id };
+        }
+        if word(&*c.source, method.start, method.end, &square_root) {
+            return crate::emit::float_root(&mut *c, value);
+        }
+    }
+    if integer_type(value.ty) || floating(value.ty) {
+        let mut destination = 0;
+        if word(&*c.source, method.start, method.end, &to_single) { destination = 12; }
+        if word(&*c.source, method.start, method.end, &to_double) { destination = 13; }
+        if destination != 0 {
+            return crate::emit::float_cast(&mut *c, value, destination, signed_integer(value.ty));
+        }
+    }
+    // Integer conversions require a named binding. Only float methods
+    // can be chained after a call, field, index, group or conversion.
+    if !named { fail(&mut *c); return invalid(); }
     if value.ty == 4 && word(&*c.source, method.start, method.end, &byte_to_int) {
         return widen(&mut *c, value, 1);
     }
@@ -749,7 +773,7 @@ fn field_path(c: &mut Compiler, binding: Binding) -> FieldPath {
     let owner = c.functions[c.current];
     let mut path = FieldPath { code: 1i64, depth: 0, ty: record_value_type(binding.ty), pointer: -1 };
     while kind(&*c) == 43 && c.error == 0 {
-        if is_array(path.ty) { return path; }
+        if is_array(path.ty) || is_value_scalar(path.ty) { return path; }
         if !is_record(path.ty) { fail(&mut *c); return path; }
         let row = c.records[record_index(path.ty)];
         if row.vector_element != 0 { return path; }
@@ -896,7 +920,6 @@ fn named_value(c: &mut Compiler, depth: i32) -> Value {
     if needs_drop(&*c, binding.ty) {
         emit_store(&mut *c, binding.slot, Value { ty: binding.ty, id: -1 });
     }
-    if kind(&*c) == 43 { return convert_binding(&mut *c, value); }
     return value;
 }
 fn array_literal(c: &mut Compiler, depth: i32) -> Value {
@@ -924,6 +947,21 @@ fn array_literal(c: &mut Compiler, depth: i32) -> Value {
 }
 fn prefix(c: &mut Compiler, depth: i32) -> Value {
     if c.error != 0 { return invalid(); }
+    let start = c.cursor;
+    let first = kind(&*c);
+    let mut value = primary(&mut *c, depth);
+    if first != 1 && first != 20 && first != 44 { return value; }
+    let mut steps = depth;
+    while c.error == 0 && kind(&*c) == 43 {
+        if steps >= 64 { c.error = 68; return invalid(); }
+        let named = first == 1 && c.cursor == start + 1;
+        value = convert_value(&mut *c, value, named);
+        steps = steps + 1;
+    }
+    return value;
+}
+fn primary(c: &mut Compiler, depth: i32) -> Value {
+    if c.error != 0 { return invalid(); }
     if depth > 64 { c.error = 68; return invalid(); }
     let t = token(&*c, c.cursor);
     if t.kind == 30 {
@@ -938,6 +976,7 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
             return constant(&mut *c, ty, next.value);
         }
         let negative_operand = prefix(&mut *c, depth + 1);
+        if floating(negative_operand.ty) { return crate::emit::float_negate(&mut *c, negative_operand); }
         if !signed_integer(negative_operand.ty) { fail(&mut *c); return invalid(); }
         let zero = constant(&mut *c, negative_operand.ty, 0i64);
         return binary(&mut *c, 30, zero, negative_operand);
@@ -954,6 +993,29 @@ fn prefix(c: &mut Compiler, depth: i32) -> Value {
         if !integer_type(inverted.ty) { fail(&mut *c); return invalid(); }
         let all_bits = constant(&mut *c, inverted.ty, -1i64);
         return binary(&mut *c, 67, inverted, all_bits);
+    }
+    if t.kind == 80 || t.kind == 82 {
+        c.cursor = c.cursor + 1;
+        if t.kind == 80 { return constant(&mut *c, 12, t.value); }
+        return constant(&mut *c, 13, t.value);
+    }
+    let next_token = token(&*c, c.cursor + 1);
+    if t.kind == 1 && (t.value == 12i64 || t.value == 13i64) && next_token.kind == 45 {
+        let from_bits = b"from_bits";
+        let scalar = t.value;
+        let ty = scalar.to_i32_checked();
+        c.cursor = c.cursor + 1;
+        expect(&mut *c, 45);
+        let constructor = token(&*c, c.cursor);
+        expect(&mut *c, 1);
+        if c.error != 0 || !word(&*c.source, constructor.start, constructor.end, &from_bits) {
+            fail(&mut *c); return invalid();
+        }
+        expect(&mut *c, 20);
+        let value = expression(&mut *c, 1, depth + 1);
+        expect(&mut *c, 21);
+        if value.ty != ty - 5 { fail(&mut *c); return invalid(); }
+        return Value { ty: ty, id: value.id };
     }
     if t.kind == 74 || t.kind == 76 || t.kind == 78 {
         if (t.kind == 74 && t.value == -128i64) || (t.kind == 76 && t.value == -32768i64) {
@@ -1058,6 +1120,11 @@ pub fn expression(c: &mut Compiler, minimum: i32, depth: i32) -> Value {
         }
         if left.ty != right.ty || left.ty == 3 || left.ty == 0
             || is_array(left.ty) || is_record(left.ty) { fail(&mut *c); return invalid(); }
+        if floating(left.ty) {
+            if op < 29 || op > 40 || op == 34 { fail(&mut *c); return invalid(); }
+            left = crate::emit::float_operation(&mut *c, op, left, right);
+            continue;
+        }
         if left.ty == 6 && ((op >= 29 && op <= 33) || (op >= 65 && op <= 67)) {
             fail(&mut *c); return invalid();
         }

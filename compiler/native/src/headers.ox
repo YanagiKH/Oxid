@@ -88,23 +88,16 @@ use alloc::vec::new;
 use alloc::vec::len;
 use alloc::vec::try_push;
 
-fn scalar_type(k: i32) -> i32 {
-    if k == 14 { return 1; }
-    if k == 15 { return 2; }
-    if k == 16 { return 4; }
-    if k == 48 { return 5; }
-    if k == 58 { return 6; }
-    if k == 60 { return 7; }
-    if k == 71 { return 8; }
-    if k == 73 { return 9; }
-    if k == 75 { return 10; }
-    if k == 77 { return 11; }
-    return 0;
+fn scalar_type(c: &Compiler) -> i32 {
+    let name = token(&*c, c.cursor);
+    if name.kind != 1 { return 0; }
+    let value = name.value;
+    return value.to_i32_checked();
 }
 
 pub fn ty(c: &mut Compiler, source_module: i32) -> i32 {
     let k = kind(&*c);
-    let scalar = scalar_type(k);
+    let scalar = scalar_type(&*c);
     if scalar != 0 { c.cursor = c.cursor + 1; return scalar; }
     if k == 20 { expect(&mut *c, 20); expect(&mut *c, 21); return 3; }
     if k == 65 {
@@ -119,7 +112,7 @@ pub fn ty(c: &mut Compiler, source_module: i32) -> i32 {
             return record_reference(target, exclusive);
         }
         expect(&mut *c, 51);
-        let mut element = scalar_type(kind(&*c));
+        let mut element = scalar_type(&*c);
         if element != 0 { c.cursor = c.cursor + 1; }
         else {
             element = named_type(&mut *c, source_module);
@@ -133,7 +126,7 @@ pub fn ty(c: &mut Compiler, source_module: i32) -> i32 {
     }
     if k == 51 {
         expect(&mut *c, 51);
-        let element = scalar_type(kind(&*c));
+        let element = scalar_type(&*c);
         if element == 0 { fail(&mut *c); return 0; }
         c.cursor = c.cursor + 1;
         expect(&mut *c, 25);
@@ -158,7 +151,7 @@ fn vector_alias(c: &Compiler, source_module: i32, name: i32) -> bool {
 
 pub fn vector_type_argument(c: &mut Compiler, source_module: i32) -> i32 {
     expect(&mut *c, 37);
-    let mut element = scalar_type(kind(&*c));
+    let mut element = scalar_type(&*c);
     if element != 0 { c.cursor = c.cursor + 1; }
     else {
         if vector_alias(&*c, source_module, c.cursor) { fail(&mut *c); return 0; }
@@ -224,6 +217,7 @@ fn discover_nominal(c: &mut Compiler, source_module: i32) -> () {
         if copy_record { fail(&mut *c); return; }
         expect(&mut *c, 62);
     } else { expect(&mut *c, 54); }
+    if scalar_type(&*c) != 0 { fail(&mut *c); return; }
     let name = c.cursor;
     expect(&mut *c, 1); expect(&mut *c, 22);
     if record(&*c, source_module, name) >= 0 || child_module(&*c, source_module, name, true) >= 0
@@ -666,9 +660,19 @@ fn register_file_types(c: &mut Compiler) -> () {
 
 fn register_vector_types(c: &mut Compiler) -> () {
     let nominal_count = len(&*c.records);
-    for element in 0..12 {
+    // Avoid charging integer-only projects two extra record descriptors.
+    let mut single = false;
+    let mut double = false;
+    for t in 0..len(&*c.tokens) {
+        let row_token = c.tokens[t];
+        if row_token.kind == 1 && row_token.value == 12i64 { single = true; }
+        if row_token.kind == 1 && row_token.value == 13i64 { double = true; }
+    }
+    for element in 0..14 {
         let mut index = -1;
-        if is_value_scalar(element) { index = register_resource(&mut *c, vector_type_binding(), element); }
+        if is_value_scalar(element) && (element < 12 || (element == 12 && single) || (element == 13 && double)) {
+            index = register_resource(&mut *c, vector_type_binding(), element);
+        }
         if c.error != 0 { return; }
         if !grown(try_push(&mut *c.vector_types, index)) { c.error = 68; return; }
     }
@@ -722,7 +726,7 @@ fn register_standard_types(c: &mut Compiler) -> () {
 fn validate_vector_alias(c: &mut Compiler, row: Import, index: i32) -> () {
     c.error_module = row.scope;
     c.cursor = row.alias;
-    if record_binding(&*c, row.scope, row.alias) >= 0 { fail(&mut *c); return; }
+    if scalar_type(&*c) != 0 || record_binding(&*c, row.scope, row.alias) >= 0 { fail(&mut *c); return; }
     for previous in 0..index {
         let old = c.imports[previous];
         if old.scope == row.scope && old.path_start == vector_type_binding() { fail(&mut *c); return; }
@@ -756,7 +760,7 @@ fn resolve_record_imports(c: &mut Compiler) -> () {
         if !record_visible(&*c, row.scope, target) { continue; }
         c.error_module = row.scope;
         c.cursor = row.alias;
-        if record_binding(&*c, row.scope, row.alias) >= 0 || vector_alias(&*c, row.scope, row.alias) {
+        if scalar_type(&*c) != 0 || record_binding(&*c, row.scope, row.alias) >= 0 || vector_alias(&*c, row.scope, row.alias) {
             fail(&mut *c); return;
         }
         for previous in 0..index {
@@ -829,7 +833,7 @@ fn resolve_imports(c: &mut Compiler) -> () {
 
 fn collect_function(c: &mut Compiler, source_module: i32, public: bool) -> () {
     let entry_name = b"main";
-    if len(&*c.functions) >= 512 { c.error = 68; return; }
+    if len(&*c.functions) >= 1024 { c.error = 68; return; }
     expect(&mut *c, 3);
     let name = c.cursor;
     expect(&mut *c, 1);

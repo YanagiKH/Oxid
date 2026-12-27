@@ -31,7 +31,7 @@ TARGETS = {
 }
 MACOS_TARGETS = (MACOS_X64_TARGET, MACOS_ARM64_TARGET)
 SUFFIX = b'; Oxid scalar compiler end\n'
-MAX_MODULE_BYTES = 8 * 1024 * 1024
+MAX_MODULE_BYTES = 16 * 1024 * 1024
 DEFAULT_RUNTIME = Path(__file__).resolve().with_name("runtime.c")
 
 
@@ -177,6 +177,8 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             command.extend(macos_link_flags(clang, staging, timeout, linker_environment))
         else:
             command.append("-fuse-ld=lld")
+        if runtime == DEFAULT_RUNTIME and b"call i32 @__oxid_scalar_print_float(" in module:
+            command.append("-DOXID_SCALAR_FLOAT_OUTPUT")
         if runtime == DEFAULT_RUNTIME and b"\ndeclare i64 @__oxid_monotonic_millis()\n" in module:
             command.append("-DOXID_SCALAR_TIME")
         if runtime == DEFAULT_RUNTIME and b"\ndeclare i64 @__oxid_random_u32()\n" in module:
@@ -195,7 +197,10 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
                 command.append("-DOXID_RECORD_VECTOR_SCHEMAS")
             if b"\ndeclare i64 @__oxid_scalar_environment_bytes(ptr, i32, ptr, i32)\n" in module:
                 command.append("-DOXID_SCALAR_ENVIRONMENT")
-        command.extend([str(module_path), str(runtime), "-o", str(binary)])
+        command.extend([str(module_path), str(runtime)])
+        if b" = frem " in module or b" = call float @llvm.sqrt." in module or b" = call double @llvm.sqrt." in module:
+            command.append("-lm")
+        command.extend(["-o", str(binary)])
         linked = invoke(command, timeout, staging, environment=linker_environment)
         if evidence is not None:
             (evidence / "program.ll").write_bytes(module)
@@ -232,7 +237,7 @@ def build(compiler: Path, source: Path, clang: Path, runtime: Path,
             "self_hosting": False}
 
 
-PROJECT_SOURCE_LIMIT = 512 * 1024
+PROJECT_SOURCE_LIMIT = 2 * 1024 * 1024
 RESERVED = frozenset("""
     crate std alloc self super bool i32 u8 fn struct mod use pub let mut return break continue if
     while else true false import macro macro_rules const for loop match async await move ref unsafe

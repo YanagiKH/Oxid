@@ -446,6 +446,11 @@ CORE_TYPE_PROJECTS = {
     ),
 }
 LIBRARY_PROJECTS = {
+    "packages/arena": ("packages/arena/src/lib.ox",),
+    "examples/typed-arena": (
+        "examples/typed-arena/src/main.ox",
+        "examples/typed-arena/tests/handles.ox",
+    ),
     "packages/boxed": ("packages/boxed/src/lib.ox",),
     "examples/typed-box": (
         "examples/typed-box/src/main.ox",
@@ -495,9 +500,9 @@ def compiler_and_library_predecessor_report(text):
     if len(data) != 1 or len(report) != 1:
         raise AssertionError("expected one complete repository summary and DATA summary")
     changes = ((data[0], {"data": 11}),
-               (report[0], {"language": 29 + SERVICE_MEMBER_COUNT, "checks": 16 + len(SERVICE_PROJECTS),
-                            "members": 29 + SERVICE_MEMBER_COUNT, "projects": 16 + len(SERVICE_PROJECTS),
-                            "runs": 7, "entries": 7, "project_runs": 7, "project_tests": 7}))
+               (report[0], {"language": 32 + SERVICE_MEMBER_COUNT, "checks": 18 + len(SERVICE_PROJECTS),
+                            "members": 32 + SERVICE_MEMBER_COUNT, "projects": 18 + len(SERVICE_PROJECTS),
+                            "runs": 8, "entries": 8, "project_runs": 8, "project_tests": 8}))
     edits = []
     for match, deltas in changes:
         for name, delta in deltas.items():
@@ -542,8 +547,9 @@ class PublishedRegistrationTests(unittest.TestCase):
         checks, typed_entries, typed_members = verify_repo.source_plan(sources, root)
         compiler_data = verify_repo.native_compiler_fixture_data_sources(root)
         compiler_members = {root / name for name in verify_repo.TYPED_MANIFEST_PROJECTS["compiler/native"]}
-        self.assertEqual((len(compiler_data), len(compiler_members)), (11, 8))
+        self.assertEqual((len(compiler_data), len(compiler_members)), (11, 9))
         self.assertIn(root / "compiler/native/src/vector_schema.ox", compiler_members)
+        self.assertIn(root / "compiler/native/src/decimal.ox", compiler_members)
         self.assertFalse(compiler_data & compiler_members)
         self.assertTrue(compiler_data | compiler_members <= set(sources))
         self.assertEqual([row for row in checks if row[0] == root / "compiler/native"],
@@ -584,7 +590,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertFalse(core_members & verify_repo.fixture_data_sources(root))
         library_roots = {root / name for name in LIBRARY_PROJECTS}
         library_members = {root / name for members in LIBRARY_PROJECTS.values() for name in members}
-        library_examples = [root / "examples/typed-box", root / "examples/typed-int-map", root / "examples/typed-json",
+        library_examples = [root / "examples/typed-arena", root / "examples/typed-box", root / "examples/typed-int-map", root / "examples/typed-json",
                             root / "examples/typed-logging", root / "examples/typed-random",
                             root / "examples/typed-text-map",
                             root / "examples/typed-utf8-stream"]
@@ -626,12 +632,14 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertEqual(len(verify_repo.TYPED_MANIFEST_PROJECTS.keys() - GENERIC_OWNED_VECTOR_PROJECTS.keys()
                              - CORE_TYPE_PROJECTS.keys() - LIBRARY_PROJECTS.keys()
                              - {"compiler/native", FILE_IO_PROJECT, *SERVICE_PROJECTS}), 19 + len(CPU_PROJECTS))
-        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 17)
+        self.assertEqual(len(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS), 18)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-option-result"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-int-map"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/int_map"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-text-map"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/text_map"), 1)
+        self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-arena"), 1)
+        self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/arena"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-box"), 1)
         self.assertEqual(verify_repo.TYPED_CHECK_ONLY_MANIFEST_PROJECTS.count("packages/boxed"), 1)
         self.assertEqual(verify_repo.TYPED_TESTED_MANIFEST_PROJECTS.count("examples/typed-json"), 1)
@@ -1083,6 +1091,8 @@ class PublishedRegistrationTests(unittest.TestCase):
                                   ("examples/typed-int-map", ("check", "run", "test")),
                                   ("packages/text_map", ("check",)),
                                   ("examples/typed-text-map", ("check", "run", "test")),
+                                  ("packages/arena", ("check",)),
+                                  ("examples/typed-arena", ("check", "run", "test")),
                                   ("packages/boxed", ("check",)),
                                   ("examples/typed-box", ("check", "run", "test")),
                                   ("packages/json", ("check",)),
@@ -1255,7 +1265,7 @@ class PublishedRegistrationTests(unittest.TestCase):
         self.assertIn("no compiler checks, executions or feature claim", output.getvalue())
         additional_members = (ARTIFACT_ADDED_FILES + LEXER_ADDED_FILES + LEXER_CORE_ADDED_FILES
                               + PARSER_ADMISSION_ADDED_FILES + PARSER_ADDED_FILES + STATIC_ADDED_FILES + STREAMING_FILES
-                              + ("compiler/native/src/vector_schema.ox",))
+                              + ("compiler/native/src/vector_schema.ox", "compiler/native/src/decimal.ox"))
         application_members = len(verify_repo.TYPED_MANIFEST_PROJECTS["apps/byte-count"])
         core_member_count = sum(map(len, CORE_TYPE_PROJECTS.values()))
         self.assertIn(f"{146 + 1 + 1 + application_members + len(ENUM_MEMBERS) + len(BUFFER_MEMBERS) + len(TEXT_MEMBERS) + len(UNICODE_MEMBERS) + len(VECTOR_MEMBERS) + len(MATRIX_MEMBERS) + len(CPU_MEMBERS) + len(GROWABLE_VECTOR_MEMBERS) + len(OWNED_TEXT_MEMBERS) + len(additional_members) + len(V2_OVERLAY_FILES) + len(WIDE_FILES) + core_member_count} language sources, "

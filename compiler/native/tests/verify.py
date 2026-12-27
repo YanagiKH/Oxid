@@ -60,7 +60,9 @@ def run(command: list[str], cwd: Path, timeout: int, clear_environment: bool = T
 SOURCE_ERROR = b": error: invalid or unsupported Oxid source\n"
 INPUT_ERROR = b"error: could not read Oxid source\n"
 RESOURCE_ERROR = b"error: compiler resource limit exceeded\n"
-SOURCE_BYTE_LIMIT = 512 * 1024
+SOURCE_BYTE_LIMIT = 2 * 1024 * 1024
+SOURCE_TOKEN_LIMIT = 524288
+FUNCTION_LIMIT = 1024
 
 
 def check_source_rejection(name, result, source: Path | None = None):
@@ -321,7 +323,7 @@ def actual_protocol(compiler: Path, clang: Path, runtime: Path,
 
     function_source = evidence / "function-limit.ox"
     functions = "fn main()->i32{return 42;}\n" + "".join(
-        f"fn f{index}()->i32{{return {index};}}\n" for index in range(511)
+        f"fn f{index}()->i32{{return {index};}}\n" for index in range(FUNCTION_LIMIT - 1)
     )
     function_source.write_text(functions, encoding="ascii")
     function_command = driver.compiler_command(compiler, function_source, target)
@@ -334,13 +336,34 @@ def actual_protocol(compiler: Path, clang: Path, runtime: Path,
             "function count limit was not enforced")
     rows.append(record(evidence, "function-limit", function_command, refused))
 
+    # The function, return statement and EOF take twelve tokens. Empty
+    # sibling blocks add two each without increasing the nesting depth.
     tokens = evidence / "token-limit.ox"
-    tokens.write_bytes(b";" * 131073)
+    prefix = b"fn main()->i32{" + b"{}" * ((SOURCE_TOKEN_LIMIT - 12) // 2)
+    tokens.write_bytes(prefix + b"return 42;}")
     token_command = driver.compiler_command(compiler, tokens, target)
+    admitted = run(token_command, evidence, timeout)
+    driver.module_from_result(admitted, target)
+    rows.append(record(evidence, "maximum-tokens", token_command, admitted))
+    tokens.write_bytes(prefix + b"return -42;}")
     token_result = run(token_command, evidence, timeout)
     require((token_result.returncode, token_result.stdout, token_result.stderr) == (68, b"", RESOURCE_ERROR),
             "token count limit was not enforced")
     rows.append(record(evidence, "token-limit", token_command, token_result))
+
+    # Large decimal exponents can cancel leading zeros. Truncating the
+    # exponent to seven digits would also admit the overflowing case.
+    decimals = evidence / "long-decimal.ox"
+    decimal_command = driver.compiler_command(compiler, decimals, target)
+    decimals.write_bytes(b"fn main()->f64{return 0." + b"0" * 2_000_000 + b"1e2000001;}")
+    admitted = run(decimal_command, evidence, timeout)
+    module = driver.module_from_result(admitted, target)
+    require(b"4607182418800017408" in module, "long decimal must round to 1.0")
+    rows.append(record(evidence, "long-decimal", decimal_command, admitted))
+    decimals.write_bytes(b"fn main()->f64{return 0." + b"0" * 1_000_000 + b"1e10000010;}")
+    overflow = run(decimal_command, evidence, timeout)
+    check_source_rejection("long-decimal-overflow", overflow, decimals)
+    rows.append(record(evidence, "long-decimal-overflow", decimal_command, overflow))
 
     nested = evidence / "nested"
     nested.mkdir()
@@ -503,6 +526,59 @@ def actual_protocol(compiler: Path, clang: Path, runtime: Path,
     return rows
 
 
+def verify_large_project(compiler: Path, clang: Path, runtime: Path, output: Path, timeout: int) -> dict:
+    """Build the same multi-file rate table with and without optimization."""
+    evidence = output / "large-project"
+    project = evidence / "rates"
+    src = project / "src"
+    src.mkdir(parents=True)
+    (project / "oxid.toml").write_text(
+        '[project]\nname="rates"\nversion="0.1.0"\nedition="typed-preview"\nentry="src/main.ox"\n'
+        '[build]\nentry-mode="process"\n[execution]\npolicy="hosted"\n', encoding="ascii")
+    zones, routes, weights = 88, 10, 38
+    entry = [f"mod zone_{z};" for z in range(zones)]
+    entry.extend(["fn main() -> i32 {", "    let mut total = 0;"])
+    expected = 0
+    for z in range(zones):
+        module = []
+        for r in range(routes):
+            module.append(f"fn rate_{r}(weight: i32) -> i32 {{")
+            for w in range(weights):
+                fee = z * (r + 1) + 3 * w + 7
+                module.extend([f"    if weight <= {w} {{", f"        return {fee}+weight;", "    }"])
+            module.extend(["    return 0;", "}"])
+        module.extend(["pub fn quote(weight: i32) -> i32 {", "    let mut sum = 0;"])
+        module.extend(f"    sum = sum + rate_{r}(weight);" for r in range(routes))
+        module.extend(["    return sum;", "}"])
+        (src / f"zone_{z}.ox").write_text("\n".join(module) + "\n", encoding="ascii")
+        weight = z % weights
+        entry.append(f"    total = total + crate::zone_{z}::quote({weight});")
+        expected += z * routes * (routes + 1) // 2 + routes * (4 * weight + 7)
+    entry.extend([f"    if total == {expected} {{ return 42; }}", "    return 1;", "}"])
+    (src / "main.ox").write_text("\n".join(entry) + "\n", encoding="ascii")
+    sources = [path.read_bytes() for path in src.glob("*.ox")]
+    lines = sum(data.count(b"\n") for data in sources)
+    size = sum(map(len, sources))
+    require(len(sources) == 89 and lines > 100_000 and 1024 * 1024 < size <= SOURCE_BYTE_LIMIT,
+            "large rate table did not exercise the advertised project size")
+    receipts = []
+    for profile in ("dev", "release"):
+        receipts.append(driver.build_project(compiler, project, clang, runtime, evidence / profile,
+                                              profile, timeout))
+    require(receipts[0]["module_sha256"] == receipts[1]["module_sha256"]
+            and receipts[0]["inputs"] == receipts[1]["inputs"],
+            "rate table inputs or generated LLVM differed by profile")
+    project.rename(evidence / "retained")
+    for receipt in receipts:
+        command = [receipt["output"]]
+        result = run(command, evidence, timeout)
+        receipt["run"] = record(evidence, receipt["profile"], command, result)
+        require((result.returncode, result.stdout, result.stderr) == (42, b"", b""),
+                "compiled rate table gave an incorrect total")
+    return {"modules": len(sources), "lines": lines, "bytes": size, "expected_total": expected,
+            "functions": 1 + zones * (routes + 1), "profiles": receipts}
+
+
 def verify_modules(compiler: Path, clang: Path, runtime: Path, reference: Path,
                    output: Path, timeout: int) -> list[dict]:
     target = driver.host_target()
@@ -514,6 +590,28 @@ def verify_modules(compiler: Path, clang: Path, runtime: Path, reference: Path,
             "score.ox": "fn skipped()->bool{let zero=0;return 1/zero==0;}"
                         "pub fn value(n:i32)->i32{if n==1{return 0;}else if n==2{return 42;}"
                         "else if skipped(){return 1;}else{return 2;}}",
+        }),
+        ("primitive-value-names", 0, True, {
+            "main.ox": "struct Point{f64:f32}fn f32()->i32{return 40;}"
+                       "fn i16(i32:i32)->i32{return i32;}"
+                       "fn main()->i32{let f64=2;let p=Point{f64:f32::from_bits(1065353216u32)};"
+                       "if p.f64==1f32{return f32()+i16(f64);}return 0;}",
+        }),
+        ("primitive-type-redeclaration", 65, True, {
+            "main.ox": "struct f32{value:i32}fn main()->i32{return 42;}",
+        }),
+        ("primitive-type-alias", 65, True, {
+            "main.ox": "mod data;use crate::data::Point as f64;fn main()->i32{return 42;}",
+            "data.ox": "pub struct Point{x:i32}",
+        }),
+        ("qualified-float-call", 0, True, {
+            "main.ox": "mod math;fn value()->i32{return 25;}"
+                       "fn main()->i32{if crate::math::square().sqrt().to_f64()==5.0{return 42;}return 0;}",
+            "math.ox": "pub fn square()->f32{return crate::value().to_f32();}",
+        }),
+        ("qualified-float-only", 65, True, {
+            "main.ox": "mod math;fn main()->i64{return crate::math::value().to_i64();}",
+            "math.ox": "pub fn value()->i32{return 42;}",
         }),
         ("sibling-modules", 0, True, {
             "main.ox": "mod a;fn base()->i32{return 40;}mod b;"
@@ -2620,7 +2718,7 @@ def verify_kit_projects(installed_driver, compiler: Path, clang: Path, evidence:
         ("mixed-file", "src/Counts.ox", "", "module path conflicts with a dependency"),
         ("mixed-directory", "src/counts/extra.ox", "", "module path conflicts with a dependency"),
         ("mixed-link", "packages/counts/src/api", None, "unexpected source link"),
-        ("mixed-limit", "packages/counts/src/api/extra.ox", " " * 524288, "project input too large"),
+        ("mixed-limit", "packages/counts/src/api/extra.ox", " " * SOURCE_BYTE_LIMIT, "project input too large"),
     ):
         project = evidence / ("invalid-" + key)
         shutil.copytree(retained, project)
@@ -3027,6 +3125,7 @@ def verify(args) -> dict:
             report["binary_io"] = verify_binary_io(compiler, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             rebuilt = output / "native-rebuild/deployed/c3" if args.verify_rebuild else compiler
+            report["large_project"] = verify_large_project(rebuilt, clang, runtime, output, args.timeout)
             report["fixed_io"] = verify_fixed_io(rebuilt, clang, runtime,
                 args.reference.resolve(strict=True), output, args.timeout)
             report["environment"] = verify_environment(rebuilt, clang, runtime,

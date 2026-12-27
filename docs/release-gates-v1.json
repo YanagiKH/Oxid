@@ -23,7 +23,7 @@
         "No known blocking miscompilation, soundness, data-corruption or security defect in the supported scope; applicable fuzzing and dynamic checks."
       ],
       "remaining": [
-        "Fixed arrays, scalar and record slices, growable vectors, text maps and single-value boxes have ownership checks. Recursive heap structures, general destructors, retained and returned references, and cross-thread ownership remain incomplete."
+        "Fixed arrays, scalar and record slices, growable vectors, text maps, single-value boxes and arenas with checked handles for trees and graphs have ownership checks. General recursive types, general destructors, retained and returned references, and cross-thread ownership remain incomplete."
       ]
     },
     {
@@ -94,7 +94,7 @@
         "Reproducible same-target C1/C2/C3 compiler rebuilds demonstrate a C2/C3 fixed point and compile other supported programs."
       ],
       "remaining": [
-        "The Oxid-authored native compiler reproducibly rebuilds its own Linux compiler source and can rebuild from an offline seed package. On Linux with glibc 2.34 or newer the rebuilt compiler can build the retry application. Rebuilding the complete Oxid toolchain and standard library and publishing and qualifying their seeds remain incomplete."
+        "The Oxid-authored native compiler reproducibly rebuilds its own Linux compiler source and can rebuild from an offline seed package. The rebuilt compiler supports multi-module programs and single- and double-precision floating-point arithmetic. It can build the retry application on Linux with glibc 2.34 or newer. Rebuilding the complete Oxid toolchain and standard library and publishing and qualifying their seeds remain incomplete."
       ]
     },
     {

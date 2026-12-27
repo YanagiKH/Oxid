@@ -118,8 +118,8 @@ pub fn kind(c: &Compiler) -> i32 {
     return current.kind;
 }
 
-pub fn source_byte_limit() -> i32 { return 524288; }
-pub fn source_token_limit() -> i32 { return 131072; }
+pub fn source_byte_limit() -> i32 { return 2097152; }
+pub fn source_token_limit() -> i32 { return 524288; }
 
 pub fn fail(c: &mut Compiler) -> () {
     if c.error == 0 {
@@ -179,14 +179,14 @@ pub fn code(bytes: &[u8], index: i32) -> i32 {
     return selected.to_i32();
 }
 
-pub fn is_value_scalar(ty: i32) -> bool { return ty >= 1 && ty <= 11 && ty != 3; }
+pub fn is_value_scalar(ty: i32) -> bool { return ty >= 1 && ty <= 13 && ty != 3; }
 
 // Array tags start after all record and reference ranges. Each element
 // type has a separate slot for every length from zero through 1024.
 pub fn array_type(element: i32, length: i32) -> i32 {
     return 10000 + (element - 1) * 1025 + length;
 }
-pub fn is_array(ty: i32) -> bool { return ty >= 10000 && ty < 21275; }
+pub fn is_array(ty: i32) -> bool { return ty >= 10000 && ty < 23325; }
 pub fn array_element(ty: i32) -> i32 { return (ty - 10000) / 1025 + 1; }
 pub fn array_count(ty: i32) -> i32 { return (ty - 10000) % 1025; }
 pub fn array_bytes(ty: i32) -> i32 {
@@ -194,7 +194,7 @@ pub fn array_bytes(ty: i32) -> i32 {
     let length = array_count(ty);
     if element == 2 || element == 4 || element == 9 { return length; }
     if element == 10 || element == 11 { return length * 2; }
-    if element == 5 || element == 8 { return length * 8; }
+    if element == 5 || element == 8 || element == 13 { return length * 8; }
     return length * 4;
 }
 pub fn record_type(index: i32) -> i32 { return 8199 + index; }
@@ -209,10 +209,10 @@ pub fn slice_type(element: i32, exclusive: bool) -> i32 {
     return 9000 + element;
 }
 pub fn is_mutable_slice(ty: i32) -> bool {
-    return (ty > 9020 && ty <= 9031) || (ty >= 9528 && ty < 9656);
+    return (ty > 9020 && ty <= 9033) || (ty >= 9528 && ty < 9656);
 }
 pub fn is_record_slice(ty: i32) -> bool { return ty >= 9400 && ty < 9656; }
-pub fn is_slice(ty: i32) -> bool { return (ty > 9000 && ty <= 9011) || is_mutable_slice(ty) || is_record_slice(ty); }
+pub fn is_slice(ty: i32) -> bool { return (ty > 9000 && ty <= 9013) || is_mutable_slice(ty) || is_record_slice(ty); }
 pub fn slice_element(ty: i32) -> i32 {
     if is_record_slice(ty) { return record_type((ty - 9400) % 128); }
     return ty % 20;
@@ -495,7 +495,7 @@ pub fn is_termination_operation(binding: i32) -> bool {
 }
 pub fn vector_type(c: &Compiler, element: i32) -> i32 {
     let mut slot = element;
-    if is_record(element) { slot = 12 + record_index(element); }
+    if is_record(element) { slot = 14 + record_index(element); }
     if slot <= 0 || slot >= len(&*c.vector_types) { return 0; }
     let index = c.vector_types[slot];
     if index < 0 { return 0; }
@@ -518,6 +518,8 @@ pub fn vector_runtime_tag(element: i32) -> i32 {
     if element == 9 { return 3; }
     if element == 10 { return 5; }
     if element == 11 { return 6; }
+    if element == 12 { return 13; }
+    if element == 13 { return 14; }
     if element == 3 { return 2; }
     return 0;
 }
@@ -529,7 +531,7 @@ pub fn copy_record_shape(c: &Compiler, ty: i32) -> RecordShape {
         let mut width = 4;
         if ty == 2 || ty == 3 || ty == 4 || ty == 9 { width = 1; }
         if ty == 10 || ty == 11 { width = 2; }
-        if ty == 5 || ty == 8 { width = 8; }
+        if ty == 5 || ty == 8 || ty == 13 { width = 8; }
         return RecordShape { width: width, alignment: width, dense: width, leaves: 1 };
     }
     let row = c.records[record_index(ty)];

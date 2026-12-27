@@ -40,7 +40,7 @@ pub fn append(c: &mut Compiler, destination: i32, bytes: &[u8]) -> () {
     let mut size = len(&*c.body);
     if destination == 0 { size = len(&*c.module); }
     if destination == 1 { size = len(&*c.slots); }
-    if bytes.len() > 8388608 - size { c.error = 68; return; }
+    if bytes.len() > 16777216 - size { c.error = 68; return; }
     let mut ok = false;
     if destination == 0 { ok = grown(try_extend(&mut *c.module, &*bytes)); }
     else {
@@ -137,10 +137,10 @@ fn write_scalar_type(c: &mut Compiler, destination: i32, ty: i32, result: bool) 
     let bool_type = b"i1";
     let byte_type = b"i8";
     let long_type = b"i64";
-    if ty == 1 || ty == 6 || ty == 7 { append(&mut *c, destination, &int_type); return; }
+    if ty == 1 || ty == 6 || ty == 7 || ty == 12 { append(&mut *c, destination, &int_type); return; }
     if ty == 4 || ty == 9 { append(&mut *c, destination, &byte_type); return; }
     if ty == 10 || ty == 11 { let short_type = b"i16"; append(&mut *c, destination, &short_type); return; }
-    if ty == 5 || ty == 8 { append(&mut *c, destination, &long_type); return; }
+    if ty == 5 || ty == 8 || ty == 13 { append(&mut *c, destination, &long_type); return; }
     if ty == 3 && result { append(&mut *c, destination, &unit_result); }
     else { append(&mut *c, destination, &bool_type); }
     return;
@@ -804,6 +804,129 @@ pub fn negate_bool(c: &mut Compiler, value: Value) -> Value {
     body_text(&mut *c, &literal_bytes_1); body_operand(&mut *c, value); body_text(&mut *c, &literal_bytes_2);
     return Value { ty: 2, id: id };
 }
+// Keep exact bit patterns in slots, parameters, vectors and return values.
+// Only arithmetic and conversions reinterpret those bits as LLVM floats.
+fn float_type(c: &mut Compiler, ty: i32) -> () {
+    let single = b"float";
+    let double = b"double";
+    if ty == 12 { body_text(&mut *c, &single); }
+    else { body_text(&mut *c, &double); }
+    return;
+}
+
+fn as_float(c: &mut Compiler, value: Value) -> Value {
+    let start = b" = bitcast ";
+    let to = b" to ";
+    let id = fresh(&mut *c);
+    value_name(&mut *c, id);
+    body_text(&mut *c, &start); body_type(&mut *c, value.ty);
+    body_space(&mut *c); body_operand(&mut *c, value);
+    body_text(&mut *c, &to); float_type(&mut *c, value.ty);
+    line_end(&mut *c);
+    return Value { ty: value.ty, id: id };
+}
+
+fn float_bits(c: &mut Compiler, raw: Value, canonical: bool) -> Value {
+    let start = b" = bitcast ";
+    let to = b" to ";
+    let id = fresh(&mut *c);
+    value_name(&mut *c, id);
+    body_text(&mut *c, &start); float_type(&mut *c, raw.ty);
+    body_space(&mut *c); body_operand(&mut *c, raw);
+    body_text(&mut *c, &to); body_type(&mut *c, raw.ty); line_end(&mut *c);
+    let bits = Value { ty: raw.ty, id: id };
+    if !canonical { return bits; }
+
+    let check = b" = fcmp uno ";
+    let condition = b" = select i1 ";
+    let single = b", i32 2143289344, i32 ";
+    let double = b", i64 9221120237041090560, i64 ";
+    let test = fresh(&mut *c);
+    value_name(&mut *c, test); body_text(&mut *c, &check);
+    float_type(&mut *c, raw.ty); body_space(&mut *c);
+    body_operand(&mut *c, raw); body_comma(&mut *c);
+    body_operand(&mut *c, raw); line_end(&mut *c);
+    let result = fresh(&mut *c);
+    value_name(&mut *c, result); body_text(&mut *c, &condition);
+    body_operand(&mut *c, Value { ty: 2, id: test });
+    if raw.ty == 12 { body_text(&mut *c, &single); }
+    else { body_text(&mut *c, &double); }
+    body_operand(&mut *c, bits); line_end(&mut *c);
+    return Value { ty: raw.ty, id: result };
+}
+
+pub fn float_negate(c: &mut Compiler, value: Value) -> Value {
+    let single = b" = xor i32 -2147483648, ";
+    let double = b" = xor i64 -9223372036854775808, ";
+    let id = fresh(&mut *c);
+    value_name(&mut *c, id);
+    if value.ty == 12 { body_text(&mut *c, &single); }
+    else { body_text(&mut *c, &double); }
+    body_operand(&mut *c, value); line_end(&mut *c);
+    return Value { ty: value.ty, id: id };
+}
+
+pub fn float_cast(c: &mut Compiler, value: Value, target: i32, signed: bool) -> Value {
+    if value.ty == target { return value; }
+    let floating = value.ty == 12 || value.ty == 13;
+    let mut input = value;
+    if floating { input = as_float(&mut *c, value); }
+    let id = fresh(&mut *c);
+    value_name(&mut *c, id);
+    if floating {
+        let widen_op = b" = fpext ";
+        let narrow_op = b" = fptrunc ";
+        if target == 13 { body_text(&mut *c, &widen_op); }
+        else { body_text(&mut *c, &narrow_op); }
+        float_type(&mut *c, input.ty);
+    } else {
+        let from_signed = b" = sitofp ";
+        let from_unsigned = b" = uitofp ";
+        if signed { body_text(&mut *c, &from_signed); }
+        else { body_text(&mut *c, &from_unsigned); }
+        body_type(&mut *c, input.ty);
+    }
+    let to = b" to ";
+    body_space(&mut *c); body_operand(&mut *c, input); body_text(&mut *c, &to);
+    float_type(&mut *c, target); line_end(&mut *c);
+    return float_bits(&mut *c, Value { ty: target, id: id }, floating);
+}
+
+pub fn float_root(c: &mut Compiler, value: Value) -> Value {
+    let single = b" = call float @llvm.sqrt.f32(float ";
+    let double = b" = call double @llvm.sqrt.f64(double ";
+    let input = as_float(&mut *c, value);
+    let id = fresh(&mut *c);
+    value_name(&mut *c, id);
+    if value.ty == 12 { body_text(&mut *c, &single); }
+    else { body_text(&mut *c, &double); }
+    body_operand(&mut *c, input); call_end(&mut *c);
+    return float_bits(&mut *c, Value { ty: value.ty, id: id }, true);
+}
+
+pub fn float_operation(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
+    let a = as_float(&mut *c, left);
+    let b = as_float(&mut *c, right);
+    let id = fresh(&mut *c);
+    value_name(&mut *c, id);
+    if op == 29 { let add = b" = fadd "; body_text(&mut *c, &add); }
+    if op == 30 { let sub = b" = fsub "; body_text(&mut *c, &sub); }
+    if op == 31 { let mul = b" = fmul "; body_text(&mut *c, &mul); }
+    if op == 32 { let div = b" = fdiv "; body_text(&mut *c, &div); }
+    if op == 33 { let rem = b" = frem "; body_text(&mut *c, &rem); }
+    if op == 35 { let eq = b" = fcmp oeq "; body_text(&mut *c, &eq); }
+    if op == 36 { let ne = b" = fcmp une "; body_text(&mut *c, &ne); }
+    if op == 37 { let lt = b" = fcmp olt "; body_text(&mut *c, &lt); }
+    if op == 38 { let le = b" = fcmp ole "; body_text(&mut *c, &le); }
+    if op == 39 { let gt = b" = fcmp ogt "; body_text(&mut *c, &gt); }
+    if op == 40 { let ge = b" = fcmp oge "; body_text(&mut *c, &ge); }
+    float_type(&mut *c, left.ty); body_space(&mut *c);
+    body_operand(&mut *c, a); body_comma(&mut *c); body_operand(&mut *c, b);
+    line_end(&mut *c);
+    if op >= 35 { return Value { ty: 2, id: id }; }
+    return float_bits(&mut *c, Value { ty: left.ty, id: id }, true);
+}
+
 fn wide_binary(c: &mut Compiler, op: i32, left: Value, right: Value) -> Value {
     let literal_bytes_1 = b" = ";
     let call_prefix = b"call ";
@@ -1052,7 +1175,7 @@ pub fn returned(c: &mut Compiler, value: Value) -> () {
     return;
 }
 fn emit_depth_guard(c: &mut Compiler) -> () {
-    // The 128-function declaration limit also bounds every acyclic call path.
+    // The call depth limit is independent of the number of declarations.
     let test = b"  %depth_ok = icmp ult i32 %depth, 128\n  br i1 %depth_ok, label %start, label %depth_error\n";
     let exceeded = b"depth_error:\n  call void @__oxid_overflow(ptr @depth_error_text, i64 26)\n  unreachable\n";
     let admitted = b"start:\n  %next_depth = add nuw nsw i32 %depth, 1\n";
@@ -1735,6 +1858,8 @@ pub fn file_seek(c: &mut Compiler, file: Value, offset: Value) -> Value {
 }
 
 fn preamble_scalar_printing(c: &mut Compiler) -> () {
+    let print_float = b"declare i32 @__oxid_scalar_print_float(i64, i32)\n";
+    module_text(&mut *c, &print_float);
     let print_long = b"declare i32 @__oxid_print_i64(i64)\n";
     let print_character = b"declare i32 @__oxid_print_char(i32)\n";
     module_text(&mut *c, &print_long); module_text(&mut *c, &print_character);
@@ -1860,6 +1985,8 @@ fn preamble_small(c: &mut Compiler) -> () {
 }
 pub fn preamble(c: &mut Compiler) -> () {
     preamble_resources(&mut *c);
+    let roots = b"declare float @llvm.sqrt.f32(float)\ndeclare double @llvm.sqrt.f64(double)\n";
+    module_text(&mut *c, &roots);
     preamble_small(&mut *c);
     preamble_unsigned(&mut *c);
     preamble_unsigned_check(&mut *c);
@@ -1947,6 +2074,14 @@ fn heap_lifetime(c: &mut Compiler, start: bool) -> () {
     return;
 }
 fn print_result(c: &mut Compiler, ty: i32) -> () {
+    if ty == 12 {
+        let single = b"  %wide = zext i32 %value to i64\n  %status = call i32 @__oxid_scalar_print_float(i64 %wide, i32 32)\n";
+        module_text(&mut *c, &single);
+    }
+    if ty == 13 {
+        let double = b"  %status = call i32 @__oxid_scalar_print_float(i64 %value, i32 64)\n";
+        module_text(&mut *c, &double);
+    }
     let print_long = b"  %status = call i32 @__oxid_print_i64(i64 %value)\n";
     let print_character = b"  %status = call i32 @__oxid_print_char(i32 %value)\n";
     let print_unsigned = b"  %wide = zext i32 %value to i64\n  %status = call i32 @__oxid_print_u64(i64 %wide)\n";
