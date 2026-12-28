@@ -157,11 +157,11 @@ def check_guides(oxid: str, work: Path, env: dict[str, str]) -> None:
         if len(parts) != 3 or any("\n```" not in part for part in parts[1:]):
             raise ValueError(f"expected a script and a typed example in {guide}")
         script, typed = (part.partition("\n```")[0] + "\n" for part in parts[1:])
-        (folder / "order.ox").write_text(script, encoding="utf-8")
+        (folder / "order.ox").write_text(script, encoding="utf-8", newline="\n")
         script_result = run([oxid, "run", "order.ox"], folder, env)
         run([oxid, "new", "total", "--edition", "typed-preview"], folder, env)
         project = folder / "total"
-        (project / "src/main.ox").write_text(typed, encoding="utf-8")
+        (project / "src/main.ox").write_text(typed, encoding="utf-8", newline="\n")
         for command in (["check"], ["fmt", "--check"], ["test"]):
             run([oxid, *command], project, env)
         typed_result = run([oxid, "run", "--entry-mode=result"], project, env)

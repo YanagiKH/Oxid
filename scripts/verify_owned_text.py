@@ -58,7 +58,7 @@ class Rejection:
 REJECTIONS = (Rejection("self-append", "ownership", "E0311"),
               Rejection("private-bytes", "type", "E0206"),
               Rejection("moved-text", "ownership", "E0310"),
-              Rejection("returned-borrow", "parse", "E0101"))
+              Rejection("returned-borrow", "resolve", "E0312"))
 
 
 def input_paths():

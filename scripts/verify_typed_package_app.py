@@ -110,7 +110,7 @@ class Runner:
         with stderr.open("wb") as errors, subprocess.Popen(
                 command, cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as child:
             try:
-                def response(parsed, reused, cache):
+                def response(parsed, reused, functions, cache):
                     # Use the pipe directly so a buffered reader cannot hide a
                     # complete event from the timeout check.
                     deadline = time.monotonic() + 180
@@ -134,8 +134,8 @@ class Runner:
                             "kind": "build-session", "success": cache is not None,
                             "parsed_modules": parsed, "reused_modules": reused,
                             "reused_graphs": int(parsed == 0 and cache == "hit"),
-                            "reused_functions": 0},
-                            "unexpected module or verified graph reuse or session status")
+                            "reused_functions": functions},
+                            "unexpected module, function or verified graph reuse or session status")
                     events = [row["status"] for row in rows if row.get("kind") == "build-cache"]
                     require(events == ([] if cache is None else [cache]), "unexpected native object reuse")
                     if cache is None:
@@ -143,20 +143,23 @@ class Runner:
                                     for row in rows), "edited private API was not rejected")
                     return digest(executable)
 
-                def rebuild(source, parsed, reused, cache):
+                def rebuild(source, parsed, reused, functions, cache):
                     dependency.write_text(source)
                     child.stdin.write(b"\n")
                     child.stdin.flush()
-                    return response(parsed, reused, cache)
+                    return response(parsed, reused, functions, cache)
 
-                first = response(3, 0, "miss")
-                require(rebuild(original, 0, 3, "hit") == first, "warm build changed executable")
-                updated = rebuild(changed, 1, 2, "miss")
+                # The program has eight functions. Editing the body of observe keeps
+                # the other seven type checks. The private call fails before type
+                # checking, so restoring the source reuses all eight.
+                first = response(3, 0, 0, "miss")
+                require(rebuild(original, 0, 3, 0, "hit") == first, "warm build changed executable")
+                updated = rebuild(changed, 1, 2, 7, "miss")
                 require(updated != first, "same-size dependency edit was ignored")
                 private = changed.replace("pub fn observe(", "fn observe(")
                 require(private != changed, "visibility edit location changed")
-                require(rebuild(private, 1, 2, None) == updated, "failed build replaced executable")
-                require(rebuild(changed, 1, 2, "hit") == updated, "restored source changed executable")
+                require(rebuild(private, 1, 2, 0, None) == updated, "failed build replaced executable")
+                require(rebuild(changed, 1, 2, 8, "hit") == updated, "restored source changed executable")
                 child.stdin.close()
                 require(child.wait(timeout=10) == 0 and not child.stdout.read() and not stderr.read_bytes(),
                         "unclean session exit")

@@ -16,7 +16,7 @@ the native project workflow remains Linux x86_64 only.
 
 `scripts/run_current_script_tests.py` automatically discovers current script
 tests. It explicitly lists historical-only modules and reports the reason for
-each; those unchanged modules run in the mandatory historical job described
+each; those unchanged modules run in the historical job described
 below. Their bytes must match the predecessor, so later additions cannot be
 silently delegated without execution. New test modules are included by default.
 Import failures and test failures fail the current job.
@@ -159,8 +159,13 @@ The current replay controller and archive are copied to runner temporary storage
 before checking out the historical revision. Their hashes and actual caller
 metadata are recorded in a separate `historical-script-replay` receipt.
 
-Repository CI requires both this replay and the current checks. Historical
-receipts describe the predecessor only. In particular they do not establish
+The replay runs every Monday, on manual dispatch, and for every tag and release.
+A failure stops the release. Pull requests and pushes to `main` run only the
+current checks, because every replay job builds the fixed revision and cannot
+test a change to the current compiler. After editing the replay workflow or its
+controller, dispatch Repository CI on that branch to run it.
+
+Historical receipts describe the predecessor only. In particular they do not establish
 current Unit1, Unit3 or Unit4 private certification, performance budgets,
 self-hosting, or v1 readiness. Current Unit2 receipts and public CLI/native
 results have distinct artifact names and state their actual scope.

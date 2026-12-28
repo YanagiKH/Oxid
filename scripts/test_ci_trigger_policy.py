@@ -125,7 +125,7 @@ GENERIC_OWNED_VECTOR_REPLAY = 'scripts/verify_generic_owned_vector_compatibility
 GENERIC_OWNED_VECTOR_PARENT = '698043182916dda7276c363e20a98dfbb5b22ed3'
 WINDOWS_LOCAL_PACKAGE_REPLAY = 'scripts/verify_windows_local_package_compatibility.py'
 CURRENT_TYPED_POLICY = ('scripts/verify_current_typed_compatibility.py',
-    (12460, '4b9b2c4952afe2bddf63927768569fbbdcccde3b10c41d501bb082e3d8316632'))
+    (12460, '19100ec6cc8bb4737e0a482718e9103fb0bfbca619a6329730ef5d2432a010cd'))
 WINDOWS_LOCAL_PACKAGE_PARENT = '1ed9a4b9c373b62d115f31ef9abf1b84debd2e3e'
 WINDOWS_LOCAL_PACKAGE_REVIEWED_HEAD = '4ec7cbdee35774e6112421736c7c921f398e5d3b'
 GENERIC_OWNED_VECTOR_POLICY = (GENERIC_OWNED_VECTOR_REPLAY,
@@ -1063,7 +1063,7 @@ class CiTriggerPolicyTests(unittest.TestCase):
             self.assertIn('if-no-files-found: error', native)
             self.assertNotRegex(native, r'(?m)^    if:|continue-on-error:')
 
-    def test_current_discovery_and_historical_replay_are_both_mandatory(self):
+    def test_current_discovery_is_mandatory_and_historical_replay_keeps_its_triggers(self):
         current = block(self.ci, 'quality-and-repository', 2)
         self.assertIn('python3 -B scripts/run_current_script_tests.py', current)
         require_retained_replay_binding(retained_replay_route(current))
@@ -1090,7 +1090,13 @@ class CiTriggerPolicyTests(unittest.TestCase):
 
         replay = block(self.ci, 'historical-qualification', 2)
         self.assertIn('uses: ./.github/workflows/historical-qualification.yml', replay)
-        self.assertNotRegex(replay, r'(?m)^    if:|continue-on-error:')
+        # The replay builds a frozen revision. Pull requests and pushes to main
+        # skip it. Releases use workflow_dispatch or a tag and must run it.
+        self.assertEqual(re.findall(r'^    if: (.+)$', replay, re.MULTILINE),
+                         ["github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' "
+                          "|| startsWith(github.ref, 'refs/tags/')"])
+        self.assertNotIn('continue-on-error:', replay)
+        self.assertEqual(self.ci.count('historical-qualification'), 2)
         historical = block(self.historical, 'quality-and-repository', 2)
         self.assertIn('ref: 9ff8ef90a26f003f4616838dfc186fa3bfb6845c', historical)
         self.assertIn("- name: Install Python for the frozen script suite\n"

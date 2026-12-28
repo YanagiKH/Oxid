@@ -61,8 +61,8 @@ FIXTURE_INPUTS = (('compiler/native/tests/fixtures/comments.ox',
   51,
   '1ec8b81b351357a5b5597aad6cfa9fd31e56d949d97bb3bf7d3548313107af11'))
 CASES_JSON = ('compiler/native/tests/cases.json',
- 117527,
- '8470e5b9b413bab3968861b94728c2be3cd8704a5bbb9148a3bae9f9b769a9cf')
+ 117528,
+ '7e51b8ac732b2a1baef61ea0d56b7db66a333467b4fc6c9bcd68b70772da01b6')
 CASE_NAMES = ('forward',
  'control',
  'scopes',

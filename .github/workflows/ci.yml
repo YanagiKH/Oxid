@@ -21,6 +21,9 @@ env:
 jobs:
   historical-qualification:
     name: Historical certificates (9ff8ef9; not current-source evidence)
+    # These jobs build a frozen revision, so changes to the compiler cannot
+    # affect them. Run them weekly, on request and for every tag and release.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/historical-qualification.yml
 
   quality-and-repository:

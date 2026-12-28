@@ -121,7 +121,7 @@ class OwnedTextOracleTests(unittest.TestCase):
                          [("main", 16), ("text-tests", 0), ("contracts", 0)])
         self.assertEqual([(case.name, case.stage, case.code) for case in gate.REJECTIONS],
                          [("self-append", "ownership", "E0311"), ("private-bytes", "type", "E0206"),
-                          ("moved-text", "ownership", "E0310"), ("returned-borrow", "parse", "E0101")])
+                          ("moved-text", "ownership", "E0310"), ("returned-borrow", "resolve", "E0312")])
         self.assertEqual((len(gate.input_paths()), len(set(gate.input_paths()))), (21, 21))
         self.assertTrue(set(gate.CONTROLLERS) <= set(gate.input_paths()))
         for case in gate.REJECTIONS:
