@@ -27,7 +27,7 @@ cargo build --release --locked
 python3 scripts/verify_repo.py target/release/oxid
 ```
 
-On Windows, pass `target/release/oxid.exe` to the verifier. `make verify` is a shortcut for the release build and repository verifier; it does not run every check above. The Python runner discovers current script tests and explicitly lists the source-pinned modules replayed by the mandatory historical workflow. See [project workflow validation](docs/architecture/project-workflow-validation.md) for the two source revisions and their evidence scopes.
+On Windows, pass `target/release/oxid.exe` to the verifier. `make verify` is a shortcut for the release build and repository verifier; it does not run every check above. The Python runner discovers current script tests and explicitly lists the source-pinned modules replayed by the historical workflow. See [project workflow validation](docs/architecture/project-workflow-validation.md) for the two source revisions and their evidence scopes.
 
 ## Hosted CI triggers
 
@@ -35,15 +35,18 @@ Repository CI runs on pushes to `main`, pushes of all tags (including tags with
 slashes), and pull requests targeting any branch, including draft pull requests.
 Non-`main` branch pushes do not run standalone push CI: open a draft pull request
 or manually dispatch Repository CI for that branch when hosted verification is
-needed. Each pull request update still runs the full verification suite.
+needed. Each pull request update runs every check of the current source.
 
 Manual dispatch, reusable workflow calls, and the Monday 03:17 UTC schedule remain
 available. Release packaging depends on the reusable full CI verification job.
 CI has no workflow or job concurrency group: a new run does not automatically
-cancel or replace pending or running verification for the same ref. All existing
-historical jobs, host matrices, qualification gates, and evidence retention remain
-enabled on their original source revision. Separate current-source jobs exercise
-the current compiler; historical results do not qualify it.
+cancel or replace pending or running verification for the same ref.
+
+The historical jobs build a fixed older revision, so they run on the weekly
+schedule, manual dispatch, tags and releases instead of on every pull request.
+Their host matrices, qualification gates and evidence retention are unchanged,
+and a release still requires all of them. Current-source jobs exercise the
+current compiler; historical results do not qualify it.
 
 ## Keep claims tied to behavior
 
