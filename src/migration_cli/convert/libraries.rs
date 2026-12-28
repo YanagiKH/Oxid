@@ -17,9 +17,19 @@ pub(super) struct Library {
     pub(super) dependencies: BTreeMap<String, String>,
 }
 
+/// Drop the verbatim prefix from a Windows drive path before comparing paths.
+/// Cargo keeps the prefix that canonicalization adds to the selected manifest,
+/// but reports the path dependencies in the same workspace without it.
+fn ordinary(path: &Path) -> &Path {
+    match path.to_str().and_then(|name| name.strip_prefix(r"\\?\")) {
+        Some(name) if name.as_bytes().get(1..3) == Some(br":\") => Path::new(name),
+        _ => path,
+    }
+}
+
 fn local_file(base: &Path, path: &Path) -> Result<(), String> {
-    let relative = path
-        .strip_prefix(base)
+    let relative = ordinary(path)
+        .strip_prefix(ordinary(base))
         .map_err(|_| format!("{} is outside {}", path.display(), base.display()))?;
     let mut current = base.to_path_buf();
     let mut parts = relative.components().peekable();
@@ -201,4 +211,23 @@ pub(super) fn resolve(manifest: &Path, metadata: &Value) -> Result<Vec<Library>,
         });
     }
     Ok(libraries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ordinary;
+    use std::path::Path;
+
+    #[test]
+    fn verbatim_drive_paths_compare_as_ordinary_paths() {
+        for (path, expected) in [
+            (r"\\?\C:\work\Cargo.toml", r"C:\work\Cargo.toml"),
+            (r"C:\work\Cargo.toml", r"C:\work\Cargo.toml"),
+            (r"\\?\UNC\host\share", r"\\?\UNC\host\share"),
+            (r"\\?\C:", r"\\?\C:"),
+            ("/work/Cargo.toml", "/work/Cargo.toml"),
+        ] {
+            assert_eq!(ordinary(Path::new(path)), Path::new(expected));
+        }
+    }
 }
